@@ -5,6 +5,9 @@
 #include <vector>
 
 namespace pinyin {
+// 一整串拼音按音节切开，用撇号分隔（gong'gong'jiao'tong）。
+std::string pinyin_split(const std::string& code);
+
 std::vector<Choice> candidates(const std::string& code, bool personalized = true);
 // What a row actually commits: segment rows leave the rest of the input
 // pending, and the caller feeds that remainder straight back in.

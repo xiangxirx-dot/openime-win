@@ -184,6 +184,14 @@ int main(int argc, char** argv) {
             const auto keys_path = pinyin::candidates("ulpb", false);
             require(!keys_path.empty() && keys_path.front().word == L"\u53cc\u62fc",
                 "shuangpin end to end");
+
+            // 编码显示：一串拼音按音节切开、撇号分隔，这是写进文档的那行字。
+            require(pinyin::pinyin_split("gonggongjiaotong") == "gong'gong'jiao'tong",
+                "split gonggongjiaotong");
+            require(pinyin::pinyin_split("nihao") == "ni'hao", "split nihao");
+            require(pinyin::pinyin_split("shurufaceshi") == "shu'ru'fa'ce'shi", "split shurufaceshi");
+            require(pinyin::pinyin_split("xian") == "xian", "split xian");
+            require(pinyin::pinyin_split("") .empty(), "split empty");
             require(!full_path.empty() && full_path.front().word == keys_path.front().word,
                 "shuangpin equals full pinyin");
             pinyin::set_shuangpin(false);

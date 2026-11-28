@@ -65,6 +65,63 @@ private:
     bool learn_;
 };
 
+// 拼音边打边写进文档：先 StartComposition 拿出一段可改的 range，之后每次按键
+// 只改这段文字，提交时把它换成候选词再 EndComposition。这样字母就像主流输入法
+// 那样出现在输入框里，而不是只活在我们自己的候选框上。
+class Compose final : public Counted<ITfEditSession> {
+public:
+    enum class Mode { Write, Finish, Abandon };
+    Compose(ITfContext* context, ITfContextComposition* owner, ComPtr<ITfComposition>* live,
+        ComPtr<ITfRange>* range, std::wstring text, Mode mode, bool learn)
+        : context_(context), owner_(owner), live_(live), range_(range),
+        text_(std::move(text)), mode_(mode), learn_(learn) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
+        *out = static_cast<ITfEditSession*>(this);
+        AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
+        ITfComposition* live = live_->Get();
+        if (!live) {
+            if (mode_ != Mode::Write || text_.empty()) return S_OK;
+            ComPtr<ITfInsertAtSelection> insertion;
+            HRESULT hr = context_.As(&insertion);
+            if (FAILED(hr)) return hr;
+            ComPtr<ITfRange> inserted;
+            hr = insertion->InsertTextAtSelection(cookie, 0, text_.c_str(),
+                static_cast<LONG>(text_.size()), &inserted);
+            if (FAILED(hr) || !inserted) return hr;
+            hr = owner_->StartComposition(cookie, inserted.Get(), nullptr,
+                live_->ReleaseAndGetAddressOf());
+            if (FAILED(hr) || !live_->Get()) return hr;
+            range_->Attach(inserted.Detach());
+            return S_OK;
+        }
+        ITfRange* range = range_->Get();
+        if (range && mode_ != Mode::Abandon) {
+            range->SetText(cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
+        }
+        if (mode_ != Mode::Write) {
+            if (mode_ == Mode::Abandon && range) range->SetText(cookie, 0, L"", 0);
+            live->EndComposition(cookie);
+            live_->Reset();
+            range_->Reset();
+        }
+        if (learn_ && !text_.empty()) pinyin::learn(text_);
+        return S_OK;
+    }
+private:
+    ComPtr<ITfContext> context_;
+    ComPtr<ITfContextComposition> owner_;
+    ComPtr<ITfComposition>* live_;
+    ComPtr<ITfRange>* range_;
+    std::wstring text_;
+    Mode mode_;
+    bool learn_;
+};
+
 class Input final : public Counted<ITfTextInputProcessor>, public ITfKeyEventSink,
     public ITfThreadMgrEventSink, public ITfThreadFocusSink {
 public:
@@ -162,8 +219,10 @@ public:
         // A bare Shift tap flips between Chinese and English the way every
         // mainstream IME does; Shift used as a modifier is left alone.
         if (key == VK_SHIFT) {
-            if (!shift_consumed_ && code_.empty()) {
+            if (!shift_consumed_) {
                 chinese_ = !chinese_;
+                if (!chinese_) release_letters();
+                clear();
                 // Without a badge the switch is invisible: show a short
                 // 中文/英文 card so the user can see which mode is armed.
                 popup_.flash_mode(chinese_);
@@ -187,6 +246,16 @@ public:
                 popup_.flash_text(traditional_ ? L"\u7e41\u9ad4" : L"\u7b80\u4f53",
                     traditional_ ? L"\u7e41" : L"\u7b80", "ctrl+.");
                 if (!code_.empty()) refresh();
+                *eaten = TRUE;
+                return S_OK;
+            }
+            // Ctrl+Space 是中英切换的通用键位；切到英文时已经打进去的拼音留在
+            // 文档里，只是把撇号去掉，等于「这一串就按字母提交」。
+            if (key == VK_SPACE && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                chinese_ = !chinese_;
+                if (!chinese_) release_letters();
+                clear();
+                popup_.flash_mode(chinese_);
                 *eaten = TRUE;
                 return S_OK;
             }
@@ -225,15 +294,10 @@ public:
                 context_ = context;
                 code_.push_back(';');
                 refresh();
-            } else if (code_.empty()) {
-                // Nothing composed, so this is punctuation: Chinese marks go out
-                // directly instead of falling through to the application.
-                const wchar_t* mark = punctuation(key);
-                if (mark) {
-                    *eaten = insert_text(mark);
-                    return S_OK;
-                }
-                clear();
+            } else if (const wchar_t* mark = punctuation(key)) {
+                // 标点永远是中文标点；如果手上还有拼音，先把当前候选提交掉。
+                if (!code_.empty()) commit(0, false);
+                *eaten = insert_text(mark);
                 return S_OK;
             } else if (key == VK_BACK) {
                 code_.pop_back();
@@ -288,12 +352,16 @@ private:
         pinyin::Resolution resolution{std::wstring(code_.begin(), code_.end()), {}};
         if (!literal) resolution = pinyin::commit(code_, choices_[index]);
         if (resolution.text.empty()) return false;
-        ComPtr<ITfEditSession> edit;
-        edit.Attach(new Insert(context.Get(), resolution.text, !literal));
-        HRESULT result = E_FAIL;
-        const HRESULT hr = context->RequestEditSession(id_, edit.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
-        if (FAILED(hr) || (result != S_OK && result != TF_S_ASYNC)) return false;
-        pinyin::learn(resolution.text);
+        // 有正在编辑的组合：把字母原地换成词，再收尾，光标自然落到词后面。
+        if (composition_) compose(resolution.text, Compose::Mode::Finish, !literal);
+        else {
+            ComPtr<ITfEditSession> edit;
+            edit.Attach(new Insert(context.Get(), resolution.text, !literal));
+            HRESULT result = E_FAIL;
+            const HRESULT hr = context->RequestEditSession(id_, edit.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
+            if (FAILED(hr) || (result != S_OK && result != TF_S_ASYNC)) return false;
+            pinyin::learn(resolution.text);
+        }
         if (resolution.remainder.empty()) {
             clear(true);
         } else {
@@ -312,17 +380,19 @@ private:
         return 0;
     }
 
+    // 键盘送上来的是虚拟键码：逗号是 VK_OEM_COMMA(0xBC)，不是字符 ','。
+    // 这张表原先按 ASCII 写，所以一个都没命中，标点全走了英文。
     static const wchar_t* punctuation(WPARAM key) {
         switch (key) {
-        case ',': return L"，";
-        case '.': return L"。";
-        case '/': return L"、";
-        case ';': return L"；";
-        case '\'': return L"’";
-        case '[': return L"【";
-        case ']': return L"】";
-        case '\\': return L"、";
-        case '`': return L"·";
+        case VK_OEM_COMMA: return L"\uff0c";
+        case VK_OEM_PERIOD: return L"\u3002";
+        case VK_OEM_2: return L"\u3001";
+        case VK_OEM_1: return L"\uff1b";
+        case VK_OEM_7: return L"\u2019";
+        case VK_OEM_4: return L"\u3010";
+        case VK_OEM_6: return L"\u3011";
+        case VK_OEM_5: return L"\u3001";
+        case VK_OEM_3: return L"\u00b7";
         default: return nullptr;
         }
     }
@@ -355,7 +425,7 @@ private:
         // 微软双拼 needs ";" for ing; no other scheme claims it.
         if (key == VK_OEM_1 && pinyin::shuangpin_enabled() && pinyin::shuangpin_scheme() == pinyin::Scheme::Mspy)
             return context != context_.Get() || code_.size() < 32;
-        if (code_.empty()) return punctuation(key) != nullptr;
+        if (punctuation(key)) return true;
         if (context != context_.Get()) return false;
         if (const int delta = page_delta(key))
             return delta < 0 ? popup_.page() > 0 : popup_.page() + 1 < popup_.page_count();
@@ -368,14 +438,43 @@ private:
         return full.empty() ? std::wstring() : std::wstring(full.begin(), full.end());
     }
 
+    // 候选框上那行编码：双拼先展开成全拼，再按音节加撇号。
+    std::wstring display_code() const {
+        const std::string full = pinyin::shuangpin_display(code_);
+        const std::string split = pinyin::pinyin_split(full.empty() ? code_ : full);
+        return std::wstring(split.begin(), split.end());
+    }
+    bool compose(const std::wstring& text, Compose::Mode mode, bool learn = false) {
+        if (!context_ || !id_) return false;
+        if (!composition_owner_) context_.As(&composition_owner_);
+        if (!composition_owner_) return false;
+        ComPtr<ITfEditSession> edit;
+        edit.Attach(new Compose(context_.Get(), composition_owner_.Get(),
+            &composition_, &composition_range_, text, mode, learn));
+        // 同步会话：字母必须逐键按顺序落到文档里，异步会把顺序打乱。
+        const HRESULT hr = context_->RequestEditSession(id_, edit.Get(),
+            TF_ES_SYNC | TF_ES_READWRITE, nullptr);
+        return SUCCEEDED(hr);
+    }
+    // 切到英文时把已经打进去的字母留在文档里，顺手把撇号去掉。
+    void release_letters() {
+        if (!composition_ || code_.empty()) return;
+        std::wstring plain;
+        plain.reserve(code_.size());
+        for (const char c : code_) plain.push_back(static_cast<wchar_t>(c));
+        compose(plain, Compose::Mode::Finish);
+    }
     void refresh() {
         choices_ = pinyin::candidates(code_);
+        compose(display_code(), Compose::Mode::Write);
         popup_.show(code_, choices_, 0, code_hint());
     }
     void clear(bool animate = false) {
+        if (composition_) compose(L"", Compose::Mode::Abandon);
         code_.clear();
         choices_.clear();
         context_.Reset();
+        composition_owner_.Reset();
         popup_.hide(animate);
     }
     ComPtr<ITfKeystrokeMgr> keys_;
@@ -383,6 +482,9 @@ private:
     DWORD document_cookie_ = TF_INVALID_COOKIE;
     DWORD focus_cookie_ = TF_INVALID_COOKIE;
     ComPtr<ITfContext> context_;
+    ComPtr<ITfContextComposition> composition_owner_;
+    ComPtr<ITfComposition> composition_;
+    ComPtr<ITfRange> composition_range_;
     TfClientId id_{};
     std::string code_;
     bool chinese_ = true;
