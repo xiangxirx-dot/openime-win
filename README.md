@@ -1,6 +1,10 @@
 # OpenIME 拼音
 
+[![build](https://github.com/xiangxirx-dot/openime-win/actions/workflows/build.yml/badge.svg)](https://github.com/xiangxirx-dot/openime-win/actions/workflows/build.yml)
+
 Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通过 TSF（Text Services Framework）接收输入。
+
+> **下载即用**：[Release v0.1.0](https://github.com/xiangxirx-dot/openime-win/releases/latest) 提供已打包好的 `LocalPinyin.dll` + `rime.dll` + 词库 + 设置面板 + 皮肤，解压后 `regsvr32` 注册即可，不必自行编译。
 
 - 全拼 / 简拼 / 纠错 / 整句，模糊音、简繁切换、三套双拼（小鹤 / 自然码 / 微软）
 - 自带 Direct2D 候选框：星云粒子、逐格描边揭示、出场粒子解体，可换皮肤
