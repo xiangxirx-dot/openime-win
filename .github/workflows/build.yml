@@ -1,0 +1,45 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch librime 1.18.0 (msvc x64)
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/rime/librime/releases/download/1.18.0/rime-1.18.0-Windows-msvc-x64.7z'
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\rime.7z"
+          & 'C:\Program Files\7-Zip\7z.exe' x "$env:RUNNER_TEMP\rime.7z" "-o$env:RUNNER_TEMP\librime" -y | Out-Null
+          $dll = Get-ChildItem -Path "$env:RUNNER_TEMP\librime" -Recurse -Filter rime.dll | Select-Object -First 1
+          $hdr = Get-ChildItem -Path "$env:RUNNER_TEMP\librime" -Recurse -Filter rime_api.h | Select-Object -First 1
+          if (-not $dll) { throw 'rime.dll not found in release archive' }
+          New-Item -ItemType Directory -Force -Path 'resources\rime\runtime' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'resources\rime\include' | Out-Null
+          Copy-Item $dll.FullName 'resources\rime\runtime\rime.dll' -Force
+          if ($hdr) { Copy-Item $hdr.FullName 'resources\rime\include\rime_api.h' -Force }
+          Get-Item 'resources\rime\runtime\rime.dll' | Select-Object Name, Length
+
+      - name: Build
+        shell: cmd
+        run: App\build.cmd
+
+      - name: Report binary size
+        shell: pwsh
+        run: Get-ChildItem App\build\*.dll, App\build\smoke.exe | Select-Object Name, Length
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openime-win-x64
+          path: |
+            App/build/LocalPinyin.dll
+            App/build/smoke.exe
+          if-no-files-found: error

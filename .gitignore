@@ -8,8 +8,10 @@ App/build/
 *.lib
 *.exp
 
-# Bundled binaries (download with tools/fetch-deps.md steps)
-resources/rime/runtime/
+# librime binary (download the release); dictionaries and schemes are tracked
+resources/rime/runtime/*
+!resources/rime/runtime/rime-data/
+resources/rime/runtime/rime-data/build/
 Addons/tools/out/
 
 # Local screenshots and captures
