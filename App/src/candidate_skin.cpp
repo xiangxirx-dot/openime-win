@@ -198,12 +198,46 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
     take("sparkles", skin.sparkles, 0, 256);
     take("orbit", skin.orbit, 0, 1);
     take("mist_motion", skin.mist_motion, 0, 1);
+    take("sonar", skin.sonar, 0, 1);
+    if (skin.sonar) {
+        // Older builds still get the generic reveal from the same skin file.
+        skin.orbit = skin.sparkles = skin.border_reveal_ms = skin.mist_motion = skin.fade_ms = 0;
+    }
+    take("ink", skin.ink, 0, 1);
+    if (skin.ink) {
+        // 墨韵自己画全部动画；通用的描边、星光、声呐都关掉，免得两套叠在一起。
+        skin.orbit = skin.sparkles = skin.border_reveal_ms = skin.mist_motion = skin.fade_ms = skin.sonar = 0;
+    }
     take("stage", skin.stage, 0, 1);
     take("persistent", skin.persistent, 0, 1);
     take("panel_x", skin.panel_x, -8000, 20000);
     take("panel_y", skin.panel_y, -8000, 20000);
     palette_of("light_", skin.light);
     palette_of("dark_", skin.dark);
+    take("solid", skin.solid, 0, 1);
+    take("seam_flow", skin.seam_flow, 0, 1);
+    take("press", skin.press, 0, 1);
+    take("embers", skin.embers, 0, 1);
+    take("seal", skin.seal, 0, 1);
+    take("patrol", skin.patrol, 0, 1);
+
+    const auto glow_of = [&](const char* key, COLORREF& value) {
+        const auto it = fields.find(key);
+        if (it == fields.end()) return;
+        COLORREF parsed{};
+        if (color(it->second, parsed)) {
+            value = parsed;
+            skin.glow.custom = true;
+        } else {
+            notes.push_back(std::string(key) + " ignored");
+        }
+        fields.erase(it);
+    };
+    glow_of("glow_deep", skin.glow.deep);
+    glow_of("glow_a", skin.glow.a);
+    glow_of("glow_b", skin.glow.b);
+    glow_of("glow_c", skin.glow.c);
+    glow_of("glow_hot", skin.glow.hot);
 
     const auto name = fields.find("name");
     if (name != fields.end()) fields.erase(name);
@@ -260,6 +294,10 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
 
 namespace {
 std::filesystem::path skin_path() {
+    // 预览/截图用：OPENIME_SKIN_FILE 指向任意皮肤文件，不用覆盖正在用的 active 皮肤。
+    wchar_t forced[MAX_PATH]{};
+    if (const DWORD length = GetEnvironmentVariableW(L"OPENIME_SKIN_FILE", forced, MAX_PATH); length && length < MAX_PATH)
+        return std::filesystem::path(forced);
     PWSTR folder = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder))) return {};
     const std::filesystem::path directory(folder);

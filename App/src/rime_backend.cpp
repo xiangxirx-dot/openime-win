@@ -148,7 +148,7 @@ public:
         return result;
     }
 
-    Resolution resolve(const std::string& input, int index) {
+    Resolution resolve(const std::string& input, int index, bool allow_partial) {
         Resolution result;
         if (!api_ || index < 0) return result;
         const std::scoped_lock lock(mutex_);
@@ -160,12 +160,34 @@ public:
             result.text = wide(commit.text);
             api_->free_commit(&commit);
         }
+        if (!result.text.empty()) return result;
+
         RIME_STRUCT(RimeContext, context);
         if (api_->get_context(session_, &context)) {
-            if (context.composition.preedit) result.remainder = context.composition.preedit;
-            if (result.text.empty() && context.commit_text_preview) result.text = wide(context.commit_text_preview);
+            result.text = wide(context.commit_text_preview);
+            const std::string_view preedit = context.composition.preedit ? context.composition.preedit : "";
+            const int selected_end = context.composition.sel_start;
+            if (allow_partial && selected_end > 0 && static_cast<size_t>(selected_end) < preedit.size()) {
+                std::string remainder;
+                for (const char c : preedit.substr(selected_end)) {
+                    if (c >= 'a' && c <= 'z') remainder.push_back(c);
+                    else if (c != ' ' && c != '\'') {
+                        remainder.clear();
+                        break;
+                    }
+                }
+                if (!remainder.empty() && remainder.size() < input.size() && input.ends_with(remainder)) {
+                    const std::string prefix(preedit.substr(0, selected_end));
+                    auto selected = wide(prefix.c_str());
+                    if (!selected.empty()) {
+                        result.text = std::move(selected);
+                        result.remainder = std::move(remainder);
+                    }
+                }
+            }
             api_->free_context(&context);
         }
+        api_->clear_composition(session_);
         return result;
     }
 
@@ -222,9 +244,10 @@ std::vector<std::wstring> rime_preview(const std::string& code, size_t limit) {
     return runtime().preview(code, limit);
 }
 
-Resolution rime_resolve(const std::string& code, int index) {
-    return runtime().resolve(code, index);
+Resolution rime_resolve(const std::string& code, int index, bool allow_partial) {
+    return runtime().resolve(code, index, allow_partial);
 }
 }
+
 
 

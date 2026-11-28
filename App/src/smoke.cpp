@@ -29,6 +29,14 @@ void test_rime() {
     first("minshengyinhang", L"民生银行");
     first("woxiangqubeijing", L"我想去北京");
     first("shijian", L"时间");
+    const auto original = pinyin::candidates("woquyuanlai", false);
+    const auto row = std::find_if(original.begin(), original.end(),
+        [](const pinyin::Choice& choice) { return choice.word == L"我去"; });
+    require(row != original.end(), "woquyuanlai segment");
+    const auto part_repro = pinyin::commit("woquyuanlai", *row);
+    require(part_repro.text == L"我去" && part_repro.remainder == "yuanlai", "segment keeps only raw ASCII suffix");
+    const auto complete_repro = pinyin::commit("woquyuanlai", original.front());
+    require(complete_repro.text == L"我去原来" && complete_repro.remainder.empty(), "full commit does not repeat Chinese or pinyin");
     const auto sentences = pinyin::candidates("woxiangqubeijing", false);
     require(!sentences.empty() && sentences.front().word == L"我想去北京", "sentence candidate first");
     const auto whole = pinyin::commit("woxiangqubeijing", sentences.front());
@@ -44,6 +52,23 @@ void test_rime() {
         }
     }
     require(continued, "partial segment commit reports a remainder");
+    std::string pending = "woxiangqubeijing";
+    std::wstring committed;
+    const std::pair<std::wstring_view, std::string_view> segments[] = {
+        {L"我想", "qubeijing"}, {L"去", "beijing"}, {L"北京", ""}
+    };
+    for (const auto& [word, remainder] : segments) {
+        const auto choices = pinyin::candidates(pending, false);
+        const auto segment_row = std::find_if(choices.begin(), choices.end(),
+            [word](const pinyin::Choice& choice) { return choice.word == word; });
+        require(segment_row != choices.end(), "consecutive segment is selectable");
+        const auto selection = pinyin::commit(pending, *segment_row);
+        require(selection.text == word && selection.remainder == remainder,
+            "consecutive selection keeps only the remaining pinyin");
+        committed += selection.text;
+        pending = selection.remainder;
+    }
+    require(committed == L"我想去北京", "consecutive selections commit the full sentence");
     require(!pinyin::candidates("nihao", false).empty(), "hints available");
 }
 
@@ -140,6 +165,14 @@ int main(int argc, char** argv) {
             first("nihap", L"你好");
             first("nihhao", L"你好");
             first("shijian", L"时间");
+    const auto original = pinyin::candidates("woquyuanlai", false);
+    const auto row = std::find_if(original.begin(), original.end(),
+        [](const pinyin::Choice& choice) { return choice.word == L"我去"; });
+    require(row != original.end(), "woquyuanlai segment");
+    const auto part_repro = pinyin::commit("woquyuanlai", *row);
+    require(part_repro.text == L"我去" && part_repro.remainder == "yuanlai", "segment keeps only raw ASCII suffix");
+    const auto complete_repro = pinyin::commit("woquyuanlai", original.front());
+    require(complete_repro.text == L"我去原来" && complete_repro.remainder.empty(), "full commit does not repeat Chinese or pinyin");
             if (!pinyin::candidates("").empty() || !pinyin::candidates("123").empty()
                 || !pinyin::candidates(std::string(33, 'a')).empty())
                 throw std::runtime_error("invalid input");
@@ -238,6 +271,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+
 
 
 

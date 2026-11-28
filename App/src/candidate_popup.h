@@ -1,6 +1,7 @@
 #pragma once
 #include "candidate_skin.h"
 #include "choice.h"
+#include "ink_scene.h"
 #include <d2d1.h>
 #include <wrl/client.h>
 #include <functional>
@@ -26,6 +27,8 @@ class StarRenderer {
 public:
     ~StarRenderer();
     void warm_up() { initialize(); }
+    // 皮肤换了辉光配色就重画渐变；没换就直接返回，不会反复重建 D2D 资源。
+    void set_glow(const SkinGlow& glow);
     bool draw(HDC dc, RECT frame, const std::vector<ParticleLight>& lights);
 private:
     bool initialize();
@@ -40,6 +43,9 @@ private:
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> glow_;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> violet_, teal_, red_, pink_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> line_;
+    SkinGlow glow_theme_{};
+    bool glow_set_{};
+    D2D1_COLOR_F tint_white_{}, tint_teal_{}, tint_red_{}, tint_violet_{};
 };
 class CandidatePopup {
 public:
@@ -53,6 +59,7 @@ public:
     void show(const std::string& code, const std::vector<std::wstring>& words, size_t page, const std::wstring& hint = {});
     void show(const std::string& code, const std::vector<pinyin::Choice>& choices, size_t page, const std::wstring& hint = {});
     void hide(bool animate = false);
+    void confirm_sonar(size_t index, bool closing);
     // Reload active.openime-skin when its timestamp moved (skin authors edit the
     // file and keep typing; they should not have to restart the host app).
     void refresh_skin();
@@ -86,7 +93,11 @@ private:
     static void CALLBACK warm_timer(HWND, UINT, UINT_PTR, DWORD);
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void paint(HDC dc, RECT bounds, int pass = 0, ULONGLONG frame_time = 0) const;
-    bool present();
+    bool present(const RECT* frame = nullptr);
+    void paint_sonar(HDC dc, RECT bounds, ULONGLONG now) const;
+    // 墨韵皮肤（skin.ink）走自己的整窗 Direct2D 合成。
+    void present_ink();
+    std::unique_ptr<InkScene> ink_;
     void start_fade();
     void start_resize_echo();
     void update_effects(bool opening, bool changed);
@@ -109,6 +120,15 @@ private:
     ULONGLONG fade_start_{};
     ULONGLONG border_start_{};
     ULONGLONG stars_until_{};
+    // 熔线与压印的时间窗口：只在打字后的一小段里跑计时器，静止时不占 CPU。
+    ULONGLONG flow_start_{}, flow_until_{};
+    ULONGLONG press_start_{}, press_until_{};
+    ULONGLONG embers_until_{}, patrol_start_{}, patrol_until_{}, seal_start_{}, seal_until_{};
+    ULONGLONG sonar_scan_start_{}, sonar_scan_until_{}, sonar_echo_start_{};
+    size_t sonar_code_length_{};
+    int sonar_direction_ = 1;
+    int sonar_echo_x_{};
+    bool sonar_closing_{};
     bool effects_enabled_{};
     bool allow_effects_ = true;
     bool warmed_{}, flashing_{};

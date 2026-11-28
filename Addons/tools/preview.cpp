@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -16,8 +17,13 @@ BOOL CALLBACK find_window(HWND window, LPARAM param) {
     if (!IsWindowVisible(window)) return TRUE;
     wchar_t cls[64]{};
     GetClassNameW(window, cls, ARRAYSIZE(cls));
-    if (std::wstring(cls) != L"Static") return TRUE;
-    wchar_t title[512]{};
+    // 面板的窗口类就是 OpenIMECandidateSurface；机器上可能同时挂着别的输入法实例
+    // （同一个类、同一个标题），所以必须再按进程号认领自己的那一个。
+    if (std::wstring(cls) != L"OpenIMECandidateSurface") return TRUE;
+    DWORD owner = 0;
+    GetWindowThreadProcessId(window, &owner);
+    if (owner != GetCurrentProcessId()) return TRUE;
+    wchar_t title[1024]{};
     GetWindowTextW(window, title, ARRAYSIZE(title));
     if (std::wstring(title).rfind(capture->prefix, 0) != 0) return TRUE;
     capture->window = window;
@@ -103,7 +109,11 @@ int main(int argc, char** argv) {
     log("start");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    const std::string code = argc > 1 ? argv[1] : "gonggongjiaotong";
+    // 以 -- 开头的是模式开关，不是拼音串：这样 --frames / --exit 不会被当成输入显示出来。
+    const std::string mode_arg = argc > 1 ? std::string(argv[1]) : std::string();
+    const std::string code =
+        (mode_arg.empty() || mode_arg.rfind("--", 0) == 0) ? std::string("gonggongjiaotong") : mode_arg;
+    const int word_from = (mode_arg.rfind("--", 0) == 0) ? 2 : 2;
     std::vector<pinyin::Choice> words;
     for (int i = 2; i < argc; ++i) {
         const int length = MultiByteToWideChar(CP_UTF8, 0, argv[i], -1, nullptr, 0);
@@ -115,7 +125,7 @@ int main(int argc, char** argv) {
         {L"公交", L"gong jiao", -1}, {L"公共汽车", L"gong gong qi che", -1}};
 
     CandidatePopup popup;
-    const std::string mode = argc > 1 ? std::string(argv[1]) : std::string();
+    const std::string mode = mode_arg;
     const bool flash = mode == "--flash" || mode == "--flash-trad";
     std::string shown_code = code;
     if (mode == "--flash-trad") {
@@ -130,10 +140,45 @@ int main(int argc, char** argv) {
     }
     Capture capture;
     capture.prefix.assign(shown_code.begin(), shown_code.end());
-    EnumWindows(find_window, reinterpret_cast<LPARAM>(&capture));
+    // 面板窗口是懒创建的：show() 之后要等它真正建好，所以这里轮询几秒再判失败。
+    for (int attempt = 0; attempt < 60 && !capture.window; ++attempt) {
+        EnumWindows(find_window, reinterpret_cast<LPARAM>(&capture));
+        if (!capture.window) pump(50);
+    }
     if (!capture.window) { log("no window"); return 1; }
+    // 抓屏是直接从桌面取像素，面板默认贴着光标位置，可能正好压在任务栏上；
+    // 顶到屏幕上方空白处再拍，截图里就只剩面板本身和它周围的辉光。
+    // 位置也可以用环境变量挪：别的 preview 进程会同时抢 120,80 这个点，
+    // 两个都置顶的时候，抓屏抓到的是后建的那个。
+    char spot_x[16]{}, spot_y[16]{};
+    const bool has_x = GetEnvironmentVariableA("OPENIME_SHOT_X", spot_x, sizeof(spot_x)) > 0;
+    const bool has_y = GetEnvironmentVariableA("OPENIME_SHOT_Y", spot_y, sizeof(spot_y)) > 0;
+    const int place_x = has_x ? std::atoi(spot_x) : 120;
+    const int place_y = has_y ? std::atoi(spot_y) : 80;
+    SetWindowPos(capture.window, HWND_TOPMOST, place_x, place_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    pump(120);
     log("found");
 
+    if (mode == "--frames" || mode == "--pour") {
+        // 逐帧抓一段开场动画，用来核对描边、熔线、浇铸有没有真的跑起来。
+        RECT shot{};
+        // 再 show 一次（换个选中项）会重新触发 changed，浇铸与压印才会从头跑；
+        // 否则等窗口建好的那几百毫秒里动画已经播完了。
+        const std::string tinted = code + "g";
+        const std::string expanded2 = pinyin::shuangpin_display(tinted);
+        popup.show(tinted, words, 0, std::wstring(expanded2.begin(), expanded2.end()));
+        GetWindowRect(capture.window, &shot);
+        for (int index = 0; index < 22; ++index) {
+            char name[64]{};
+            std::snprintf(name, sizeof(name), "anim-%02d.bmp", index);
+            save_screen_rect(shot, name);
+            pump(mode == "--pour" ? 45 : 80);
+        }
+        log("frames done");
+        popup.hide();
+        CoUninitialize();
+        return 0;
+    }
     std::vector<ULONGLONG> frames;
     frames.reserve(40);
     const ULONGLONG anim_cpu_begin = cpu_ms();
@@ -147,7 +192,7 @@ int main(int argc, char** argv) {
     std::snprintf(note, sizeof(note), "anim cpu %llu ms / %zu frames = %.2f ms per frame",
         cpu_ms() - anim_cpu_begin, frames.size(), double(cpu_ms() - anim_cpu_begin) / double(frames.size()));
     log(note);
-    std::snprintf(note, sizeof(note), "frames n=%zu min=%llu avg=%llu max=%llu ms (wall %.llu)", frames.size(),
+    std::snprintf(note, sizeof(note), "frames n=%zu min=%llu avg=%llu max=%llu ms", frames.size(),
         *std::min_element(frames.begin(), frames.end()),
         [&] { ULONGLONG total = 0; for (auto f : frames) total += f; return total / frames.size(); }(),
         *std::max_element(frames.begin(), frames.end()));
@@ -193,7 +238,11 @@ int main(int argc, char** argv) {
 
     RECT rect{};
     GetWindowRect(capture.window, &rect);
-    save_screen_rect(rect, "panel-screen.bmp");
+    // 这台机器上可能同时跑着别人的 preview（同一个 out 目录），所以截图文件名
+    // 允许用 OPENIME_SHOT_PATH 指定，免得两边互相覆盖同一张 panel-screen.bmp。
+    char shot_path[MAX_PATH]{};
+    const DWORD shot_length = GetEnvironmentVariableA("OPENIME_SHOT_PATH", shot_path, MAX_PATH);
+    save_screen_rect(rect, shot_length && shot_length < MAX_PATH ? shot_path : "panel-screen.bmp");
     if (mode == "--exit") {
         // hide(true) must keep the window alive for the close animation, then
         // destroy it. Measure the window lifetime and grab WM_PRINTCLIENT frames

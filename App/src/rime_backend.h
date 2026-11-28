@@ -9,7 +9,7 @@ namespace pinyin {
 std::vector<Choice> rime_choices(const std::string& code);
 // Resolves what a row really commits. Only called when the user picks a row, so
 // the extra engine pass costs nothing while typing.
-Resolution rime_resolve(const std::string& code, int index);
+Resolution rime_resolve(const std::string& code, int index, bool allow_partial);
 // Whole-phrase rows for the same input: one engine pass per row, so this is the
 // expensive alternative to rime_choices().
 std::vector<std::wstring> rime_preview(const std::string& code, size_t limit);
@@ -20,3 +20,4 @@ bool rime_loaded();
 bool rime_set_option(const std::string& name, bool value);
 bool rime_get_option(const std::string& name);
 }
+

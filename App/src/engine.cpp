@@ -384,7 +384,8 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
 
 Resolution commit(const std::string& raw, const Choice& choice) {
     if (choice.index < 0) return {choice.word, {}};
-    Resolution resolved = rime_resolve(expand(raw), choice.index);
+    const auto expanded = expand(raw);
+    Resolution resolved = rime_resolve(expanded, choice.index, expanded == raw);
     if (resolved.text.empty()) resolved.text = choice.word;
     return resolved;
 }
@@ -422,6 +423,7 @@ bool learn(const std::wstring& word) {
     return written;
 }
 }
+
 
 
 

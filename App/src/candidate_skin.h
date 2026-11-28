@@ -16,6 +16,18 @@ struct SkinLayer {
     std::string action;
 };
 
+// 主题辉光：所有动画（描边、粒子、星轨、切缝、退场）都从这五个颜色取色。
+// 默认值就是内置的紫青配色；老皮肤一个键都不写时 custom=false，
+// 各效果沿用原来的硬编码常量，画面上一个像素都不会变。
+struct SkinGlow {
+    COLORREF deep{RGB(8, 4, 28)};
+    COLORREF a{RGB(148, 104, 255)};
+    COLORREF b{RGB(89, 193, 255)};
+    COLORREF c{RGB(245, 115, 245)};
+    COLORREF hot{RGB(255, 245, 199)};
+    bool custom = false;
+};
+
 struct CandidateSkin {
     SkinPalette light{RGB(255,255,255), RGB(216,224,235), RGB(27,40,56), RGB(79,100,121),
         RGB(19,81,151), RGB(228,240,255), RGB(240,244,249), RGB(71,95,120)};
@@ -30,12 +42,27 @@ struct CandidateSkin {
     int sparkles = 0;
     int orbit = 0;
     int mist_motion = 0;
+    int sonar = 0;
+    // 墨韵：水墨手卷。开卷、落墨、运笔、朱砂落款、收卷生烟（见 ink_scene.h）。
+    int ink = 0;
     // 自由画布：stage=1 时窗口铺满虚拟屏幕，图层坐标是屏幕绝对坐标，
     // 面板按 panel_x/panel_y 摆放（-1 = 跟随光标），persistent=1 时空闲也不消失。
     int stage = 0;
     int panel_x = -1;
     int panel_y = -1;
     int persistent = 0;
+    // 熔线：分隔线上流过的一道赤金高光，只在打字那一下点亮。
+    int solid = 0;
+    int seam_flow = 0;
+    // 压印：每次敲键，首候选外沿迸出一圈快速散开的余晖。
+    int press = 0;
+    // 余烬：敲键后从底沿升起的一层火星，六秒后自己熄掉。
+    int embers = 0;
+    // 落款：每次内容变化，右下角砸下一枚朱印。
+    int seal = 0;
+    // 巡边：一点亮光绕着版框跑完一圈。
+    int patrol = 0;
+    SkinGlow glow;
     std::string image;
     std::vector<SkinLayer> layers;
 };

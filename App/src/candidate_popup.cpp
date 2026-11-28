@@ -3,13 +3,30 @@
 #include <filesystem>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
 #include <utility>
 #include <wincodec.h>
 #include <wincrypt.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+
+namespace {
+// StarRenderer 写在文件最前，用不了下面匿名命名空间里的 mix，这里自备一份。
+COLORREF shade(COLORREF from, COLORREF to, double amount) {
+    amount = std::clamp(amount, 0.0, 1.0);
+    return RGB(static_cast<int>(std::lround(GetRValue(from) + (GetRValue(to) - GetRValue(from)) * amount)),
+        static_cast<int>(std::lround(GetGValue(from) + (GetGValue(to) - GetGValue(from)) * amount)),
+        static_cast<int>(std::lround(GetBValue(from) + (GetBValue(to) - GetBValue(from)) * amount)));
+}
+
+D2D1_COLOR_F tint_of(COLORREF color) {
+    return D2D1::ColorF(GetRValue(color) / 255.0f, GetGValue(color) / 255.0f, GetBValue(color) / 255.0f, 1.0f);
+}
+}
 
 bool StarRenderer::initialize() {
     if (target_ && glow_ && violet_ && teal_ && red_ && pink_ && line_) return true;
@@ -17,36 +34,73 @@ bool StarRenderer::initialize() {
     const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
     if (FAILED(factory_->CreateDCRenderTarget(&properties, target_.ReleaseAndGetAddressOf()))) return false;
-    constexpr D2D1_GRADIENT_STOP stops[]{
+    D2D1_GRADIENT_STOP stops[5]{
         {0.00f, {1.00f, 0.99f, 1.00f, 0.97f}},
         {0.15f, {0.92f, 0.96f, 1.00f, 0.95f}},
         {0.36f, {0.51f, 0.62f, 1.00f, 0.39f}},
         {0.67f, {0.39f, 0.17f, 0.99f, 0.09f}},
         {1.00f, {0.24f, 0.13f, 0.68f, 0.00f}},
     };
-    constexpr D2D1_GRADIENT_STOP violet_stops[]{
+    D2D1_GRADIENT_STOP violet_stops[4]{
         {0.00f, {0.98f, 0.84f, 1.00f, 1.00f}},
         {0.19f, {0.79f, 0.39f, 1.00f, 0.91f}},
         {0.46f, {0.61f, 0.20f, 1.00f, 0.43f}},
         {1.00f, {0.31f, 0.06f, 0.66f, 0.00f}},
     };
-    constexpr D2D1_GRADIENT_STOP teal_stops[]{
+    D2D1_GRADIENT_STOP teal_stops[4]{
         {0.00f, {0.84f, 1.00f, 0.98f, 1.00f}},
         {0.16f, {0.27f, 0.97f, 0.89f, 0.94f}},
         {0.43f, {0.06f, 0.73f, 0.77f, 0.44f}},
         {1.00f, {0.04f, 0.44f, 0.64f, 0.00f}},
     };
-    constexpr D2D1_GRADIENT_STOP red_stops[]{
+    D2D1_GRADIENT_STOP red_stops[4]{
         {0.00f, {0.79f, 0.50f, 0.49f, 0.90f}},
         {0.15f, {0.75f, 0.23f, 0.25f, 0.73f}},
         {0.42f, {0.61f, 0.09f, 0.18f, 0.31f}},
         {1.00f, {0.54f, 0.04f, 0.21f, 0.00f}},
-    };    constexpr D2D1_GRADIENT_STOP pink_stops[]{
+    };
+    D2D1_GRADIENT_STOP pink_stops[4]{
         {0.00f, {1.00f, 0.81f, 0.90f, 0.97f}},
         {0.18f, {0.94f, 0.43f, 0.71f, 0.86f}},
         {0.48f, {0.75f, 0.20f, 0.55f, 0.34f}},
         {1.00f, {0.52f, 0.09f, 0.42f, 0.00f}},
-    };    const auto make_brush = [&](const auto& values, auto& brush) {
+    };
+    tint_white_ = D2D1::ColorF(0.86f, 0.94f, 1.00f, 1.0f);
+    tint_teal_ = D2D1::ColorF(0.53f, 1.00f, 0.93f, 1.0f);
+    tint_red_ = D2D1::ColorF(1.00f, 0.50f, 0.44f, 1.0f);
+    tint_violet_ = D2D1::ColorF(0.83f, 0.54f, 1.00f, 1.0f);
+    if (glow_set_ && glow_theme_.custom) {
+        // 皮肤给了自己的辉光配色：用它的五个颜色重铺渐变，色相跟着皮肤走。
+        const auto set = [](D2D1_GRADIENT_STOP* target, COLORREF core, COLORREF tail) {
+            const auto bright = tint_of(shade(core, RGB(255, 255, 255), 0.42));
+            const auto solid = tint_of(core);
+            const auto fade = tint_of(shade(core, tail, 0.30));
+            const auto out = tint_of(tail);
+            target[0] = {0.00f, {bright.r, bright.g, bright.b, 1.00f}};
+            target[1] = {0.19f, {solid.r, solid.g, solid.b, 0.92f}};
+            target[2] = {0.46f, {fade.r, fade.g, fade.b, 0.43f}};
+            target[3] = {1.00f, {out.r, out.g, out.b, 0.00f}};
+        };
+        set(violet_stops, glow_theme_.a, glow_theme_.deep);
+        set(teal_stops, glow_theme_.b, glow_theme_.deep);
+        set(red_stops, glow_theme_.c, glow_theme_.deep);
+        set(pink_stops, shade(glow_theme_.c, glow_theme_.hot, 0.55), glow_theme_.deep);
+        const auto halo_core = tint_of(glow_theme_.hot);
+        const auto halo_mid = tint_of(shade(glow_theme_.a, glow_theme_.hot, 0.30));
+        const auto halo_outer = tint_of(shade(glow_theme_.a, glow_theme_.deep, 0.35));
+        const auto halo_tail = tint_of(shade(glow_theme_.a, glow_theme_.deep, 0.72));
+        const auto halo_end = tint_of(glow_theme_.deep);
+        stops[0] = {0.00f, {halo_core.r, halo_core.g, halo_core.b, 0.97f}};
+        stops[1] = {0.15f, {halo_mid.r, halo_mid.g, halo_mid.b, 0.95f}};
+        stops[2] = {0.36f, {halo_outer.r, halo_outer.g, halo_outer.b, 0.39f}};
+        stops[3] = {0.67f, {halo_tail.r, halo_tail.g, halo_tail.b, 0.09f}};
+        stops[4] = {1.00f, {halo_end.r, halo_end.g, halo_end.b, 0.00f}};
+        tint_white_ = tint_of(glow_theme_.hot);
+        tint_teal_ = tint_of(glow_theme_.b);
+        tint_red_ = tint_of(glow_theme_.c);
+        tint_violet_ = tint_of(glow_theme_.a);
+    }
+    const auto make_brush = [&](const auto& values, auto& brush) {
         Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> gradient;
         return SUCCEEDED(target_->CreateGradientStopCollection(values, ARRAYSIZE(values), D2D1_GAMMA_1_0,
                    D2D1_EXTEND_MODE_CLAMP, &gradient))
@@ -58,6 +112,24 @@ bool StarRenderer::initialize() {
         || FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), line_.ReleaseAndGetAddressOf())))
         return false;
     return true;
+}
+
+void StarRenderer::set_glow(const SkinGlow& glow) {
+    const bool same = glow_set_ && glow.custom == glow_theme_.custom
+        && (!glow.custom
+            || (glow.deep == glow_theme_.deep && glow.a == glow_theme_.a && glow.b == glow_theme_.b
+                && glow.c == glow_theme_.c && glow.hot == glow_theme_.hot));
+    if (same) return;
+    glow_theme_ = glow;
+    glow_set_ = true;
+    // 掉所有渐变，下一次 initialize() 会照新颜色重建。D2D 资源只在皮肤换色时重建一次。
+    target_.Reset();
+    glow_.Reset();
+    violet_.Reset();
+    teal_.Reset();
+    red_.Reset();
+    pink_.Reset();
+    line_.Reset();
 }
 
 StarRenderer::~StarRenderer() {
@@ -131,13 +203,11 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
     const auto outer_glow = [&](const ParticleLight& star) {
         return std::clamp(outside_distance(star) / std::max(1.5f, star.radius * 0.60f), 0.0f, 1.0f);
     };
-    const auto tint = [](StarColor color, float alpha) {
-        switch (color) {
-        case StarColor::teal: return D2D1::ColorF(0.53f, 1.0f, 0.93f, alpha);
-        case StarColor::red: return D2D1::ColorF(1.0f, 0.50f, 0.44f, alpha);
-        case StarColor::violet: return D2D1::ColorF(0.83f, 0.54f, 1.0f, alpha);
-        default: return D2D1::ColorF(0.86f, 0.94f, 1.0f, alpha);
-        }
+    const auto tint = [this](StarColor color, float alpha) {
+        const auto& base = color == StarColor::teal ? tint_teal_
+            : color == StarColor::red ? tint_red_
+            : color == StarColor::violet ? tint_violet_ : tint_white_;
+        return D2D1::ColorF(base.r, base.g, base.b, alpha);
     };
     // Render trails before the star cores so bright heads stay crisp.
     for (const auto& star : lights) {
@@ -230,6 +300,17 @@ SkinPalette palette(const CandidateSkin& skin) {
             GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOWTEXT),
             GetSysColor(COLOR_HIGHLIGHTTEXT), GetSysColor(COLOR_HIGHLIGHT),
             GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)};
+    }
+    // 皮肤作者和截图流程要一次看两套明暗，允许用环境变量强制：
+    // OPENIME_FORCE_THEME=light / dark（不设就照系统设置）。
+    char* forced = nullptr;
+    size_t forced_size = 0;
+    if (_dupenv_s(&forced, &forced_size, "OPENIME_FORCE_THEME") == 0 && forced) {
+        const bool light = std::string_view(forced) == "light";
+        const bool dark = std::string_view(forced) == "dark";
+        free(forced);
+        if (light) return skin.light;
+        if (dark) return skin.dark;
     }
     DWORD light = 1;
     DWORD size = sizeof(light);
@@ -392,7 +473,13 @@ COLORREF mix(COLORREF from, COLORREF to, double progress) {
         std::lround(GetBValue(from) + (GetBValue(to) - GetBValue(from)) * progress));
 }
 
-void stars(HDC dc, RECT rect, int count, int dpi, ULONGLONG now, bool animated, unsigned seed) {
+void stars(HDC dc, RECT rect, int count, int dpi, ULONGLONG now, bool animated, unsigned seed,
+    const SkinGlow& glow) {
+    // 老皮肤不写 glow_* 时仍然用原来的深蓝底 + 金银青三色，画面完全不变。
+    const COLORREF base = glow.custom ? glow.deep : RGB(22, 19, 48);
+    const COLORREF warm = glow.custom ? glow.hot : RGB(255, 224, 154);
+    const COLORREF middle = glow.custom ? glow.a : RGB(191, 151, 255);
+    const COLORREF cool = glow.custom ? glow.b : RGB(156, 218, 255);
     unsigned random = seed;
     const auto unit = [&] {
         random = random * 1664525u + 1013904223u;
@@ -406,13 +493,13 @@ void stars(HDC dc, RECT rect, int count, int dpi, ULONGLONG now, bool animated, 
         const double beat = animated ? 0.5 + 0.5 * std::sin(static_cast<double>(now % 100000) / period * 6.283 + phase)
             : 0.48;
         const double brightness = 0.17 + 0.41 * beat * beat;
-        const COLORREF tint = i % 5 == 0 ? RGB(255,224,154) : i % 3 == 0 ? RGB(191,151,255) : RGB(156,218,255);
-        const COLORREF color = mix(RGB(22,19,48), tint, brightness);
+        const COLORREF tint = i % 5 == 0 ? warm : i % 3 == 0 ? middle : cool;
+        const COLORREF color = mix(base, tint, brightness);
         const int dot = std::max(1, scale(i % 4 == 0 ? 2 : 1, dpi));
         fill(dc, {x, y, x + dot, y + dot}, color);
         if (i % 7 == 0 && beat > 0.62) {
             const int arm = std::max(dot, scale(3, dpi));
-            const auto ray = mix(RGB(22,19,48), tint, brightness * 0.55);
+            const auto ray = mix(base, tint, brightness * 0.55);
             fill(dc, {x - arm, y, x + arm + 1, y + 1}, ray);
             fill(dc, {x, y - arm, x + 1, y + arm + 1}, ray);
             fill(dc, {x, y, x + dot, y + dot}, tint);
@@ -420,7 +507,22 @@ void stars(HDC dc, RECT rect, int count, int dpi, ULONGLONG now, bool animated, 
     }
 }
 
-void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, double phase, int density) {
+void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, double phase, int density,
+    const SkinGlow& glow) {
+    COLORREF deep = RGB(30, 10, 84), body = RGB(83, 24, 158), core = RGB(148, 104, 255), finish = RGB(220, 224, 255);
+    COLORREF neon[5]{RGB(182, 97, 255), RGB(89, 193, 255), RGB(245, 115, 245), RGB(149, 247, 255),
+        RGB(255, 219, 156)};
+    if (glow.custom) {
+        deep = glow.deep;
+        body = mix(glow.deep, glow.a, 0.42);
+        core = glow.a;
+        finish = mix(glow.a, glow.hot, 0.72);
+        neon[0] = glow.a;
+        neon[1] = glow.b;
+        neon[2] = glow.c;
+        neon[3] = mix(glow.b, glow.hot, 0.55);
+        neon[4] = glow.hot;
+    }
     const double progress = std::clamp(phase, 0.0, 1.0);
     if (progress <= 0) return;
     const int inset = std::max(1, scale(2, dpi));
@@ -462,10 +564,10 @@ void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, dou
             DeleteObject(pen);
         }
     };
-    stroke(std::max(2, scale(9, dpi)), RGB(30,10,84));
-    stroke(std::max(2, scale(5, dpi)), RGB(83,24,158));
-    stroke(std::max(1, scale(2, dpi)), mix(RGB(148,104,255), color, 0.65));
-    stroke(std::max(1, scale(1, dpi)), RGB(220,224,255));
+    stroke(std::max(2, scale(9, dpi)), deep);
+    stroke(std::max(2, scale(5, dpi)), body);
+    stroke(std::max(1, scale(2, dpi)), mix(core, color, 0.65));
+    stroke(std::max(1, scale(1, dpi)), finish);
 
     if (density && phase < 1.42 && trace.size() > 1 && perimeter > 0) {
         const auto point_at = [&](double distance) {
@@ -482,8 +584,6 @@ void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, dou
             state = state * 1664525u + 1013904223u;
             return static_cast<double>(state >> 8) / 16777216.0;
         };
-        const COLORREF neon[]{RGB(182,97,255), RGB(89,193,255), RGB(245,115,245),
-            RGB(149,247,255), RGB(255,219,156)};
         const double head = perimeter * progress;
         const double tail = std::min(head, perimeter * 0.49);
         const double afterglow = std::clamp((1.42 - phase) / 0.42, 0.0, 1.0);
@@ -495,23 +595,25 @@ void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, dou
             const auto x = anchor.x + std::lround(drift * std::cos(angle));
             const auto y = anchor.y + std::lround(drift * std::sin(angle));
             const double intensity = (0.15 + 0.85 * random()) * (1 - 0.55 * age) * afterglow;
-            const auto core = mix(RGB(8,4,28), neon[i % ARRAYSIZE(neon)], intensity);
+            const auto dot_color = mix(glow.custom ? glow.deep : RGB(8, 4, 28), neon[i % 5], intensity);
             const int dot = std::max(1, scale(i % 11 == 0 ? 2 : 1, dpi));
             if (i % 9 == 0 && intensity > 0.20) {
                 const int ray = std::max(2, scale(i % 18 == 0 ? 5 : 3, dpi));
-                const auto glow = mix(RGB(8,4,28), core, 0.52);
-                fill(dc, {x - ray, y, x + ray + 1, y + dot}, glow);
-                fill(dc, {x, y - ray, x + dot, y + ray + 1}, glow);
+                const auto halo_color = mix(glow.custom ? glow.deep : RGB(8, 4, 28), dot_color, 0.52);
+                fill(dc, {x - ray, y, x + ray + 1, y + dot}, halo_color);
+                fill(dc, {x, y - ray, x + dot, y + ray + 1}, halo_color);
             }
-            fill(dc, {x, y, x + dot, y + dot}, core);
+            fill(dc, {x, y, x + dot, y + dot}, dot_color);
         }
         if (phase < 1) {
             const auto tip = trace.back();
             const int arm = std::max(3, scale(7, dpi));
-            fill(dc, {tip.x - arm, tip.y - 1, tip.x + arm + 1, tip.y + 2}, RGB(164,112,255));
-            fill(dc, {tip.x - 1, tip.y - arm, tip.x + 2, tip.y + arm + 1}, RGB(164,112,255));
-            fill(dc, {tip.x - arm / 2, tip.y, tip.x + arm / 2 + 1, tip.y + 1}, RGB(255,245,199));
-            fill(dc, {tip.x, tip.y - arm / 2, tip.x + 1, tip.y + arm / 2 + 1}, RGB(255,245,199));
+            const COLORREF tail = glow.custom ? mix(glow.a, glow.hot, 0.45) : RGB(164, 112, 255);
+            const COLORREF spark = glow.custom ? glow.hot : RGB(255, 245, 199);
+            fill(dc, {tip.x - arm, tip.y - 1, tip.x + arm + 1, tip.y + 2}, tail);
+            fill(dc, {tip.x - 1, tip.y - arm, tip.x + 2, tip.y + arm + 1}, tail);
+            fill(dc, {tip.x - arm / 2, tip.y, tip.x + arm / 2 + 1, tip.y + 1}, spark);
+            fill(dc, {tip.x, tip.y - arm / 2, tip.x + 1, tip.y + arm / 2 + 1}, spark);
         }
     }
 }
@@ -576,7 +678,10 @@ double opening_flash(double time, double duration) {
     return std::exp(-phase * phase);
 }
 void draw_cut(HDC dc, RECT frame, int seam, int dpi, double time, double duration, int radius,
-    unsigned seed, StarRenderer& renderer) {
+    unsigned seed, StarRenderer& renderer, const SkinGlow& glow) {
+    const COLORREF rail_halo = glow.custom ? mix(glow.a, glow.deep, 0.55) : RGB(129, 41, 235);
+    const COLORREF rail_body = glow.custom ? glow.a : RGB(179, 91, 255);
+    const COLORREF rail_top = glow.custom ? mix(glow.a, glow.hot, 0.62) : RGB(238, 194, 255);
     const int inset = std::max(2, scale(2, dpi));
     const int span = std::max(1, static_cast<int>(frame.right - frame.left - 2 * inset));
     const int step = std::max(1, scale(2, dpi));
@@ -584,9 +689,9 @@ void draw_cut(HDC dc, RECT frame, int seam, int dpi, double time, double duratio
     const int halo = std::max(2, scale(3, dpi));
     const auto rail = [&](int x, int right, int at, double strength) {
         if (strength < 0.04 || right <= x) return;
-        fill(dc, {x, at - halo, right, at + halo + 1}, mix(RGB(0,0,0), RGB(129,41,235), strength * 0.34));
-        fill(dc, {x, at - 1, right, at + 2}, mix(RGB(0,0,0), RGB(179,91,255), strength * 0.64));
-        fill(dc, {x, at, right, at + 1}, mix(RGB(0,0,0), RGB(238,194,255), strength));
+        fill(dc, {x, at - halo, right, at + halo + 1}, mix(RGB(0,0,0), rail_halo, strength * 0.34));
+        fill(dc, {x, at - 1, right, at + 2}, mix(RGB(0,0,0), rail_body, strength * 0.64));
+        fill(dc, {x, at, right, at + 1}, mix(RGB(0,0,0), rail_top, strength));
     };
     const auto edge = [&](int column, bool lower) {
         const int corner = std::clamp(std::max(reach - column, column - (span - reach)), 0, reach);
@@ -676,7 +781,7 @@ StarColor sky_color(bool large, double hue) {
 void particle_reveal(HDC dc, RECT frame, int radius, int dpi, COLORREF tint,
     double time, double duration, bool stationary, int immediate_width,
     const std::vector<StarFlight>& flights, const std::vector<double>& arrivals, StarRenderer& renderer,
-    bool draw_horizontal_border) {
+    bool draw_horizontal_border, const SkinGlow& glow) {
     const int width = frame.right - frame.left;
     const int height = frame.bottom - frame.top;
     if (width < 4 || height < 4) return;
@@ -691,18 +796,21 @@ void particle_reveal(HDC dc, RECT frame, int radius, int dpi, COLORREF tint,
         const int lift = r - static_cast<int>(std::sqrt(std::max(0, r * r - distance * distance)));
         return std::pair{top + lift, bottom - lift};
     };
-    const COLORREF neon[]{RGB(235,188,255), RGB(211,146,255), RGB(248,210,255), RGB(221,164,255)};
+    const COLORREF neon[4]{glow.custom ? glow.a : RGB(235,188,255), glow.custom ? glow.b : RGB(211,146,255),
+        glow.custom ? mix(glow.a, glow.hot, 0.45) : RGB(248,210,255),
+        glow.custom ? mix(glow.c, glow.hot, 0.40) : RGB(221,164,255)};
+    const COLORREF bloom = glow.custom ? mix(glow.a, glow.deep, 0.62) : RGB(173,64,255);
     for (int x = left; draw_horizontal_border && x <= right; x += step) {
         const double position = (x - frame.left) / double(width - 1);
         const auto [up, down] = edge(x);
-        const int glow = std::max(1, scale(2, dpi));
+        const int halo = std::max(1, scale(2, dpi));
         for (int y : {up, down}) {
             const double v = (y - frame.top) / double(height - 1);
             const double amount = stationary ? 1 : reveal_at(position, v, time, duration, start, arrivals);
             if (amount <= 0.04) continue;
-            const auto outer = mix(RGB(0,0,0), RGB(173,64,255), amount * 0.49);
-            const auto core = mix(RGB(0,0,0), mix(neon[(x / step) % ARRAYSIZE(neon)], tint, 0.16), amount);
-            fill(dc, {x, y - glow, x + step, y + glow + 1}, outer);
+            const auto outer = mix(RGB(0,0,0), bloom, amount * 0.49);
+            const auto core = mix(RGB(0,0,0), mix(neon[(x / step) % 4], tint, 0.16), amount);
+            fill(dc, {x, y - halo, x + step, y + halo + 1}, outer);
             fill(dc, {x, y, x + std::max(1, step - 1), y + std::max(1, step / 2)}, core);
         }
     }
@@ -714,7 +822,7 @@ void particle_reveal(HDC dc, RECT frame, int radius, int dpi, COLORREF tint,
                 time, duration, start, arrivals);
             if (amount <= 0.04) continue;
             fill(dc, {x - 1, y, x + 2, y + std::max(1, step - 1)},
-                mix(RGB(0,0,0), neon[(y / step) % ARRAYSIZE(neon)], amount * 0.92));
+                mix(RGB(0,0,0), neon[(y / step) % 4], amount * 0.92));
         }
     }
     if (stationary || start >= 1 || time < 0 || time > reveal_delay + duration + 260) return;
@@ -762,6 +870,9 @@ void particle_reveal(HDC dc, RECT frame, int radius, int dpi, COLORREF tint,
     }
 }
 constexpr double resize_duration = 420.0;
+constexpr ULONGLONG sonar_echo_ms = 220;
+constexpr ULONGLONG sonar_hold_ms = 72;
+constexpr int sonar_echo_delay_ms = 42;
 
 void orbit_stars(HDC dc, RECT frame, int dpi, double time, double duration, unsigned seed, StarRenderer& renderer,
     SIZE world = {}, POINT offset = {}, float eased_right = 0) {
@@ -850,6 +961,287 @@ void resize_stars(HDC dc, int from, int to, int height, int dpi, double time, un
         white_spark(dc, x, y, dpi, std::clamp(flash, 0.0, 1.0), i % 12 == 0);
     }
 }
+// 熔线：分隔线上缓缓流过的一道赤金高光。它是"输入还活着"的信号——只在你敲键后的
+// 一小段时间里亮，松手就暗下去，所以静止时既不抢眼也不烧 CPU。
+void seam_flow(HDC dc, RECT frame, int seam, int dpi, double seconds, double strength,
+    COLORREF base, const SkinGlow& glow) {
+    const int left = scale(3, dpi), right = static_cast<int>(frame.right) - scale(3, dpi);
+    const int span = right - left;
+    if (span < 40) return;
+    const int head = left + static_cast<int>((0.5 - 0.5 * std::cos(seconds * 0.9)) * span);
+    const int trail = std::max(16, scale(54, dpi));
+    const int band = std::max(1, scale(1, dpi));
+    for (int step = 0; step < trail; ++step) {
+        const int x = head - step;
+        if (x < left) break;
+        const double fade = 1.0 - double(step) / trail;
+        const double amount = fade * fade;
+        const auto hot = mix(base, glow.hot, strength * (0.30 + 0.62 * fade));
+        const auto warm = mix(base, glow.a, strength * (0.26 + 0.52 * fade));
+        fill(dc, {x, seam - band, x + 1, seam}, mix(warm, hot, 0.25 + amount * 0.6));
+        fill(dc, {x, seam, x + 1, seam + band + 1}, mix(warm, hot, amount));
+        fill(dc, {x, seam - 2 * band, x + 1, seam - band}, mix(base, hot, amount * 0.34));
+        fill(dc, {x, seam + band + 1, x + 1, seam + 2 * band + 1}, mix(base, warm, amount * 0.30));
+    }
+    // 头部一小簇飞散的火星，像刚浇下去的铅液溅起来。
+    unsigned random = 0x51ed2fu;
+    for (int i = 0; i < 9; ++i) {
+        const double along = random_unit(random);
+        const double rise = random_unit(random) * (0.75 + 0.25 * std::sin(seconds * 2 + i));
+        const double phase = random_unit(random);
+        const int x = head - static_cast<int>(along * scale(15, dpi));
+        const int y = seam - static_cast<int>(rise * scale(8, dpi));
+        const int dot = std::max(1, scale(phase > 0.82 ? 2 : 1, dpi));
+        fill(dc, {x, y, x + dot, y + dot}, mix(base, glow.hot, strength * (0.26 + 0.58 * (1 - rise))));
+    }
+    // 熔线走过的尾巴上，两滴铅液顺着版面滴下来（滴到一半就看不见了）。
+    for (int i = 0; i < 2; ++i) {
+        const double slot = std::fmod(seconds * 0.55 + i * 0.5, 1.0);
+        const int dx = head - static_cast<int>(scale(30 + 40 * i, dpi));
+        if (dx < left || dx > right) continue;
+        const double fall = slot * slot;
+        const int drop = scale(2, dpi);
+        const int dy = seam + static_cast<int>(fall * scale(26, dpi));
+        const COLORREF liquid = mix(base, mix(glow.c, glow.hot, 0.35), strength * (1.0 - slot) * 0.9);
+        fill(dc, {dx, dy, dx + drop, dy + drop + static_cast<int>(fall * drop)}, liquid);
+    }
+}
+
+// ── 余烬：打字之后从底沿升起来的一层火星，飘一阵子自己就熄了。
+// 只在 last change 之后的 6 秒里活跃，所以静止时这个皮肤是完全不动的。
+void embers(HDC dc, RECT bounds, int dpi, ULONGLONG now, ULONGLONG until, unsigned seed, const SkinGlow& glow) {
+    if (until <= now) return;
+    const int width = static_cast<int>(bounds.right - bounds.left);
+    const int height = static_cast<int>(bounds.bottom - bounds.top);
+    if (width < 24 || height < 12) return;
+    const double strength = std::min(1.0, double(until - now) / 900.0);
+    for (int i = 0; i < 22; ++i) {
+        unsigned random = seed ^ (0x9e3779b9u * unsigned(i + 1));
+        const double column = random_unit(random);
+        const double speed = 0.50 + 0.80 * random_unit(random);
+        const double phase = random_unit(random);
+        const double life = std::fmod(phase + speed * (double(now) / 2600.0), 1.0);
+        const double sway = std::sin(double(now) / 520.0 + i * 1.7) * scale(7, dpi);
+        const int x = bounds.left + static_cast<int>(column * width + sway);
+        const int y = bounds.bottom - static_cast<int>(life * height * 0.92);
+        const double fade = std::sin(life * 3.141592653589793) * strength;
+        if (fade <= 0.03 || x <= bounds.left + 2 || x >= bounds.right - 4) continue;
+        const int dot = std::max(1, scale(i % 7 == 0 ? 2 : 1, dpi));
+        const double heat = std::clamp(0.28 + 0.72 * fade, 0.0, 1.0);
+        const COLORREF core = mix(glow.c, glow.hot, heat);
+        // 先铺一层很淡的光晕，再点上核心，火星才有"热"的体积。
+        fill(dc, {x - 1, y - 1, x + dot + 1, y + dot + 1}, mix(glow.deep, core, fade * 0.34));
+        fill(dc, {x, y, x + dot, y + dot}, mix(glow.deep, core, fade));
+    }
+}
+
+// ── 落款：右下角砸下一枚朱印。整块面板的"是谁做的"，也是上屏那一刻的句号。
+void seal_stamp(HDC dc, POINT corner, int dpi, double t, const SkinGlow& glow) {
+    // 落款落在文末：corner 是候选行最后一个字的右下角。
+    if (t <= 0 || t >= 1) return;
+    const double press = std::clamp(t / 0.20, 0.0, 1.0);
+    const double ease = 1 - std::pow(1 - press, 3);
+    const double fade = t < 0.74 ? 1.0 : 1.0 - (t - 0.74) / 0.26;
+    const int size = static_cast<int>(scale(27, dpi) * (1.30 - 0.30 * ease));
+    RECT stamp{corner.x - size, corner.y - size, corner.x, corner.y};
+    if (size < 8) return;
+    const COLORREF ink = mix(RGB(158, 38, 30), glow.c, 0.22);
+    const int thin = std::max(1, scale(1, dpi));
+    const int heavy = std::max(2, scale(2, dpi));
+    // 印面：整块压上去的朱色，靠边更亮，像刚按下去的印泥还在渗。
+    fill(dc, stamp, mix(glow.deep, ink, 0.86 * fade));
+    const COLORREF edge = mix(glow.deep, mix(ink, glow.hot, 0.55), fade);
+    fill(dc, {stamp.left, stamp.top, stamp.right, stamp.top + heavy}, edge);
+    fill(dc, {stamp.left, stamp.bottom - heavy, stamp.right, stamp.bottom}, edge);
+    fill(dc, {stamp.left, stamp.top, stamp.left + heavy, stamp.bottom}, edge);
+    fill(dc, {stamp.right - heavy, stamp.top, stamp.right, stamp.bottom}, edge);
+    // 印面里刻出来的界格：两道竖、一道横，远看就是一方篆印。
+    const COLORREF carve = mix(glow.deep, mix(ink, glow.hot, 0.30), 0.55 * fade);
+    const int third = size / 3;
+    fill(dc, {stamp.left + third, stamp.top + heavy, stamp.left + third + thin, stamp.bottom - heavy}, carve);
+    fill(dc, {stamp.right - third - thin, stamp.top + heavy, stamp.right - third, stamp.bottom - heavy}, carve);
+    const int row = stamp.top + size / 2;
+    fill(dc, {stamp.left + heavy, row, stamp.right - heavy, row + thin}, carve);
+    // 边缘一圈很淡的热晕（只在按住的那一下）。
+    if (t < 0.35) {
+        const int bloom = std::max(1, scale(2, dpi));
+        const double heat = (0.35 - t) / 0.35;
+        const COLORREF halo = mix(glow.deep, glow.hot, 0.42 * heat * fade);
+        fill(dc, {stamp.left - bloom, stamp.top - bloom, stamp.right + bloom, stamp.top}, halo);
+        fill(dc, {stamp.left - bloom, stamp.bottom, stamp.right + bloom, stamp.bottom + bloom}, halo);
+        fill(dc, {stamp.left - bloom, stamp.top, stamp.left, stamp.bottom}, halo);
+        fill(dc, {stamp.right, stamp.top, stamp.right + bloom, stamp.bottom}, halo);
+    }
+}
+
+// ── 巡边：敲一下，一点亮光绕着版框跑完一整圈，像有人提着灯巡视这块版。
+POINT border_point(const RECT& frame, int radius, double s) {
+    const double left = frame.left, top = frame.top, right = frame.right, bottom = frame.bottom;
+    const double r = std::max(0.0, double(radius));
+    const double straight_x = std::max(0.0, right - left - 2 * r);
+    const double straight_y = std::max(0.0, bottom - top - 2 * r);
+    const double arc = 1.5707963267948966 * r;
+    double walk = s;
+    // 上沿 →
+    if (walk <= straight_x) return POINT{static_cast<LONG>(left + r + walk), static_cast<LONG>(top)};
+    walk -= straight_x;
+    // 右上角弧
+    if (walk <= arc) {
+        const double a = -1.5707963267948966 + walk / std::max(1.0, r);
+        return POINT{static_cast<LONG>(right - r + r * std::cos(a)), static_cast<LONG>(top + r + r * std::sin(a))};
+    }
+    walk -= arc;
+    // 右沿 ↓
+    if (walk <= straight_y) return POINT{static_cast<LONG>(right), static_cast<LONG>(top + r + walk)};
+    walk -= straight_y;
+    // 右下角弧
+    if (walk <= arc) {
+        const double a = walk / std::max(1.0, r);
+        return POINT{static_cast<LONG>(right - r + r * std::cos(a)), static_cast<LONG>(bottom - r + r * std::sin(a))};
+    }
+    walk -= arc;
+    // 下沿 ←
+    if (walk <= straight_x) return POINT{static_cast<LONG>(right - r - walk), static_cast<LONG>(bottom)};
+    walk -= straight_x;
+    if (walk <= arc) {
+        const double a = 1.5707963267948966 + walk / std::max(1.0, r);
+        return POINT{static_cast<LONG>(left + r + r * std::cos(a)), static_cast<LONG>(bottom - r + r * std::sin(a))};
+    }
+    walk -= arc;
+    // 左沿 ↑
+    if (walk <= straight_y) return POINT{static_cast<LONG>(left), static_cast<LONG>(bottom - r - walk)};
+    walk -= straight_y;
+    if (walk <= arc) {
+        const double a = 3.1415926535897932 + walk / std::max(1.0, r);
+        return POINT{static_cast<LONG>(left + r + r * std::cos(a)), static_cast<LONG>(top + r + r * std::sin(a))};
+    }
+    return POINT{static_cast<LONG>(left + r), static_cast<LONG>(top)};
+}
+
+void runner(HDC dc, RECT frame, int radius, int dpi, double t, const SkinGlow& glow) {
+    if (t <= 0 || t >= 1) return;
+    // 亮珠走在版框内侧：黄铜框本身已经很亮，珠子压在框上会看不见。
+    InflateRect(&frame, -std::max(1, scale(4, dpi)), -std::max(1, scale(4, dpi)));
+    const double r = std::max(0.0, double(radius));
+    const double perimeter = 2 * std::max(0.0, double(frame.right - frame.left) - 2 * r)
+        + 2 * std::max(0.0, double(frame.bottom - frame.top) - 2 * r) + 2 * 3.1415926535897932 * r;
+    if (perimeter < 24) return;
+    const double head = std::fmod(t * perimeter, perimeter);
+    const double fade = std::sin(t * 3.141592653589793);
+    const double tail = std::max(24.0, double(scale(340, dpi)));  // 拖着光尾，像烙铁沿框走一圈
+    const int step = std::max(1, scale(2, dpi));
+    const int core = std::max(1, scale(2, dpi));
+    for (double back = 0; back < tail; back += step) {
+        double s_pos = head - back;
+        if (s_pos < 0) s_pos += perimeter;
+        const double k = 1.0 - back / tail;                  // 头 1 尾 0
+        const double a = fade * k * k * k;
+        if (a < 0.02) continue;
+        const POINT p = border_point(frame, radius, s_pos);
+        const COLORREF color = mix(glow.deep, mix(glow.a, glow.hot, k), a);
+        const int size = core + (k > 0.85 ? std::max(1, scale(1, dpi)) : 0);
+        fill(dc, {p.x - size / 2, p.y - size / 2, p.x - size / 2 + size, p.y - size / 2 + size}, color);
+    }
+    // 头部再压一颗白热核 + 两层外晕
+    const POINT tip = border_point(frame, radius, head);
+    for (int i = 2; i >= 0; --i) {
+        const int halo = std::max(2, scale(4 + i * 3, dpi));
+        fill(dc, {tip.x - halo / 2, tip.y - halo / 2, tip.x - halo / 2 + halo, tip.y - halo / 2 + halo},
+            mix(glow.deep, mix(glow.a, glow.hot, 0.75), fade * (0.16 + 0.12 * (2 - i))));
+    }
+    const int dot = std::max(2, scale(3, dpi));
+    fill(dc, {tip.x - dot / 2, tip.y - dot / 2, tip.x - dot / 2 + dot, tip.y - dot / 2 + dot},
+        mix(glow.deep, glow.hot, fade));
+}
+
+constexpr ULONGLONG pour_duration_ms = 760;
+
+void pour(HDC dc, RECT bounds, int dpi, double t, const SkinGlow& glow) {
+    // 浇铸：一炉熔液从左边斜着漫过整块版面，前沿是发白的液面，后面拖着冷却中的暗橘。
+    // 面板是 32 位 DIB，所以直接拼一张二维的预乘图，一次 AlphaBlend 贴上去。
+    const int width = static_cast<int>(bounds.right - bounds.left);
+    const int height = static_cast<int>(bounds.bottom - bounds.top);
+    if (width < 16 || height < 8 || t <= 0 || t >= 1) return;
+    const int band = std::max(14, scale(230, dpi));
+    const double strength = std::sin(t * 3.141592653589793);
+    // 已经浇到的地方就是从左边一路铺到液面；液面最亮，往左慢慢冷下去。
+    const int head = static_cast<int>(bounds.left + t * (width + band));
+    const int left = static_cast<int>(bounds.left);
+    const int right = std::min(static_cast<int>(bounds.right), head);
+    if (right - left < 2) return;
+    const int span_w = right - left;
+    const double decay = std::max(8.0, double(band) * 0.42);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = span_w;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    HDC source = CreateCompatibleDC(dc);
+    if (!source) return;
+    void* pixels{};
+    if (HBITMAP sheet = CreateDIBSection(source, &info, DIB_RGB_COLORS, &pixels, nullptr, 0)) {
+        const auto old = SelectObject(source, sheet);
+        auto* row = static_cast<DWORD*>(pixels);
+        const double edge = std::max(2.0, height * 0.06); // 上下留有液体的张角
+        for (int y = 0; y < height; ++y) {
+            const double fy = double(y);
+            const double wall = std::min(1.0, std::min(fy, height - 1 - fy) / edge);
+            const double pool = std::pow(wall, 0.55);
+            // 液面不是一条直边：上下一排排地起伏，像真的在流。
+            const double wob = (std::sin(fy * 0.055 + t * 7.0) * 0.6
+                + std::sin(fy * 0.017 - t * 3.3) * 0.4) * scale(7, dpi) * (0.35 + 0.65 * strength);
+            const double front = double(head) + wob;
+            const COLORREF cool = mix(glow.c, glow.deep, 0.55);
+            for (int x = 0; x < span_w; ++x) {
+                const double dist = front - double(left + x);
+                if (dist < 0) { row[y * span_w + x] = 0; continue; }
+                const double k = std::exp(-dist / decay);          // 液面 1，后面 0
+                double alpha = (0.05 + 0.42 * k) * strength * pool;
+                if (dist < scale(3, dpi)) alpha += 0.22 * strength * pool;  // 液面那道白边
+                alpha = std::min(0.55, std::max(0.0, alpha));
+                const DWORD a = static_cast<DWORD>(255 * alpha);
+                const COLORREF molten = mix(cool, glow.hot, std::pow(k, 2.2));
+                row[y * span_w + x] = (a << 24) | ((GetRValue(molten) * a / 255) << 16)
+                    | ((GetGValue(molten) * a / 255) << 8) | (GetBValue(molten) * a / 255);
+            }
+        }
+        AlphaBlend(dc, left, bounds.top, span_w, height, source, 0, 0, span_w, height,
+            BLENDFUNCTION{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+        // 液面顶上溅出来的火星：跟着浇铸的头一起往前跑。
+        unsigned random = 0x2f9e1du;
+        for (int i = 0; i < 10; ++i) {
+            const double along = random_unit(random);
+            const double up = random_unit(random);
+            const double life = std::fmod(along + t * 2.2, 1.0);
+            const int px = head - static_cast<int>(life * band * 0.85);
+            const int py = bounds.top + static_cast<int>((0.15 + 0.85 * up) * height
+                - std::sin(life * 3.141592653589793) * scale(9, dpi));
+            if (px <= bounds.left + 1 || px >= bounds.right - 2 || py <= bounds.top + 1) continue;
+            const int dot = std::max(1, scale(up > 0.8 ? 2 : 1, dpi));
+            const COLORREF spark = mix(glow.c, glow.hot, 0.45 + 0.5 * up);
+            fill(dc, {px - dot, py - dot, px + dot, py + dot}, mix(glow.deep, spark, 0.30 * strength));
+            fill(dc, {px, py, px + dot, py + dot}, mix(glow.deep, spark, strength * (0.4 + 0.6 * up)));
+        }
+        SelectObject(source, old);
+        DeleteObject(sheet);
+    }
+    DeleteDC(source);
+}
+
+void ring(HDC dc, RECT box, int radius, int width, COLORREF color) {
+    if (box.right - box.left < 4 || box.bottom - box.top < 4) return;
+    HRGN outer = CreateRoundRectRgn(box.left, box.top, box.right + 1, box.bottom + 1, radius, radius);
+    HRGN inner = CreateRoundRectRgn(box.left + width, box.top + width, box.right + 1 - width,
+        box.bottom + 1 - width, std::max(0, radius - width), std::max(0, radius - width));
+    HBRUSH brush = CreateSolidBrush(color);
+    if (outer && inner && brush && CombineRgn(outer, outer, inner, RGN_DIFF) != ERROR)
+        FillRgn(dc, outer, brush);
+    if (brush) DeleteObject(brush);
+    if (inner) DeleteObject(inner);
+    if (outer) DeleteObject(outer);
+}
+
 void draw(HDC dc, const wchar_t* text, RECT rect, COLORREF color, UINT flags) {
     SetTextColor(dc, color);
     DrawTextW(dc, text, -1, &rect, flags);
@@ -859,6 +1251,20 @@ void draw(HDC dc, const wchar_t* text, RECT rect, COLORREF color, UINT flags) {
 namespace {
 constexpr double exit_duration_ms = 470;
 thread_local CandidatePopup* warm_owner = nullptr;
+
+HWND create_candidate_window(DWORD style, int x, int y, int width, int height) {
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    static const bool registered = [instance]() {
+        WNDCLASSW info{};
+        info.lpfnWndProc = DefWindowProcW;
+        info.hInstance = instance;
+        info.lpszClassName = L"OpenIMECandidateSurface";
+        return RegisterClassW(&info) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    if (!registered) return nullptr;
+    return CreateWindowExW(style, L"OpenIMECandidateSurface", L"", WS_POPUP,
+        x, y, width, height, nullptr, nullptr, instance, nullptr);
+}
 
 void exit_particles(HDC dc, RECT panel, int dpi, double elapsed, unsigned seed, StarRenderer& renderer) {
     const double time = std::clamp(elapsed / exit_duration_ms, 0.0, 1.0);
@@ -1105,7 +1511,8 @@ void CandidatePopup::show(const std::string& code, const std::vector<pinyin::Cho
     std::vector<std::wstring> words;
     words.reserve(choices.size());
     for (const auto& choice : choices) {
-        words.push_back(choice.hint.empty() ? choice.word : choice.word + L"  " + choice.hint);
+        // Rime comments are dictionary annotations, not text the user can select.
+        words.push_back(choice.word);
     }
     show(code, words, page, hint);
 }
@@ -1125,7 +1532,49 @@ CandidatePopup::~CandidatePopup() {
     hide();
 }
 
+void CandidatePopup::confirm_sonar(size_t index, bool closing) {
+    if (skin_.ink) {
+        // 墨韵的上屏：朱砂印砸在选中的词上。
+        if (ink_ && effects_enabled_ && window_ && index >= first_index_ && index - first_index_ < candidates_.size()) {
+            const auto& choice = candidates_[index - first_index_];
+            ink_->commit(GetTickCount64(), choice.bounds, choice.word, closing);
+            SetTimer(window_, 7, 16, nullptr);
+            InvalidateRect(window_, nullptr, FALSE);
+        }
+        return;
+    }
+    if (!skin_.sonar || !effects_enabled_ || !window_ || index < first_index_ ||
+        index - first_index_ >= candidates_.size() || !SetTimer(window_, 6, 24, nullptr)) return;
+    const RECT box = candidates_[index - first_index_].bounds;
+    sonar_echo_x_ = (box.left + box.right) / 2;
+    sonar_echo_start_ = GetTickCount64();
+    sonar_closing_ = closing;
+    if (closing) {
+        sonar_scan_until_ = 0;
+        candidates_.clear();
+        SetWindowLongPtrW(window_, GWL_EXSTYLE, GetWindowLongPtrW(window_, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
+    }
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
 void CandidatePopup::hide(bool animate) {
+    if (animate && sonar_closing_) return;
+    if (skin_.ink && ink_) {
+        if (animate && ink_->closing()) return;
+        if (animate && window_ && effects_enabled_ && !flashing_ && !candidates_.empty()) {
+            // 收卷：窗口改为鼠标穿透，动画放完由定时器 7 真正销毁。
+            ink_->close(GetTickCount64());
+            SetWindowLongPtrW(window_, GWL_EXSTYLE, GetWindowLongPtrW(window_, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
+            if (SetTimer(window_, 7, 16, nullptr)) return;
+        }
+        if (window_) KillTimer(window_, 7);
+        ink_->reset();
+    }
+    if (window_) KillTimer(window_, 6);
+    sonar_scan_start_ = sonar_scan_until_ = sonar_echo_start_ = 0;
+    sonar_code_length_ = 0;
+    sonar_closing_ = false;
+    flow_start_ = flow_until_ = press_start_ = press_until_ = 0;
     if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && skin_.orbit
         && skin_.border_reveal_ms && !candidates_.empty() && SetTimer(window_, 4, 16, nullptr)) {
         exit_started_ = GetTickCount64();
@@ -1180,8 +1629,7 @@ void CandidatePopup::start_resize_echo() {
         | WS_EX_LAYERED | WS_EX_TRANSPARENT;
     const int width = layout_width_ + 2 * effect_margin_;
     const int height = layout_height_ + 2 * effect_margin_;
-    echo.window_ = CreateWindowExW(style, L"STATIC", L"", WS_POPUP, old.left, old.top, width, height,
-        nullptr, nullptr, nullptr, nullptr);
+    echo.window_ = create_candidate_window(style, old.left, old.top, width, height);
     if (!echo.window_) return;
     SetWindowLongPtrW(echo.window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&echo));
     echo.original_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(echo.window_, GWLP_WNDPROC,
@@ -1217,6 +1665,7 @@ void CandidatePopup::refresh_skin() {
         image_ = nullptr;
     }
     if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
+    star_renderer_.set_glow(skin_.glow);
     // The shadow buffer is sized and shaded from the old palette; drop it so the
     // next frame rebuilds against the new border radius.
     shadow_buffer_.clear();
@@ -1227,7 +1676,7 @@ void CandidatePopup::refresh_skin() {
 void CandidatePopup::show(const std::string& code, const std::vector<std::wstring>& words, size_t page,
     const std::wstring& hint) {
     if (stage_idle_) stage_idle_ = false;
-    if (exit_started_ || flashing_) hide();
+    if (exit_started_ || flashing_ || sonar_closing_ || (ink_ && ink_->closing())) hide();
     GUITHREADINFO info{sizeof(info)};
     GetGUIThreadInfo(GetCurrentThreadId(), &info);
     POINT point{};
@@ -1248,8 +1697,8 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         skin_stamp_ = -1;
         refresh_skin();
         if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
-        window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
-            L"STATIC", L"", WS_POPUP, point.x, point.y, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        window_ = create_candidate_window(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
+            point.x, point.y, 0, 0);
         if (!window_) {
             hide();
             return;
@@ -1265,6 +1714,12 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (dpi_ != dpi) {
         NONCLIENTMETRICSW metrics{sizeof(metrics)};
         if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
+            if (skin_.ink) {
+                // 墨韵用楷体，字号放大一半：排版量宽和 DirectWrite 绘制用同一款字。
+                metrics.lfMessageFont.lfHeight = metrics.lfMessageFont.lfHeight * 3 / 2;
+                metrics.lfMessageFont.lfWidth = 0;
+                wcscpy_s(metrics.lfMessageFont.lfFaceName, L"KaiTi");
+            }
             if (HFONT font = CreateFontIndirectW(&metrics.lfMessageFont)) {
                 if (font_) DeleteObject(font_);
                 font_ = font;
@@ -1303,6 +1758,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         x += width + spacing;
     }
 
+    const size_t previous_page = page_;
     page_count_ = pages.size();
     page_ = std::min(page, page_count_ - 1);
     first_index_ = pages[page_].start;
@@ -1328,7 +1784,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     ReleaseDC(window_, dc);
 
     const int width = std::min(maximum, std::max(scale(200, dpi), right + padding));
-    const int height = bottom + padding;
+    const int height = bottom + padding + (skin_.sonar ? scale(12, dpi) : 0);
     if (image_slot) {
         const int side = std::min(scale(24, dpi), static_cast<int>(code_bounds_.bottom - code_bounds_.top));
         const int longest = std::max(image_size_.cx, image_size_.cy);
@@ -1341,13 +1797,24 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (opening) {
         original_foreground_ = dismiss_ ? GetForegroundWindow() : nullptr;
         if (original_foreground_) SetTimer(window_, 3, 50, nullptr);
-        if (!(skin_.border_reveal_ms && skin_.sparkles)) start_fade();
+        if (!(skin_.border_reveal_ms && skin_.sparkles) && !skin_.ink) start_fade();
     }
     update_effects(opening, code_changed);
+    if (skin_.sonar && effects_enabled_ && !code.empty() &&
+        (opening || code_changed || page_ != previous_page)) {
+        const auto now = GetTickCount64();
+        const int direction = page_ != previous_page && !code_changed
+            ? (page_ > previous_page ? 1 : -1) : (code.size() < sonar_code_length_ ? -1 : 1);
+        if (now >= sonar_scan_until_ || direction != sonar_direction_ || page_ != previous_page)
+            sonar_scan_start_ = now;
+        sonar_direction_ = direction;
+        sonar_code_length_ = code.size();
+        if (SetTimer(window_, 6, 24, nullptr)) sonar_scan_until_ = now + 264;
+    }
     const bool particle_panel = skin_.border_reveal_ms && skin_.sparkles;
-    const bool large_shrink = layout_width_ - width >= scale(64, dpi)
-        || layout_height_ - height >= scale(23, dpi) || (had_candidates && candidates_.empty() && height < layout_height_);
-    if (!opening && effects_enabled_ && particle_panel && skin_.orbit && large_shrink) start_resize_echo();
+    const bool candidate_row_disappeared = had_candidates && candidates_.empty() && height < layout_height_;
+    if (!opening && effects_enabled_ && particle_panel && skin_.orbit && candidate_row_disappeared)
+        start_resize_echo();
     if (!opening && effects_enabled_ && particle_panel && layout_width_ && layout_width_ != width) {
         const auto now = GetTickCount64();
         const double previous = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
@@ -1362,6 +1829,8 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     layout_height_ = height;
     const int panel_width = resize_started_ ? std::min(maximum, std::max(width, resize_from_)) : width;
     effect_margin_ = particle_panel && effects_enabled_ ? scale(49, dpi) : 0;
+    // 墨韵：卷轴的轴头、溅出的墨点和收卷的墨烟都画在面板外，留一圈边。
+    if (skin_.ink) effect_margin_ = scale(34, dpi);
     // stage 皮肤把窗口铺满虚拟屏幕：图层坐标就是屏幕坐标，面板自己决定落在哪。
     int window_x = point.x;
     int window_y = point.y;
@@ -1384,10 +1853,11 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     margin_right_ = std::max(0, window_width - margin_left_ - panel_width);
     margin_bottom_ = std::max(0, window_height - margin_top_ - height);
     const int radius = scale(2 * skin_.radius, dpi);
-    if (particle_panel) SetWindowRgn(window_, nullptr, FALSE);
-    else if (HRGN shape = radius > 0 ? CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
-                               : CreateRectRgn(0, 0, width, height)) {
-        if (!SetWindowRgn(window_, shape, FALSE)) DeleteObject(shape);
+    if (!particle_panel && !skin_.ink) {
+        if (HRGN shape = radius > 0 ? CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
+                                   : CreateRectRgn(0, 0, width, height)) {
+            if (!SetWindowRgn(window_, shape, FALSE)) DeleteObject(shape);
+        }
     }
     std::wstring description = code_;
     for (size_t i = 0; i < candidates_.size(); ++i)
@@ -1413,6 +1883,9 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
             effect_space_ = {std::max(maximum, scale(420, dpi)), std::max(height, scale(75, dpi))};
         }
         effect_offset_ = {effect_origin_.x - panel_origin.x, effect_origin_.y - panel_origin.y};
+        const RECT frame{window_x, window_y, window_x + window_width, window_y + window_height};
+        if (present(&frame) && !IsWindowVisible(window_)) ShowWindow(window_, SW_SHOWNOACTIVATE);
+        return;
     }
     SetWindowPos(window_, HWND_TOPMOST, window_x, window_y, window_width, window_height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(window_, nullptr, FALSE);
@@ -1444,7 +1917,20 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
     if (!effects_enabled_) return;
     const auto now = GetTickCount64();
     if (skin_.sparkles && (opening || changed)) stars_until_ = now + 2300;
-    if ((opening && border_start_) || stars_until_ > now) SetTimer(window_, 2, 33, nullptr);
+    if (skin_.embers && changed) embers_until_ = now + 6000;
+    if (skin_.patrol && changed) { patrol_start_ = now; patrol_until_ = now + 1200; }
+    if (skin_.seal && changed) { seal_start_ = now; seal_until_ = now + 640; }
+    if (skin_.seam_flow && changed && now >= flow_until_) {
+        flow_start_ = now;
+        flow_until_ = now + 1500;
+    }
+    if (skin_.press && changed && now >= press_until_) {
+        press_start_ = now;
+        press_until_ = now + pour_duration_ms;
+    }
+    if ((opening && border_start_) || stars_until_ > now || flow_until_ > now || press_until_ > now
+        || embers_until_ > now || patrol_until_ > now || seal_until_ > now)
+        SetTimer(window_, 2, 33, nullptr);
 }
 void CandidatePopup::make_star_field() {
     unsigned random = star_seed_;
@@ -1514,6 +2000,142 @@ void CandidatePopup::make_star_field() {
         arrivals_.swap(filtered);
     }
 }
+namespace {
+// Soundings are stored in chart coordinates so resizing preserves the same trench.
+constexpr std::array<double, 25> trench_depth{
+    .26,.22,.29,.25,.37,.33,.40,.39,.58,.88,.95,.89,.77,
+    .80,.74,.46,.28,.31,.24,.51,.83,.76,.38,.32,.36
+};
+
+double survey_extent(size_t letters, ULONGLONG scan_until, ULONGLONG now) {
+    const double remaining = scan_until > now ? std::min(1.0, (scan_until - now) / 264.0) : 0;
+    const double sampled = std::min<size_t>(letters, 24) - remaining * remaining;
+    return 1.0 - .9 * std::exp(-.16 * std::max(0.0, sampled));
+}
+}
+
+void CandidatePopup::paint_sonar(HDC dc, RECT bounds, ULONGLONG now) const {
+    const int left = bounds.left + scale(skin_.padding, dpi_);
+    const int right = bounds.right - scale(skin_.padding, dpi_);
+    const int rail = bounds.bottom - scale(12, dpi_);
+    const int dot = std::max(1, scale(1, dpi_));
+    const int step = std::max(1, scale(12, dpi_));
+    if (left >= right) return;
+
+    const auto colors = palette(skin_);
+    const COLORREF trace = RGB(68, 230, 206);
+    const COLORREF warm = RGB(255, 206, 125);
+    fill(dc, {left, rail, right, rail + dot}, mix(colors.surface, colors.border, .35));
+    const double trail = now < sonar_scan_until_ ? std::min(1.0, (sonar_scan_until_ - now) / 112.0) : 0;
+    const bool echoing = sonar_echo_start_ && now - sonar_echo_start_ < sonar_echo_ms;
+    const double age = echoing ? double(now - sonar_echo_start_) : 0;
+    const int origin = std::clamp(sonar_echo_x_, left, right - 1);
+    const auto radius_at = [&](int delay) {
+        const double t = std::clamp((age - delay) / (sonar_echo_ms - delay), 0.0, 1.0);
+        return step + static_cast<int>((right - left) * .73 * (1 - (1 - t) * (1 - t)));
+    };
+    const int first_radius = echoing ? radius_at(0) : 0;
+    const int second_radius = echoing && age >= sonar_echo_delay_ms ? radius_at(sonar_echo_delay_ms) : 0;
+    const double extent = effects_enabled_ ? survey_extent(sonar_code_length_, sonar_scan_until_, now) : 1.0;
+    const int frontier = right - static_cast<int>((right - left) * extent);
+    const int shelf = rail - scale(19, dpi_);
+    const int relief = scale(14, dpi_);
+    const auto previous_pen = SelectObject(dc, GetStockObject(DC_PEN));
+    const int stride = std::max(2, scale(3, dpi_));
+    for (int x = left; x <= right; x += stride) {
+        const double u = (x - left) / double(right - left);
+        const double sample = u * (trench_depth.size() - 1);
+        const size_t i = std::min(static_cast<size_t>(sample), trench_depth.size() - 2);
+        const double f = sample - i;
+        const double slope = trench_depth[i + 1] - trench_depth[i];
+        const double depth = trench_depth[i] + slope * f * f * (3 - 2 * f);
+        const int y = shelf + static_cast<int>(relief * depth);
+        if (x < frontier) {
+            if ((x - left) / stride % 8 == 0) SetPixelV(dc, x, y, mix(colors.surface, trace, .36));
+            continue;
+        }
+        const double distance = std::abs(x - origin);
+        const double hit = echoing ? std::max(0.0, 1 - std::abs(distance - first_radius) / (step * 3.0)) : 0;
+        const double glint = hit * std::min(1.0, .28 + 3 * std::abs(slope));
+        const double sweep = trail * std::max(0.0, 1 - (x - frontier) / (step * 2.0));
+        const COLORREF crest = mix(trace, RGB(239,255,247), glint);
+        SetDCPenColor(dc, mix(colors.surface, crest, .15 + .48 * glint));
+        MoveToEx(dc, x, y, nullptr);
+        LineTo(dc, x, rail - dot);
+        SetDCPenColor(dc, mix(colors.surface, crest, std::min(1.0, .48 + .52 * glint + .40 * sweep)));
+        MoveToEx(dc, x, y, nullptr);
+        LineTo(dc, std::min(right, x + stride), y);
+        if (glint > .25) {
+            MoveToEx(dc, x, y - static_cast<int>(scale(5, dpi_) * glint), nullptr);
+            LineTo(dc, x, y + dot);
+        }
+    }
+    SelectObject(dc, previous_pen);
+    const double phase = ((now - sonar_scan_start_) % 264) / 264.0;
+    const double head = sonar_direction_ > 0 ? phase : 1.0 - phase;
+    for (int x = left, index = 0; x < right; x += step, ++index) {
+        const double position = (x - left) / double(right - left);
+        const double behind = (head - position) * sonar_direction_;
+        const double light = behind >= 0.0 && behind < .27 ? trail * (1.0 - behind / .27) : 0;
+        const int from_origin = std::abs(x - origin);
+        const double wake = echoing ? std::max(0.0, 1.0 - std::abs(from_origin - first_radius) / (3.0 * step)) : 0;
+        const double afterglow = second_radius
+            ? std::max(0.0, 1.0 - std::abs(from_origin - second_radius) / (2.0 * step)) : 0;
+        const double response = std::max(wake, .55 * afterglow) * (1 - age / sonar_echo_ms);
+        const COLORREF ink = mix(colors.surface, mix(trace, warm, .65 * response),
+            .22 + .78 * std::max(light, response));
+        const int tick = (index % 4 == 0 ? 4 : 2) + static_cast<int>(2 * response);
+        fill(dc, {x, rail - dot * tick, x + dot, rail + dot}, ink);
+    }
+    if (trail > 0) {
+        const int x = left + static_cast<int>((right - left - dot) * head);
+        fill(dc, {x, rail - 5 * dot, x + dot, rail + 3 * dot}, mix(colors.surface, trace, trail));
+    }
+    if (!echoing) return;
+    const int center = sonar_closing_ ? (bounds.top + bounds.bottom) / 2 : rail - dot;
+    const int depth = sonar_closing_ ? std::max(1L, (bounds.bottom - bounds.top) / 2 - scale(5, dpi_))
+                                   : scale(6, dpi_);
+    const int state = SaveDC(dc);
+    if (!state) return;
+    IntersectClipRect(dc, left, sonar_closing_ ? bounds.top : rail - depth, right, bounds.bottom);
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    const auto outline = [&](int rx, int ry, int width, COLORREF ink) {
+        if (HPEN pen = CreatePen(PS_SOLID, width, ink)) {
+            const auto previous = SelectObject(dc, pen);
+            Ellipse(dc, origin - rx, center - ry, origin + rx + 1, center + ry + 1);
+            SelectObject(dc, previous);
+            DeleteObject(pen);
+        }
+    };
+    for (int delay : {sonar_echo_delay_ms, 0}) {
+        if (age < delay) continue;
+        const double progress = (age - delay) / (sonar_echo_ms - delay);
+        const double travel = 1 - (1 - progress) * (1 - progress);
+        const int rx = delay ? second_radius : first_radius;
+        const int ry = dot + static_cast<int>((depth - dot) * travel);
+        const COLORREF hue = delay ? colors.border : trace;
+        const double energy = (1 - progress) * (delay ? .72 : 1.0);
+        outline(rx, ry, (delay ? 3 : 5) * dot, mix(colors.surface, hue, .25 * energy));
+        outline(rx, ry, dot, mix(colors.surface, mix(hue, RGB(234, 255, 249), .40), energy));
+    }
+    const double flash = std::max(0.0, 1 - age / 115);
+    const int reach = (2 + static_cast<int>(3 * flash)) * dot;
+    const COLORREF beacon = mix(colors.surface, warm, .88 * (1 - age / sonar_echo_ms));
+    for (int y = -reach; y <= reach; y += dot) {
+        const int half = reach - std::abs(y);
+        fill(dc, {origin - half, center + y, origin + half + dot, center + y + dot}, beacon);
+    }
+    if (flash > 0) {
+        const int distance = 7 * dot + static_cast<int>((1 - flash) * 8 * dot);
+        const COLORREF flare = mix(colors.surface, warm, flash);
+        fill(dc, {origin - distance - 4 * dot, center, origin - distance, center + dot}, flare);
+        fill(dc, {origin + distance, center, origin + distance + 4 * dot, center + dot}, flare);
+        fill(dc, {origin, center - distance, origin + dot, center - distance + 3 * dot}, flare);
+        fill(dc, {origin, center + distance - 3 * dot, origin + dot, center + distance}, flare);
+    }
+    RestoreDC(dc, state);
+}
+
 void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) const {
     const auto colors = palette(skin_);
     const bool decorative = !high_contrast();
@@ -1538,8 +2160,24 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
                 DeleteObject(clip);
                 const double mist_seconds = skin_.mist_motion && effects_enabled_ && border_start_
                     ? double(now - border_start_) / 1000 : -1;
+                const int survey_clip = skin_.sonar && effects_enabled_ ? SaveDC(dc) : 0;
+                if (survey_clip) {
+                    const double extent = survey_extent(sonar_code_length_, sonar_scan_until_, now);
+                    const int frontier = bounds.right - static_cast<int>((bounds.right - bounds.left) * extent);
+                    IntersectClipRect(dc, frontier, bounds.top, bounds.right, bounds.bottom);
+                }
                 paint_layers(dc, bounds, skin_.layers, image_, image_size_, mist_seconds, effect_space_, effect_offset_);
-                if (skin_.sparkles && (!skin_.orbit || !effects_enabled_)) stars(dc, bounds, skin_.sparkles, dpi_, now, now < stars_until_, star_seed_);
+                if (survey_clip) RestoreDC(dc, survey_clip);
+                if (skin_.sparkles && (!skin_.orbit || !effects_enabled_))
+                    stars(dc, bounds, skin_.sparkles, dpi_, now, now < stars_until_, star_seed_, skin_.glow);
+                double pour_t = -1;
+                if (skin_.press && effects_enabled_ && now < press_until_)
+                    pour_t = double(now - press_start_) / pour_duration_ms;
+                if (const char* freeze = std::getenv("OPENIME_POUR_FREEZE"))  // 调试：定格浇铸的某一刻
+                    pour_t = std::atof(freeze);
+                if (pour_t >= 0) pour(dc, bounds, dpi_, pour_t, skin_.glow);
+                if (skin_.embers && effects_enabled_)
+                    embers(dc, bounds, dpi_, now, embers_until_, star_seed_ ^ 0x5ea1u, skin_.glow);
             }
             RestoreDC(dc, state);
         }
@@ -1551,7 +2189,8 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         if (glow) {
             const double time = border_start_ ? double(now - border_start_) : 0;
             particle_reveal(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border,
-                time, skin_.border_reveal_ms, !effects_enabled_ || !border_start_, reveal_start(), flights_, arrivals_, star_renderer_, !skin_.orbit || !effects_enabled_);
+                time, skin_.border_reveal_ms, !effects_enabled_ || !border_start_, reveal_start(), flights_, arrivals_,
+                star_renderer_, !skin_.orbit || !effects_enabled_, skin_.glow);
             if (skin_.orbit && effects_enabled_ && border_start_) {
                 const double resize = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
                 const double eased = resize * resize * (3 - 2 * resize);
@@ -1562,10 +2201,15 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             }
         } else {
             reveal_border(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border, phase,
-                effects_enabled_ ? skin_.sparkles : 0);
+                effects_enabled_ ? skin_.sparkles : 0, skin_.glow);
         }
     }
     const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
+    if (skin_.sonar && decorative && background) paint_sonar(dc, bounds, now);
+    if (sonar_closing_) {
+        SelectObject(dc, old_font);
+        return;
+    }
     const int old_mode = SetBkMode(dc, TRANSPARENT);
     if (foreground) draw(dc, code_.c_str(), code_bounds_, colors.muted, text_flags);
     if (background && image_ && skin_.layers.empty() && !high_contrast()) {
@@ -1592,14 +2236,68 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         const int seam = std::clamp(static_cast<int>(code_bounds_.bottom) + scale(skin_.gap, dpi_),
             1, static_cast<int>(frame.bottom - 2));
         draw_cut(dc, frame, seam, dpi_, double(now - border_start_), skin_.border_reveal_ms,
-            scale(skin_.radius, dpi_), star_seed_ ^ 0xb12eaul, star_renderer_);
-    }    const int inset = scale(6, dpi_);
+            scale(skin_.radius, dpi_), star_seed_ ^ 0xb12eaul, star_renderer_, skin_.glow);
+        if (skin_.seam_flow && effects_enabled_ && flow_until_ > now) {
+            const double strength = std::min({1.0, double(now - flow_start_) / 160.0,
+                double(flow_until_ - now) / 250.0});
+            seam_flow(dc, frame, seam, dpi_, double(now - flow_start_) / 1000.0,
+                strength, colors.border, skin_.glow);
+        }
+        double patrol_t = -1;
+        if (skin_.patrol && effects_enabled_ && now < patrol_until_)
+            patrol_t = double(now - patrol_start_) / 1200.0;
+        if (const char* freeze = std::getenv("OPENIME_PATROL_FREEZE"))  // 调试：定格巡边
+            patrol_t = std::atof(freeze);
+        if (patrol_t >= 0) runner(dc, frame, scale(skin_.radius, dpi_), dpi_, patrol_t, skin_.glow);
+    }
+    double seal_t = -1;
+    if (skin_.seal && effects_enabled_ && now < seal_until_)
+        seal_t = double(now - seal_start_) / 640.0;
+    if (const char* freeze = std::getenv("OPENIME_SEAL_FREEZE"))  // 调试：定格落款
+        seal_t = std::atof(freeze);
+    if (seal_t >= 0 && !candidates_.empty()) {
+        // 落款贴在文末的右下角，放不下就整体往回收，不压最后一个词。
+        const RECT& last = candidates_.back().bounds;
+        const int widest = scale(37, dpi_);
+        int x = last.right + scale(6, dpi_);
+        int y = last.bottom + scale(2, dpi_);
+        const int limit_x = bounds.right - scale(5, dpi_);
+        const int limit_y = bounds.bottom - scale(2, dpi_);
+        const int floor_y = bounds.top + widest + scale(2, dpi_);
+        if (x > limit_x) x = limit_x;
+        if (y > limit_y) y = limit_y;
+        if (y < floor_y) y = floor_y;
+        if (x - widest > bounds.left) seal_stamp(dc, POINT{x, y}, dpi_, seal_t, skin_.glow);
+    }
+    const int inset = scale(6, dpi_);
     const int badge_size = scale(19, dpi_);
     for (size_t i = 0; i < candidates_.size(); ++i) {
         const auto& choice = candidates_[i];
         const RECT box = choice.bounds;
         const bool first = i == 0;
         if (background && first) round_box(dc, box, scale(12, dpi_), colors.selected);
+        const char* press_freeze = std::getenv("OPENIME_PRESS_FREEZE");  // 调试：定格压印的某一刻
+        const bool pressing = press_freeze ? true
+            : (glow && first && skin_.press && press_start_ && now >= press_start_ && now < press_start_ + 320);
+        if (pressing && glow && first) {
+            // 压印：一枚刚砸下去的印章，边缘还烫着，往外扩一圈就散掉。
+            const double progress = press_freeze
+                ? std::clamp(std::atof(press_freeze), 0.0, 1.0)
+                : std::clamp(double(now - press_start_) / 320.0, 0.0, 1.0);
+            const int inflate = scale(1, dpi_) + static_cast<int>(std::lround(scale(9, dpi_) * progress));
+            const int width = std::max(1, scale(2, dpi_) - static_cast<int>(progress * scale(1, dpi_)));
+            RECT pulse = box;
+            InflateRect(&pulse, inflate, inflate);
+            const double fade = std::min(1.0, progress * 6) * (1 - progress) * (1 - progress);
+            ring(dc, pulse, scale(12, dpi_) + inflate, width,
+                mix(skin_.glow.a, skin_.glow.hot, 0.30 + 0.55 * fade));
+            if (progress < 0.5) {
+                RECT hot = box;
+                InflateRect(&hot, inflate / 2, inflate / 2);
+                ring(dc, hot, scale(12, dpi_) + inflate / 2, std::max(1, scale(1, dpi_)),
+                    mix(skin_.glow.hot, skin_.glow.c, 0.45 * (0.5 - progress) * 2));
+            }
+        }
         const int badge_y = box.top + (box.bottom - box.top - badge_size) / 2;
         const RECT badge{box.left + inset, badge_y, box.left + inset + badge_size, badge_y + badge_size};
         if (background && !first) round_box(dc, badge, scale(8, dpi_), colors.badge);
@@ -1610,10 +2308,18 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         if (glow) {
             const POINT directions[]{{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,1},{-1,1},{1,-1}};
             const int stroke = std::max(1, scale(1, dpi_));
+            // 文字的描边晕也是皮肤的一部分：跟着辉光主题走，别人换成熔金它就烧成金边。
+            // 亮底用浅色晕（像纸上的压痕），暗底用暖金晕（像烧红的边）。反过来字就糊了。
+            const double paper = (GetRValue(colors.surface) * 0.30 + GetGValue(colors.surface) * 0.59
+                + GetBValue(colors.surface) * 0.11) / 255.0;
+            // 亮底上不能用亮晕（合成时亮像素会盖住字），只用比纸略深的一点压边当"刻痕"。
+            const COLORREF halo = !skin_.glow.custom ? RGB(86, 61, 154)
+                : paper > 0.5 ? mix(colors.surface, RGB(20, 12, 4), 0.30)
+                              : mix(skin_.glow.deep, skin_.glow.a, 0.52);
             for (const POINT direction : directions) {
                 RECT outline = text;
                 OffsetRect(&outline, direction.x * stroke, direction.y * stroke);
-                draw(dc, choice.word.c_str(), outline, RGB(86,61,154),
+                draw(dc, choice.word.c_str(), outline, halo,
                     DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
             }
         }
@@ -1701,11 +2407,11 @@ bool CandidatePopup::FrameSurface::ensure(int w, int h) {
     height = h;
     return true;
 }
-bool CandidatePopup::present() {
-    RECT bounds{}, screen{};
-    GetClientRect(window_, &bounds);
-    GetWindowRect(window_, &screen);
-    const int w = bounds.right, h = bounds.bottom;
+bool CandidatePopup::present(const RECT* frame) {
+    RECT screen{};
+    if (frame) screen = *frame;
+    else GetWindowRect(window_, &screen);
+    const int w = screen.right - screen.left, h = screen.bottom - screen.top;
     if (w <= 0 || h <= 0) return false;
     auto& base = base_frame_;
     auto& ink = ink_frame_;
@@ -1783,7 +2489,7 @@ bool CandidatePopup::present() {
             const size_t index = static_cast<size_t>(row) * w + col;
             const DWORD bg = base.pixels[index], fg = ink.pixels[index];
             const unsigned b = fg & 255, g = (fg >> 8) & 255, r = (fg >> 16) & 255;
-            const unsigned alpha = std::max({r, g, b});
+            unsigned alpha = std::max({r, g, b});
             unsigned beneath = 0;
             if (x >= 0 && x < panel.right && y >= rounding && y < panel_height - rounding) {
                 double deposited = background_ready || split ? 1 : reveal_at(x / width_span, y / double(std::max(1, panel_height - 1)),
@@ -1797,6 +2503,10 @@ bool CandidatePopup::present() {
                     const double soft_join = std::max(0.0, 1.0 - (x - initial_width) / early_reach);
                     deposited = std::max(deposited, soft_join * soft_join);
                 }
+                // solid 版面：铺满之后内部就是一块实心的板。这一条很关键——默认管线的
+                // 不透明度等于像素亮度，深色的字在亮底上会被当成"透明"而糊掉。实心版面
+                // 直接把内部 alpha 拉满、颜色照画稿原样输出，纸上才印得出真正的黑字。
+                // 实心版面留作后续；当前管线仍是「亮度即透明度」的发光墨。
                 beneath = static_cast<unsigned>((255 - alpha) * deposited * resize_opacity * panel_opacity);
             }
             // Layered windows pass mouse input through fully transparent pixels.
@@ -1821,6 +2531,37 @@ bool CandidatePopup::present() {
     SIZE size{w, h};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     return UpdateLayeredWindow(window_, nullptr, &position, &size, base.dc, &origin, 0, &blend, ULW_ALPHA);
+}
+void CandidatePopup::present_ink() {
+    if (!window_) return;
+    if (!ink_) ink_ = std::make_unique<InkScene>();
+    RECT client{};
+    GetClientRect(window_, &client);
+    InkView view;
+    view.width = client.right;
+    view.height = client.bottom;
+    view.left = margin_left_;
+    view.top = margin_top_;
+    view.panel_width = layout_width_ ? layout_width_ : client.right - margin_left_ - margin_right_;
+    view.panel_height = client.bottom - margin_top_ - margin_bottom_;
+    view.dpi = dpi_ ? dpi_ : 96;
+    LOGFONTW font{};
+    view.font_px = font_ && GetObjectW(font_, sizeof(font), &font) ? static_cast<float>(std::abs(font.lfHeight))
+                                                                 : 18.0f * view.dpi / 96;
+    view.padding = scale(skin_.padding, view.dpi);
+    view.gap = scale(skin_.gap, view.dpi);
+    view.colors = palette(skin_);
+    view.glow = skin_.glow;
+    view.animate = effects_enabled_;
+    view.plain = high_contrast();
+    view.code = code_;
+    view.code_bounds = code_bounds_;
+    view.page_label = page_label_;
+    view.items.reserve(candidates_.size());
+    for (const auto& choice : candidates_) view.items.push_back({choice.word, choice.bounds});
+    const auto now = GetTickCount64();
+    ink_->present(window_, view, now);
+    if (const UINT interval = ink_->interval(now)) SetTimer(window_, 7, interval, nullptr);
 }
 size_t CandidatePopup::hit_test(POINT point) const {
     if (exit_started_ || flashing_) return candidates_.size();
@@ -1860,6 +2601,35 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
     case WM_TIMER:
+        if (wparam == 7) {
+            const auto now = GetTickCount64();
+            if (self->ink_ && self->ink_->exit_done(now)) {
+                self->hide();
+                return 0;
+            }
+            if (!self->ink_ || !self->ink_->interval(now)) KillTimer(window, 7);
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
+        if (wparam == 6) {
+            const auto now = GetTickCount64();
+            const auto age = now - self->sonar_echo_start_;
+            if (self->sonar_closing_) {
+                if (age >= sonar_echo_ms) self->hide();
+                else {
+                    const auto fade = std::max(age, sonar_hold_ms) - sonar_hold_ms;
+                    const auto span = sonar_echo_ms - sonar_hold_ms;
+                    const auto alpha = static_cast<BYTE>(255 * (span - fade) / span);
+                    SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
+                    InvalidateRect(window, nullptr, FALSE);
+                }
+                return 0;
+            }
+            if (now >= self->sonar_scan_until_ && (!self->sonar_echo_start_ || age >= sonar_echo_ms))
+                KillTimer(window, 6);
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
         if (wparam == 4) {
             if (self->exit_started_ && GetTickCount64() - self->exit_started_ < exit_duration_ms)
                 InvalidateRect(window, nullptr, FALSE);
@@ -1880,14 +2650,16 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             const auto now = GetTickCount64();
             if (self->resize_started_ && now - self->resize_started_ >= resize_duration) {
                 self->resize_started_ = 0;
-                RECT rect{};
-                GetClientRect(window, &rect);
-                SetWindowPos(window, nullptr, 0, 0, self->layout_width_ + 2 * self->effect_margin_, rect.bottom,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                RECT frame{};
+                if (GetWindowRect(window, &frame)) {
+                    frame.right = frame.left + self->layout_width_ + 2 * self->effect_margin_;
+                    if (self->present(&frame)) return 0;
+                }
             }
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
-                && now >= self->stars_until_ && !self->resize_started_ && !self->skin_.orbit) KillTimer(window, 2);
+                && now >= self->stars_until_ && now >= self->flow_until_ && now >= self->press_until_
+                && !self->resize_started_ && !self->skin_.orbit) KillTimer(window, 2);
             return 0;
         }
         if (wparam == 1) {
@@ -1908,6 +2680,11 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
+        if (self->skin_.ink && !self->exit_started_) {
+            EndPaint(window, &ps);
+            self->present_ink();
+            return 0;
+        }
         if (self->exit_started_ || (self->skin_.border_reveal_ms && self->skin_.sparkles)) {
             EndPaint(window, &ps);
             self->present();
@@ -1934,6 +2711,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
     }
     return CallWindowProcW(self->original_proc_, window, message, wparam, lparam);
 }
+
 
 
 

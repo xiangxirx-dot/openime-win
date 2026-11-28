@@ -86,53 +86,45 @@ public:
         AddRef();
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
-        ComPtr<ITfInsertAtSelection> insertion;
-        HRESULT hr = context_.As(&insertion);
-        if (FAILED(hr)) { note_("fail-insertion", hr, 0, 0); return hr; }
-        ComPtr<ITfRange> caret;
-        hr = insertion->InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, nullptr, 0, &caret);
-        if (FAILED(hr) || !caret) { note_("fail-query", hr, 0, 0); return FAILED(hr) ? hr : E_FAIL; }
-
+    HRESULT outcome() const { return outcome_; }
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override { return outcome_ = replace(cookie); }
+private:
+    HRESULT replace(TfEditCookie cookie) {
+        TF_SELECTION selection{};
+        ULONG fetched = 0;
+        HRESULT hr = context_->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
         ComPtr<ITfRange> range;
-        if (expect_.empty()) {
-            hr = caret->Clone(&range);
-            if (FAILED(hr) || !range) { note_("fail-clone", hr, 0, 0); return FAILED(hr) ? hr : E_FAIL; }
-        } else {
-            // 从「上次写的长度」开始往回找，直到读回的文字与上次写的一致。
-            size_t matched = 0;
-            for (size_t k = expect_.size(); k >= 1; --k) {
-                ComPtr<ITfRange> probe;
-                if (FAILED(caret->Clone(&probe)) || !probe) break;
-                LONG shifted = 0;
-                if (FAILED(probe->ShiftStart(cookie, -static_cast<LONG>(k), &shifted, nullptr))) continue;
-                wchar_t buffer[256] = {};
-                ULONG got = 0;
-                if (FAILED(probe->GetText(cookie, 0, buffer,
-                        static_cast<ULONG>(std::size(buffer) - 1), &got))) continue;
-                if (got == static_cast<LONG>(k) && expect_ == std::wstring(buffer, static_cast<size_t>(got))) {
-                    range = probe;
-                    matched = k;
-                    break;
-                }
+        range.Attach(selection.range);
+        if (FAILED(hr) || fetched != 1 || !range) {
+            note_("fail-selection", hr, fetched, 0);
+            return FAILED(hr) ? hr : E_FAIL;
+        }
+        if (!expect_.empty()) {
+            BOOL empty = FALSE;
+            LONG moved = 0;
+            const LONG length = static_cast<LONG>(expect_.size());
+            wchar_t buffer[256]{};
+            ULONG got = 0;
+            if (expect_.size() >= std::size(buffer)
+                || FAILED(range->IsEmpty(cookie, &empty)) || !empty
+                || FAILED(range->ShiftStart(cookie, -length, &moved, nullptr)) || moved != -length
+                || FAILED(range->GetText(cookie, 0, buffer, static_cast<ULONG>(std::size(buffer)), &got))
+                || got != static_cast<ULONG>(length)
+                || std::wstring_view(buffer, got) != expect_) {
+                note_("drift", length, moved, static_cast<long>(got));
+                return S_FALSE;
             }
-            if (!range) {
-                // 文档里不是我们写的东西：放弃这一帧，只把计数清掉，让下次重新开始。
-                note_("drift", static_cast<long>(expect_.size()), 0, 0);
-                return S_OK;
-            }
-            (void)matched;
         }
         hr = range->SetText(cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
         if (FAILED(hr)) { note_("fail-text", hr, 0, static_cast<long>(text_.size())); return hr; }
         if (SUCCEEDED(range->Collapse(cookie, TF_ANCHOR_END))) {
-            const TF_SELECTION selection{range.Get(), {TF_AE_END, FALSE}};
-            context_->SetSelection(cookie, 1, &selection);
+            const TF_SELECTION after{range.Get(), {TF_AE_END, FALSE}};
+            context_->SetSelection(cookie, 1, &after);
         }
         if (learn_ && !text_.empty()) pinyin::learn(text_);
         return S_OK;
     }
-private:
+    HRESULT outcome_ = E_PENDING;
     ComPtr<ITfContext> context_;
     std::wstring text_;
     std::wstring expect_;
@@ -372,8 +364,9 @@ private:
         if (!literal) resolution = pinyin::commit(code_, choices_[index]);
         if (resolution.text.empty()) return false;
         // 有自己写进去的字母：原地换成词，光标自然落到词后面。
+        bool committed_now = true;
         if (inserted_) {
-            compose(resolution.text, !literal);
+            if (!compose(resolution.text, !literal)) return false;
             inserted_ = 0;
             written_.clear();
         } else {
@@ -382,8 +375,10 @@ private:
             HRESULT result = E_FAIL;
             const HRESULT hr = context->RequestEditSession(id_, edit.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
             if (FAILED(hr) || (result != S_OK && result != TF_S_ASYNC)) return false;
+            committed_now = result == S_OK;
             pinyin::learn(resolution.text);
         }
+        if (!literal && committed_now) popup_.confirm_sonar(index, resolution.remainder.empty());
         if (resolution.remainder.empty()) {
             clear(true);
         } else {
@@ -486,13 +481,18 @@ private:
     }
     bool compose(const std::wstring& text, bool learn = false) {
         if (!context_ || !id_) return false;
-        ComPtr<ITfEditSession> edit;
+        ComPtr<Replace> edit;
         edit.Attach(new Replace(context_.Get(), text, written_, learn, &note));
         HRESULT result = E_FAIL;
         const HRESULT hr = context_->RequestEditSession(id_, edit.Get(),
             TF_ES_SYNC | TF_ES_READWRITE, &result);
-        if (FAILED(hr) || FAILED(result)) {
-            note("compose-fail", hr, result, static_cast<long>(text.size()));
+        if (hr != S_OK || result != S_OK || edit->outcome() != S_OK) {
+            if (edit->outcome() == S_FALSE) {
+                inserted_ = 0;
+                written_.clear();
+                return false;
+            }
+            note("compose-fail", hr, edit->outcome(), result);
             return false;
         }
         inserted_ = text.size();
@@ -651,6 +651,8 @@ extern "C" HRESULT WINAPI DllRegisterServer() {
     if (FAILED(hr)) DllUnregisterServer();
     return hr;
 }
+
+
 
 
 
