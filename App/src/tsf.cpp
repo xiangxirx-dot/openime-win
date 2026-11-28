@@ -8,6 +8,7 @@
 #include <atomic>
 #include <new>
 #include <utility>
+#include <cstdio>
 
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -68,13 +69,37 @@ private:
 // 拼音边打边写进文档：先 StartComposition 拿出一段可改的 range，之后每次按键
 // 只改这段文字，提交时把它换成候选词再 EndComposition。这样字母就像主流输入法
 // 那样出现在输入框里，而不是只活在我们自己的候选框上。
+// 组合被应用自己收掉（切窗口、撤销）时，我们这边的指针必须同步失效，
+// 否则下一次 SetText 会写到一个已经结束的组合上。
+class Termination final : public Counted<ITfCompositionSink> {
+public:
+    Termination(ComPtr<ITfComposition>* live, ComPtr<ITfRange>* range)
+        : live_(live), range_(range) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfCompositionSink) return E_NOINTERFACE;
+        *out = static_cast<ITfCompositionSink*>(this);
+        AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie, ITfComposition*) override {
+        live_->Reset();
+        range_->Reset();
+        return S_OK;
+    }
+private:
+    ComPtr<ITfComposition>* live_;
+    ComPtr<ITfRange>* range_;
+};
+
 class Compose final : public Counted<ITfEditSession> {
 public:
     enum class Mode { Write, Finish, Abandon };
-    Compose(ITfContext* context, ITfContextComposition* owner, ComPtr<ITfComposition>* live,
-        ComPtr<ITfRange>* range, std::wstring text, Mode mode, bool learn)
-        : context_(context), owner_(owner), live_(live), range_(range),
-        text_(std::move(text)), mode_(mode), learn_(learn) {}
+    Compose(ITfContext* context, ITfContextComposition* owner, ITfCompositionSink* sink,
+        ComPtr<ITfComposition>* live, ComPtr<ITfRange>* range, std::wstring text, Mode mode,
+        bool learn, void (*note)(const char*, long, long, long))
+        : context_(context), owner_(owner), sink_(sink), live_(live), range_(range),
+        text_(std::move(text)), mode_(mode), learn_(learn), note_(note) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         *out = nullptr;
         if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
@@ -88,20 +113,37 @@ public:
             if (mode_ != Mode::Write || text_.empty()) return S_OK;
             ComPtr<ITfInsertAtSelection> insertion;
             HRESULT hr = context_.As(&insertion);
-            if (FAILED(hr)) return hr;
-            ComPtr<ITfRange> inserted;
-            hr = insertion->InsertTextAtSelection(cookie, 0, text_.c_str(),
-                static_cast<LONG>(text_.size()), &inserted);
-            if (FAILED(hr) || !inserted) return hr;
-            hr = owner_->StartComposition(cookie, inserted.Get(), nullptr,
+            if (FAILED(hr)) { note_("fail-insertion", hr, 0, 0); return hr; }
+            // 先只问选区、不要插入：插入过的文本再包进组合会被拒
+            // （之前每次都是 E_INVALIDARG 就栽在这里）。
+            ComPtr<ITfRange> selection;
+            hr = insertion->InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, nullptr, 0, &selection);
+            if (FAILED(hr) || !selection) {
+                note_("fail-query", hr, 0, 0);
+                return FAILED(hr) ? hr : E_FAIL;
+            }
+            hr = owner_->StartComposition(cookie, selection.Get(), sink_.Get(),
                 live_->ReleaseAndGetAddressOf());
-            if (FAILED(hr) || !live_->Get()) return hr;
-            range_->Attach(inserted.Detach());
+            if (FAILED(hr) || !live_->Get()) {
+                note_("fail-start", hr, 0, 0);
+                return FAILED(hr) ? hr : E_FAIL;
+            }
+            ComPtr<ITfRange> range;
+            hr = live_->Get()->GetRange(&range);
+            if (FAILED(hr) || !range) {
+                note_("fail-range", hr, 0, 0);
+                return FAILED(hr) ? hr : E_FAIL;
+            }
+            range_->Attach(range.Detach());
+            hr = range_->Get()->SetText(cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
+            if (FAILED(hr)) note_("fail-first-text", hr, 0, static_cast<long>(text_.size()));
             return S_OK;
         }
         ITfRange* range = range_->Get();
         if (range && mode_ != Mode::Abandon) {
-            range->SetText(cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
+            const HRESULT hr = range->SetText(cookie, 0, text_.c_str(),
+                static_cast<LONG>(text_.size()));
+            if (FAILED(hr)) note_("fail-text", hr, 0, static_cast<long>(text_.size()));
         }
         if (mode_ != Mode::Write) {
             if (mode_ == Mode::Abandon && range) range->SetText(cookie, 0, L"", 0);
@@ -115,11 +157,13 @@ public:
 private:
     ComPtr<ITfContext> context_;
     ComPtr<ITfContextComposition> owner_;
+    ComPtr<ITfCompositionSink> sink_;
     ComPtr<ITfComposition>* live_;
     ComPtr<ITfRange>* range_;
     std::wstring text_;
     Mode mode_;
     bool learn_;
+    void (*note_)(const char*, long, long, long);
 };
 
 class Input final : public Counted<ITfTextInputProcessor>, public ITfKeyEventSink,
@@ -287,6 +331,7 @@ public:
                 return S_OK;
             }
             if (key >= 'A' && key <= 'Z') {
+                note("key", static_cast<long>(key), static_cast<long>(code_.size()));
                 context_ = context;
                 code_.push_back(static_cast<char>(key - 'A' + 'a'));
                 refresh();
@@ -438,6 +483,24 @@ private:
         return full.empty() ? std::wstring() : std::wstring(full.begin(), full.end());
     }
 
+    // 组合文本一旦出问题，编辑区就是空的、而且没有任何提示，所以留一条
+    // 结构化日志：%LOCALAPPDATA%\\OpenIME\\tsf.log（超过 256 KB 就重来）。
+    static void note(const char* what, long a = 0, long b = 0, long c = 0) {
+        wchar_t folder[MAX_PATH]{};
+        if (!GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH)) return;
+        const std::wstring path = std::wstring(folder) + L"\\OpenIME\\tsf.log";
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)
+            && info.nFileSizeHigh == 0 && info.nFileSizeLow > 256u * 1024u) {
+            DeleteFileW(path.c_str());
+        }
+        FILE* file = nullptr;
+        if (_wfopen_s(&file, path.c_str(), L"a") == 0 && file) {
+            fprintf(file, "%s a=0x%08lx b=0x%08lx c=%ld\n", what, a, b, c);
+            fclose(file);
+        }
+    }
+
     // 候选框上那行编码：双拼先展开成全拼，再按音节加撇号。
     std::wstring display_code() const {
         const std::string full = pinyin::shuangpin_display(code_);
@@ -448,13 +511,23 @@ private:
         if (!context_ || !id_) return false;
         if (!composition_owner_) context_.As(&composition_owner_);
         if (!composition_owner_) return false;
+        if (!termination_) termination_.Attach(new Termination(&composition_, &composition_range_));
         ComPtr<ITfEditSession> edit;
-        edit.Attach(new Compose(context_.Get(), composition_owner_.Get(),
-            &composition_, &composition_range_, text, mode, learn));
+        edit.Attach(new Compose(context_.Get(), composition_owner_.Get(), termination_.Get(),
+            &composition_, &composition_range_, text, mode, learn, &note));
         // 同步会话：字母必须逐键按顺序落到文档里，异步会把顺序打乱。
+        // 同步会话必须给 phrSession 一个有效指针，传 nullptr 会直接失败，
+        // 之前编辑区一直是空的就栽在这里。
+        HRESULT result = E_FAIL;
         const HRESULT hr = context_->RequestEditSession(id_, edit.Get(),
-            TF_ES_SYNC | TF_ES_READWRITE, nullptr);
-        return SUCCEEDED(hr);
+            TF_ES_SYNC | TF_ES_READWRITE, &result);
+        if (FAILED(hr) || FAILED(result)) {
+            note("compose-fail", hr, result, static_cast<long>(text.size()));
+            return false;
+        }
+        note(composition_ ? "compose-write" : "compose-start", 0, 0,
+            static_cast<long>(text.size()));
+        return true;
     }
     // 切到英文时把已经打进去的字母留在文档里，顺手把撇号去掉。
     void release_letters() {
@@ -483,6 +556,7 @@ private:
     DWORD focus_cookie_ = TF_INVALID_COOKIE;
     ComPtr<ITfContext> context_;
     ComPtr<ITfContextComposition> composition_owner_;
+    ComPtr<Termination> termination_;
     ComPtr<ITfComposition> composition_;
     ComPtr<ITfRange> composition_range_;
     TfClientId id_{};
