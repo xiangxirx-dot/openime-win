@@ -1,0 +1,139 @@
+# OpenIME 拼音
+
+Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通过 TSF（Text Services Framework）接收输入。
+
+- 全拼 / 简拼 / 纠错 / 整句，模糊音、简繁切换、三套双拼（小鹤 / 自然码 / 微软）
+- 自带 Direct2D 候选框：星云粒子、逐格描边揭示、出场粒子解体，可换皮肤
+- 独立设置面板，全部选项落注册表；离线运行，不收集输入内容
+
+![候选框](docs/candidate-popup.png)
+![设置面板](docs/settings-panel.png)
+
+## 快速开始
+
+1. 按「获取依赖」把 librime 运行时放进 `resources/rime/runtime/`
+2. 运行 `App/build.cmd`（需要 VS C++ x64 工具 + Windows SDK）
+3. `Win` + `Space` 选「OpenIME 拼音」；`settings/OpenIMESettings.exe` 打开设置
+
+## 目录结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `App/` | 输入法本体：`src`（源码）、`build.cmd`（一键构建）、`build`（产物：`LocalPinyin.dll`、`rime.dll`、`rime-data`、`smoke.exe`） |
+| `settings/` | 独立设置面板 `OpenIMESettings.exe` 及其源码 |
+| `docs/` | 截图 |
+| `resources/` | `rime/include`（头文件，随仓库）、`rime/runtime`（librime 运行时与词库，需下载，见下） |
+| `skins/` | `*.openime-skin` 皮肤文件，设置面板直接读取。当前 4 套：OpenIME、暮色星云（星云粒子 + 出场动画，主推）、简约女巫、薄荷 |
+| `Addons/` | `tools/`（离线预览、性能基准、截图脚本）、`skin-sdk/`（Python 皮肤打包工具）、`skins-archive/`（本地留档，不入库） |
+
+运行时要求 `LocalPinyin.dll`、`rime.dll`、`rime-data` 三者相邻，所以这三样都在 `App/build` 里；注册表指向 `App/build/large-candidates/LocalPinyin.dll`。
+
+## 构建和验证
+
+运行 `App/build.cmd`（会顺带构建 `settings/OpenIMESettings.exe`）。需要 Visual Studio Build Tools 的 C++ x64 工具和 Windows SDK。构建后，`App/build` 包含 `LocalPinyin.dll`、`rime.dll`、`rime-data` 和测试程序。构建脚本检查 DLL 加载，以及全拼、简拼、纠错、词组和整句候选。运行时保持 DLL 和数据目录相邻。
+
+## 使用
+
+从 Windows 输入法选择器手动选择「OpenIME 拼音」。试输 `gonggongjiaotong`、`minshengyinhang` 或 `woxiangqubeijing`。
+
+| 按键 | 作用 |
+| --- | --- |
+| 空格 / 数字键 | 提交首项 / 提交对应项（小键盘数字同样有效） |
+| `-` `=` 或 `PageUp` `PageDown` | 上一页 / 下一页候选，右上角显示当前页 |
+| 单按 Shift | 中英切换，弹出「中文输入 / 英文输入」短提示 |
+| `Ctrl` + `.` | 简繁切换，候选立刻改写为繁體，并弹出「繁體」提示 |
+| `Ctrl` + `Shift` + `D` | 全拼 / 双拼 切换，提示里带当前方案名（小鹤 / 自然码 / 微软） |
+| `Ctrl` + `Shift` + `S` | 在 小鹤 → 自然码 → 微软 之间轮换（顺手打开双拼），保留输入中的编码 |
+| 逗号句号等标点 | 未输入拼音时直接上屏全角标点 |
+| 回车 | 提交原始拼音 |
+| 退格 / Esc | 修改 / 取消 |
+
+词频学习保存在当前 Windows 用户的 `HKCU\Software\XiangLocalPinyin\WordFrequency`，用于在候选中小幅提升已选词。librime 方案自身的共享用户词库关闭，以支持多个 Windows 应用同时使用同一套部署。缺少运行库或编译词库时，输入法退回小型内置词表。
+
+## 获取依赖
+
+仓库不含二进制，首次构建前需要准备 librime 运行时（约 8 MB）：
+
+1. 下载 [librime 1.18.0](https://github.com/rime/librime/releases/tag/1.18.0) 的 Windows MSVC x64 发布包。
+2. 解压，把头文件放进 `resources/rime/include/`，把 `rime.dll` 等运行时放进 `resources/rime/runtime/`。
+3. 词典与方案：[Rime 简化字拼音词典](https://github.com/rime/rime-pinyin-simp/tree/0c6861ef7420ee780270ca6d993d18d4101049d0)（约 6.5 万条词项）；本项目的 `local_pinyin.schema.yaml`、`pinyin_simp.dict.yaml`、`opencc/` 在 `resources/rime/runtime/rime-data/` 下，随仓库提供。
+
+首次运行会自动部署（源方案编译成 `rime-data/build/`），不需要手工编译词库，也不需要联网。第三方许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+## 候选框渲染
+
+候选框是一个不激活的 layered window：每帧在两张复用 DIB 上合成，再整块提交。改动渲染时请注意这三条缓存，它们是能流畅打字的前提：
+
+- `Surface` 只按尺寸重建，不要每帧新建 DIB；
+- 面板外圈柔光（`update_shadow`）只在尺寸、DPI、圆角变化时重算；
+- 边框动画结束后烘焙进 `border_cache_`，之后每帧只 `BitBlt` 一次。
+
+Direct2D 的设备在切到输入法时于空闲消息上预热（`CandidatePopup::warm_up_soon`），不占用首次按键的时间。设置环境变量 `OPENIME_PROFILE=1` 后，每次重绘会把 `base / ink / compose / blt` 四段耗时写进 `openime-profile.log`。
+
+`tools\preview.exe` 是不依赖 TSF 宿主的候选框基准工具，可以直接渲染一帧、抓屏并报告单帧 CPU 时间；`preview.exe --flash` 用于预览中英切换提示。
+
+## 方案能力
+
+- **模糊音**：`local_pinyin.schema.yaml` 的 `speller/algebra` 里带了 zh/ch/sh ↔ z/c/s、n ↔ l 的 `derive` 规则，`zongguo` 能出「中国」。这些规则在**编译期**展开成词典拼写，所以是常开的，没有运行时开关。
+  > 鼻音模糊（an/ang、en/eng、in/ing）**故意没有加**。rime 的 `derive` 是在词典拼写上叠加的，n/ng 和 s/sh 一旦同时存在就会互相串味：算（suan）会一路变成 shuang，比「双」权重更高的它就把双拼的 `ul` 抢走了。加规则前先用 `smoke --dump` 看看有没有这类连锁。
+- **补充词条**：`pinyin_simp.dict.yaml` 末尾补了一批打字/输入法相关的词（双拼、全拼、简拼、候选、输入码、声母、韵母……），原始词典里它们的权重低于单字噪声（输入法只有 2665），不补会一直排在单字后面。
+- **简繁**：`switches` 里有 `traditional`，`filters` 用 `simplifier@traditional`，配置在 `rime-data/opencc/s2t.json`（OpenCC 数据，Apache-2.0）。运行中由 `rime_set_option("traditional", …)` 控制，TSF 层绑在 `Ctrl` + `.` 上。
+- 方案改动现在会**自动部署**：`rime_backend.cpp` 在 `initialize()` 之后调用 `start_maintenance` 并等待，rime 会把 `resources/rime/runtime/rime-data` 重新编译进 `App/build/`，所以改源方案即生效。代价是首次启动会多花一两秒重编译词库。
+
+## 双拼
+
+三套方案实现在 `src/shuangpin.cpp`，共用一套解析逻辑，只有键位表不同：
+
+| 方案 | 特点 |
+|---|---|
+| 小鹤 `flypy`（默认） | `v`/`u`/`i` 兼 zh/sh/ch；ing 与 uai 同在 `k`，ia/ua 在 `x` |
+| 自然码 `ziran` | ing/uai 在 `y`，ia/ua 在 `w`，ai 在 `l`，ao 在 `k` |
+| 微软 `mspy` | 自然码的变体：ing 挪到 `;`，uai/ü 独占 `y` |
+
+每两个键是一个音节，第一键是声母（`v`/`u`/`i` 兼 zh/sh/ch），第二键选韵母；零声母音节按「首字母 + 韵母键」打（爱 = `ad`，安 = `aj`），零声母接在别的音节后面时会自动插 `'` 分隔（`xiaj` → `xi'an`），否则 rime 会读成「先」。
+
+展开在 `engine.cpp` 的入口做一次，后面走的还是同一本 rime 词典，所以候选质量和全拼完全一致；候选框编码行会把展开结果用强调色跟在后面，比如 `vsgo  zhongguo`，方便判断键位有没有打错。只打了半个音节时（比如单个 `z`）就原样交给 rime 做前缀匹配。
+
+零声母规则按方案分：小鹤要求首字母与韵母拼得上（爱 `ad`、安 `aj`）；自然码和微软额外支持用 `o` 当虚声母（爱 `ol`、应 `o;`），单字母韵母也可以连按两次（`aa` = 啊）。微软的 `;` 只在微软方案下被输入法接管，其他方案里它照常交给应用。
+
+要再加搜狗/紫光之类，只要在 `layouts` 里加一张 `Slot` 表；`pick()` 的歧义判断是按韵母拼写而不是按键写的，所以新表通常不用碰逻辑。
+
+## 分页和方案
+
+候选页大小写在 librime 的编译产物里：`resources\rime\runtime\rime-data\build\local_pinyin.schema.yaml` 的 `menu: page_size`（当前 50）。`build.cmd` 会用 `resources\rime\runtime` 覆盖 `App\build\rime-data`，所以**必须改 `resources` 一侧**；如果该方案被重新编译，这个值会退回默认的 9，翻页随之失效——手感变回「只有一页」时先查这里。
+
+`smoke.exe --dump <拼音>` 可以直接打印候选表、位置索引和取词耗时，调方案比截图快。
+
+## 设置面板
+
+`settings\OpenIMESettings.exe` 是独立设置程序，不需要装输入法也能跑（它只读写注册表，不加载 rime）。`build.cmd` 最后一步会顺带编译它。
+
+| 控件 | 写入位置 |
+|---|---|
+| 全拼 / 双拼 | `HKCU\Software\XiangLocalPinyinSettings` 的 `shuangpin` |
+| 小鹤 / 自然码 / 微软 | 同上的 `scheme`（`flypy` / `ziran` / `mspy`） |
+| 动效开关 | 同上的 `animations` |
+| 繁体输出 | 同上的 `traditional` |
+| 皮肤 | 选中的文件复制成 `%LOCALAPPDATA%\OpenIME\active.openime-skin`，并记下 `skin` |
+| 清空词频 | 删除 `HKCU\Software\XiangLocalPinyin\WordFrequency` |
+
+改动不需要重启系统，但**正在运行的应用不会热加载**：关掉再打开那个应用（或重新激活它）才会用新设置。
+
+面板按 880×632 DIP 绘制、不可缩放；启动时按显示器工作区整体缩放（200% 屏上约 1.96×），保证四张卡和页脚都在屏幕内。截图和排版回归用离屏模式：
+
+```
+settings\OpenIMESettings.exe --shot settings\panel.bmp
+settings\OpenIMESettings.exe --shot settings\panel.bmp --press 12
+```
+
+`--shot` 把界面画进一个 DIB 而不是窗口，所以不受当前前台窗口遮挡影响；`--press <编号>` 在渲染前多走一次点击，用来验证控件真的写进了注册表（编号见 `settings.cpp` 顶部的 `kSchemeBase` / `kAnimations` 等常量）。
+
+## 许可证
+
+代码按 [MIT](LICENSE) 发布。运行时依赖 librime、OpenCC 等上游组件，各自许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+## 已知限制
+
+- 只有简体拼音方案；拼音码上限 32 字符。
+- 没有云候选、emoji 面板、图形化造词。
+- 候选右侧的拼音注释（`Choice::hint`）链路已通，但 librime 1.18 的 `script_translator` 对本方案不吐 `comment`，目前恒为空。

@@ -1,0 +1,153 @@
+#pragma once
+#include "candidate_skin.h"
+#include "choice.h"
+#include <d2d1.h>
+#include <wrl/client.h>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct StarFlight {
+    double origin_x, origin_y, target_x, target_y;
+    double start, arrival, phase;
+    bool large;
+};
+enum class StarColor { white, teal, red, violet };
+
+struct ParticleLight {
+    D2D1_POINT_2F head, tail, middle;
+    float radius, intensity;
+    bool leading;
+    StarColor color = StarColor::white;
+};
+
+class StarRenderer {
+public:
+    ~StarRenderer();
+    void warm_up() { initialize(); }
+    bool draw(HDC dc, RECT frame, const std::vector<ParticleLight>& lights);
+private:
+    bool initialize();
+    bool size_surface(int width, int height);
+    HDC surface_{};
+    HBITMAP bitmap_{};
+    HGDIOBJ original_bitmap_{};
+    DWORD* pixels_{};
+    int width_{}, height_{};
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory_;
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> target_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> glow_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> violet_, teal_, red_, pink_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> line_;
+};
+class CandidatePopup {
+public:
+    using ChoiceHandler = void (*)(void*, size_t);
+    using DismissHandler = void (*)(void*);
+    explicit CandidatePopup(ChoiceHandler handler = nullptr, void* owner = nullptr, DismissHandler dismiss = nullptr)
+        : handler_(handler), owner_(owner), dismiss_(dismiss) {}
+    ~CandidatePopup();
+    CandidatePopup(const CandidatePopup&) = delete;
+    CandidatePopup& operator=(const CandidatePopup&) = delete;
+    void show(const std::string& code, const std::vector<std::wstring>& words, size_t page, const std::wstring& hint = {});
+    void show(const std::string& code, const std::vector<pinyin::Choice>& choices, size_t page, const std::wstring& hint = {});
+    void hide(bool animate = false);
+    void set_effects(bool enabled) { allow_effects_ = enabled; }
+    void warm_up_soon();
+    void flash_text(const std::wstring& title, const std::wstring& detail, const char*);
+    void flash_mode(bool chinese);
+    size_t first_index() const { return first_index_; }
+    size_t visible_count() const { return candidates_.size(); }
+    size_t page() const { return page_; }
+    size_t page_count() const { return page_count_; }
+
+private:
+    struct FrameSurface {
+        HDC dc{};
+        HBITMAP bitmap{};
+        HGDIOBJ original{};
+        DWORD* pixels{};
+        int width{}, height{};
+        ~FrameSurface();
+        bool ensure(int w, int h);
+    };
+    FrameSurface base_frame_, ink_frame_;
+    std::vector<unsigned char> shadow_buffer_;    struct Candidate {
+        std::wstring word;
+        RECT bounds;
+    };
+    static void CALLBACK warm_timer(HWND, UINT, UINT_PTR, DWORD);
+    static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    void paint(HDC dc, RECT bounds, int pass = 0, ULONGLONG frame_time = 0) const;
+    bool present();
+    void start_fade();
+    void start_resize_echo();
+    void update_effects(bool opening, bool changed);
+    int reveal_start() const;
+    void make_star_field();
+    size_t hit_test(POINT point) const;
+
+    ChoiceHandler handler_;
+    void* owner_;
+    DismissHandler dismiss_;
+    HWND original_foreground_{};
+    CandidateSkin skin_;
+    mutable StarRenderer star_renderer_;
+    HWND window_{};
+    WNDPROC original_proc_{};
+    HFONT font_{};
+    HBITMAP image_{};
+    SIZE image_size_{};
+    RECT image_bounds_{};
+    ULONGLONG fade_start_{};
+    ULONGLONG border_start_{};
+    ULONGLONG stars_until_{};
+    bool effects_enabled_{};
+    bool allow_effects_ = true;
+    bool warmed_{}, flashing_{};
+    UINT_PTR warm_timer_{};
+    ULONGLONG exit_started_{};
+    int layout_width_{}, layout_height_{};
+    std::unique_ptr<CandidatePopup> resize_echo_;
+    int effect_margin_{};
+    SIZE effect_space_{};
+    POINT effect_origin_{}, effect_offset_{};
+    int resize_from_{};
+    double effect_right_from_{};
+    ULONGLONG resize_started_{};
+    unsigned star_seed_{};
+    unsigned resize_seed_{};
+    std::vector<StarFlight> flights_;
+    std::vector<double> arrivals_;
+    int dpi_{};
+    RECT code_bounds_{};
+    size_t first_index_{};
+    size_t page_{};
+    size_t page_count_{};
+    std::wstring page_label_;
+    std::wstring code_;
+    std::vector<Candidate> candidates_;
+};
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

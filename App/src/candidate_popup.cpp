@@ -1,0 +1,1736 @@
+#include "candidate_popup.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <utility>
+#include <wincodec.h>
+#include <wincrypt.h>
+#include <windowsx.h>
+#include <wrl/client.h>
+
+bool StarRenderer::initialize() {
+    if (target_ && glow_ && violet_ && teal_ && red_ && pink_ && line_) return true;
+    if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) return false;
+    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+    if (FAILED(factory_->CreateDCRenderTarget(&properties, target_.ReleaseAndGetAddressOf()))) return false;
+    constexpr D2D1_GRADIENT_STOP stops[]{
+        {0.00f, {1.00f, 0.99f, 1.00f, 0.97f}},
+        {0.15f, {0.92f, 0.96f, 1.00f, 0.95f}},
+        {0.36f, {0.51f, 0.62f, 1.00f, 0.39f}},
+        {0.67f, {0.39f, 0.17f, 0.99f, 0.09f}},
+        {1.00f, {0.24f, 0.13f, 0.68f, 0.00f}},
+    };
+    constexpr D2D1_GRADIENT_STOP violet_stops[]{
+        {0.00f, {0.98f, 0.84f, 1.00f, 1.00f}},
+        {0.19f, {0.79f, 0.39f, 1.00f, 0.91f}},
+        {0.46f, {0.61f, 0.20f, 1.00f, 0.43f}},
+        {1.00f, {0.31f, 0.06f, 0.66f, 0.00f}},
+    };
+    constexpr D2D1_GRADIENT_STOP teal_stops[]{
+        {0.00f, {0.84f, 1.00f, 0.98f, 1.00f}},
+        {0.16f, {0.27f, 0.97f, 0.89f, 0.94f}},
+        {0.43f, {0.06f, 0.73f, 0.77f, 0.44f}},
+        {1.00f, {0.04f, 0.44f, 0.64f, 0.00f}},
+    };
+    constexpr D2D1_GRADIENT_STOP red_stops[]{
+        {0.00f, {0.79f, 0.50f, 0.49f, 0.90f}},
+        {0.15f, {0.75f, 0.23f, 0.25f, 0.73f}},
+        {0.42f, {0.61f, 0.09f, 0.18f, 0.31f}},
+        {1.00f, {0.54f, 0.04f, 0.21f, 0.00f}},
+    };    constexpr D2D1_GRADIENT_STOP pink_stops[]{
+        {0.00f, {1.00f, 0.81f, 0.90f, 0.97f}},
+        {0.18f, {0.94f, 0.43f, 0.71f, 0.86f}},
+        {0.48f, {0.75f, 0.20f, 0.55f, 0.34f}},
+        {1.00f, {0.52f, 0.09f, 0.42f, 0.00f}},
+    };    const auto make_brush = [&](const auto& values, auto& brush) {
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> gradient;
+        return SUCCEEDED(target_->CreateGradientStopCollection(values, ARRAYSIZE(values), D2D1_GAMMA_1_0,
+                   D2D1_EXTEND_MODE_CLAMP, &gradient))
+            && SUCCEEDED(target_->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(
+                   D2D1::Point2F(), D2D1::Point2F(), 1, 1), gradient.Get(), brush.ReleaseAndGetAddressOf()));
+    };
+    if (!make_brush(stops, glow_) || !make_brush(violet_stops, violet_)
+        || !make_brush(teal_stops, teal_) || !make_brush(red_stops, red_) || !make_brush(pink_stops, pink_)
+        || FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), line_.ReleaseAndGetAddressOf())))
+        return false;
+    return true;
+}
+
+StarRenderer::~StarRenderer() {
+    target_.Reset();
+    if (original_bitmap_) SelectObject(surface_, original_bitmap_);
+    if (bitmap_) DeleteObject(bitmap_);
+    if (surface_) DeleteDC(surface_);
+}
+
+bool StarRenderer::size_surface(int width, int height) {
+    if (bitmap_ && width == width_ && height == height_) return true;
+    if (!surface_) surface_ = CreateCompatibleDC(nullptr);
+    if (!surface_) return false;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+    void* memory = nullptr;
+    const auto next = CreateDIBSection(surface_, &info, DIB_RGB_COLORS, &memory, nullptr, 0);
+    if (!next || !memory) return false;
+    const auto old = SelectObject(surface_, next);
+    if (!old || old == HGDI_ERROR) {
+        DeleteObject(next);
+        return false;
+    }
+    if (bitmap_) DeleteObject(bitmap_);
+    else original_bitmap_ = old;
+    bitmap_ = next;
+    pixels_ = static_cast<DWORD*>(memory);
+    width_ = width;
+    height_ = height;
+    return true;
+}
+namespace {
+struct EdgeFade { float opacity, size; };
+
+EdgeFade star_edge_fade(float distance, float margin, bool large) {
+    if (distance <= 0 || margin <= 0) return {1, 1};
+    const float limit = margin * (large ? 0.94f : 0.69f);
+    const float start = limit * 0.57f;
+    const float t = std::clamp((distance - start) / (limit - start), 0.0f, 1.0f);
+    const float ease = t * t * (3 - 2 * t);
+    return {1 - ease, 1 - 0.86f * ease};
+}
+}
+bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& lights) {
+    if (lights.empty()) return true;
+    DIBSECTION destination{};
+    POINT origin{};
+    if (frame.left != 0 || frame.top != 0 ||
+        GetObjectW(GetCurrentObject(dc, OBJ_BITMAP), sizeof(destination), &destination) != sizeof(destination) ||
+        !destination.dsBm.bmBits || destination.dsBm.bmBitsPixel != 32 ||
+        !GetViewportOrgEx(dc, &origin)) return false;
+    const int width = destination.dsBm.bmWidth;
+    const int height = destination.dsBm.bmHeight;
+    const RECT viewport{0, 0, width, height};
+    if (width <= 0 || height <= 0 || !initialize() || !size_surface(width, height)
+        || FAILED(target_->BindDC(surface_, &viewport))) return false;
+    target_->BeginDraw();
+    target_->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+    target_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(origin.x), static_cast<float>(origin.y)));
+    target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const auto outside_distance = [&](const ParticleLight& star) {
+        if (!origin.x && !origin.y) return 0.0f;
+        return std::max({0.0f, frame.left - star.head.x, frame.top - star.head.y,
+            star.head.x - frame.right, star.head.y - frame.bottom});
+    };
+    const float margin = static_cast<float>(std::min(origin.x, origin.y));
+    const auto fade = [&](const ParticleLight& star) {
+        const bool large = star.leading || star.radius > margin * 0.145f;
+        return star_edge_fade(outside_distance(star), margin, large);
+    };
+    const auto outer_glow = [&](const ParticleLight& star) {
+        return std::clamp(outside_distance(star) / std::max(1.5f, star.radius * 0.60f), 0.0f, 1.0f);
+    };
+    const auto tint = [](StarColor color, float alpha) {
+        switch (color) {
+        case StarColor::teal: return D2D1::ColorF(0.53f, 1.0f, 0.93f, alpha);
+        case StarColor::red: return D2D1::ColorF(1.0f, 0.50f, 0.44f, alpha);
+        case StarColor::violet: return D2D1::ColorF(0.83f, 0.54f, 1.0f, alpha);
+        default: return D2D1::ColorF(0.86f, 0.94f, 1.0f, alpha);
+        }
+    };
+    // Render trails before the star cores so bright heads stay crisp.
+    for (const auto& star : lights) {
+        if (!star.leading) continue;
+        const auto edge = fade(star);
+        if (edge.opacity <= 0) continue;
+        const float radius = star.radius * edge.size;
+        const float intensity = star.intensity * edge.opacity;
+        const auto join = D2D1::Point2F(
+            std::lerp(star.middle.x, star.head.x, 0.60f), std::lerp(star.middle.y, star.head.y, 0.60f));
+        line_->SetColor(tint(star.color, intensity * 0.12f));
+        target_->DrawLine(star.tail, star.middle, line_.Get(), radius * 0.31f);
+        target_->DrawLine(star.middle, star.head, line_.Get(), radius * 0.43f);
+        const float outer = outer_glow(star);
+        line_->SetColor(tint(star.color, intensity * (0.38f - outer * 0.12f)));
+        target_->DrawLine(star.middle, join, line_.Get(), radius * 0.12f);
+        line_->SetColor(tint(star.color, intensity * 0.58f));
+        target_->DrawLine(join, star.head, line_.Get(), radius * 0.17f);
+    }
+    for (const auto& star : lights) {
+        const auto edge = fade(star);
+        if (edge.opacity <= 0) continue;
+        const float radius = star.radius * edge.size;
+        const float intensity = star.intensity * edge.opacity;
+        const float outer = outer_glow(star);
+        const auto draw_glow = [&](ID2D1RadialGradientBrush* brush, float radius, float intensity) {
+            brush->SetCenter(star.head);
+            brush->SetRadiusX(radius);
+            brush->SetRadiusY(radius);
+            brush->SetOpacity(std::clamp(intensity, 0.0f, 1.0f));
+            target_->FillEllipse(D2D1::Ellipse(star.head, radius, radius), brush);
+        };
+        ID2D1RadialGradientBrush* brush = glow_.Get();
+        switch (star.color) {
+        case StarColor::teal: brush = teal_.Get(); break;
+        case StarColor::red: brush = red_.Get(); break;
+        case StarColor::violet: brush = violet_.Get(); break;
+        default: break;
+        }
+        const bool red = star.color == StarColor::red;
+        draw_glow(brush, radius, intensity * (1.0f - outer * (red ? 0.85f : 0.34f)));
+        if (outer > 0) {
+            draw_glow(red ? pink_.Get() : brush, radius * (1 + outer * 0.30f),
+                outer * intensity * (red ? 0.76f : 0.28f));
+        }
+        if (star.leading) {
+            const float ray = radius * 0.60f;
+            line_->SetColor(tint(star.color, intensity * 0.36f));
+            target_->DrawLine({star.head.x - ray, star.head.y}, {star.head.x + ray, star.head.y}, line_.Get(), 0.68f);
+            target_->DrawLine({star.head.x, star.head.y - ray}, {star.head.x, star.head.y + ray}, line_.Get(), 0.68f);
+        }
+    }
+    const auto hr = target_->EndDraw();
+    if (FAILED(hr)) {
+        line_.Reset();
+        glow_.Reset();
+        violet_.Reset();
+        teal_.Reset();
+        red_.Reset();
+        pink_.Reset();
+        target_.Reset();
+    }
+    if (FAILED(hr)) return false;
+    GdiFlush();
+    const size_t stride = destination.dsBm.bmWidthBytes / sizeof(DWORD);
+    auto* output = static_cast<DWORD*>(destination.dsBm.bmBits);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const DWORD light = pixels_[static_cast<size_t>(y) * width + x];
+            if (!(light & 0xFFFFFF)) continue;
+            DWORD& current = output[static_cast<size_t>(y) * stride + x];
+            const auto add = [&](unsigned shift) {
+                return std::min<DWORD>(255, ((current >> shift) & 255) + ((light >> shift) & 255)) << shift;
+            };
+            current = add(16) | add(8) | add(0);
+        }
+    }
+    return true;
+}
+namespace {
+bool high_contrast() {
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0)
+        && (contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+SkinPalette palette(const CandidateSkin& skin) {
+    if (high_contrast()) {
+        return {GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+            GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOWTEXT),
+            GetSysColor(COLOR_HIGHLIGHTTEXT), GetSysColor(COLOR_HIGHLIGHT),
+            GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)};
+    }
+    DWORD light = 1;
+    DWORD size = sizeof(light);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+    return light ? skin.light : skin.dark;
+}
+
+HBITMAP decode_png(const std::string& data, SIZE& size) {
+    using Microsoft::WRL::ComPtr;
+    DWORD bytes = 0;
+    if (data.empty() || !CryptStringToBinaryA(data.data(), static_cast<DWORD>(data.size()),
+        CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT, nullptr, &bytes, nullptr, nullptr)
+        || bytes < 8 || bytes > 131072) return nullptr;
+    std::vector<BYTE> png(bytes);
+    if (!CryptStringToBinaryA(data.data(), static_cast<DWORD>(data.size()), CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
+        png.data(), &bytes, nullptr, nullptr)) return nullptr;
+    constexpr BYTE signature[]{137,80,78,71,13,10,26,10};
+    if (!std::equal(std::begin(signature), std::end(signature), png.begin())) return nullptr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> convert;
+    UINT width = 0, height = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))
+        || FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromMemory(png.data(), bytes))
+        || FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder))
+        || FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height))
+        || !width || !height || width > 512 || height > 512
+        || FAILED(factory->CreateFormatConverter(&convert))
+        || FAILED(convert->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return nullptr;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), static_cast<LONG>(width), -static_cast<LONG>(height),
+        1, 32, BI_RGB};
+    void* pixels = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (!bitmap) return nullptr;
+    if (FAILED(convert->CopyPixels(nullptr, width * 4, width * height * 4, static_cast<BYTE*>(pixels)))) {
+        DeleteObject(bitmap);
+        return nullptr;
+    }
+    size = {static_cast<LONG>(width), static_cast<LONG>(height)};
+    return bitmap;
+}
+constexpr UINT text_flags = DT_NOPREFIX | DT_WORDBREAK;
+
+int scale(int value, int dpi) { return MulDiv(value, dpi, 96); }
+
+RECT measure(HDC dc, const std::wstring& text, int width) {
+    RECT rect{0, 0, width, 0};
+    DrawTextW(dc, text.c_str(), -1, &rect, text_flags | DT_CALCRECT);
+    return rect;
+}
+
+void fill(HDC dc, const RECT& rect, COLORREF color) {
+    const auto previous = SetDCBrushColor(dc, color);
+    FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SetDCBrushColor(dc, previous);
+}
+void round_box(HDC dc, const RECT& rect, int radius, COLORREF color) {
+    if (radius <= 0) { fill(dc, rect, color); return; }
+    if (HRGN region = CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1, radius, radius)) {
+        if (HBRUSH brush = CreateSolidBrush(color)) {
+            FillRgn(dc, region, brush);
+            DeleteObject(brush);
+        }
+        DeleteObject(region);
+    }
+}
+
+void apply_clip(HDC dc, HRGN region) {
+    POINT origin{};
+    if (GetViewportOrgEx(dc, &origin)) OffsetRgn(region, origin.x, origin.y);
+    ExtSelectClipRgn(dc, region, RGN_AND);
+}
+
+void draw_mist(HDC dc, HDC source, RECT area, SIZE image, BYTE opacity, double seconds) {
+    const int width = area.right - area.left, height = area.bottom - area.top;
+    const int padding_x = std::max(1, width / 18), padding_y = std::max(1, height / 7);
+    const double breath = 0.5 + 0.5 * std::sin(seconds * 0.54 + 0.8);
+    const int far_x = static_cast<int>(std::lround(padding_x * 0.75 * std::sin(seconds * 0.34)));
+    const int far_y = static_cast<int>(std::lround(padding_y * 0.56 * std::sin(seconds * 0.46)));
+    const int near_x = static_cast<int>(std::lround(padding_x * 0.88 * std::sin(seconds * 0.42 + 2.1)));
+    const int near_y = static_cast<int>(std::lround(padding_y * 0.74 * std::sin(seconds * 0.37 + 1.2)));
+    const int state = SaveDC(dc);
+    if (!state) return;
+    IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+    const auto layer = [&](int x, int y, int pad_x, int pad_y, double amount) {
+        AlphaBlend(dc, area.left - pad_x + x, area.top - pad_y + y, width + pad_x * 2, height + pad_y * 2,
+            source, 0, 0, image.cx, image.cy, BLENDFUNCTION{AC_SRC_OVER, 0,
+                static_cast<BYTE>(std::lround(opacity * amount)), AC_SRC_ALPHA});
+    };
+    layer(far_x, far_y, padding_x, padding_y, 1);
+    layer(near_x, near_y, padding_x + padding_x / 2, padding_y + padding_y / 3, 0.25 + 0.15 * breath);
+    RestoreDC(dc, state);
+}
+void paint_layers(HDC dc, RECT canvas, const std::vector<SkinLayer>& layers, HBITMAP image, SIZE image_size,
+    double mist_seconds = -1, SIZE mist_space = {}, POINT mist_offset = {}) {
+    if (layers.empty()) return;
+    HDC source = CreateCompatibleDC(dc);
+    if (!source) return;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB};
+    void* pixel = nullptr;
+    HBITMAP solid = CreateDIBSection(source, &info, DIB_RGB_COLORS, &pixel, nullptr, 0);
+    const int width = canvas.right - canvas.left;
+    const int height = canvas.bottom - canvas.top;
+    for (const auto& layer : layers) {
+        if (!layer.opacity) continue;
+        const int x = canvas.left + MulDiv(layer.x, width, 10000);
+        const int y = canvas.top + MulDiv(layer.y, height, 10000);
+        const int w = std::max(1, MulDiv(layer.width, width, 10000));
+        const int h = std::max(1, MulDiv(layer.height, height, 10000));
+        if (layer.kind == SkinLayerKind::image) {
+            if (!image) continue;
+            const auto old = SelectObject(source, image);
+            if (mist_seconds >= 0) {
+                const int state = SaveDC(dc);
+                if (state) {
+                    IntersectClipRect(dc, x, y, x + w, y + h);
+                    const int steady_w = mist_space.cx > 0 ? MulDiv(layer.width, mist_space.cx, 10000) : w;
+                    const int steady_h = mist_space.cy > 0 ? MulDiv(layer.height, mist_space.cy, 10000) : h;
+                    const int left = x + mist_offset.x, top = y + mist_offset.y;
+                    draw_mist(dc, source, {left, top, left + steady_w, top + steady_h}, image_size,
+                        static_cast<BYTE>(layer.opacity), mist_seconds);
+                    RestoreDC(dc, state);
+                }
+            } else {
+                AlphaBlend(dc, x, y, w, h, source, 0, 0, image_size.cx, image_size.cy,
+                    BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(layer.opacity), AC_SRC_ALPHA});
+            }
+            SelectObject(source, old);
+        } else if (solid) {
+            const int state = SaveDC(dc);
+            if (!state) continue;
+            if (layer.kind == SkinLayerKind::ellipse) {
+                if (HRGN shape = CreateEllipticRgn(x, y, x + w, y + h)) {
+                    apply_clip(dc, shape);
+                    DeleteObject(shape);
+                }
+            }
+            *static_cast<DWORD*>(pixel) = (GetRValue(layer.fill) << 16) |
+                (GetGValue(layer.fill) << 8) | GetBValue(layer.fill);
+            const auto old = SelectObject(source, solid);
+            AlphaBlend(dc, x, y, w, h, source, 0, 0, 1, 1,
+                BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(layer.opacity), 0});
+            SelectObject(source, old);
+            RestoreDC(dc, state);
+        }
+    }
+    if (solid) DeleteObject(solid);
+    DeleteDC(source);
+}
+COLORREF mix(COLORREF from, COLORREF to, double progress) {
+    return RGB(
+        std::lround(GetRValue(from) + (GetRValue(to) - GetRValue(from)) * progress),
+        std::lround(GetGValue(from) + (GetGValue(to) - GetGValue(from)) * progress),
+        std::lround(GetBValue(from) + (GetBValue(to) - GetBValue(from)) * progress));
+}
+
+void stars(HDC dc, RECT rect, int count, int dpi, ULONGLONG now, bool animated, unsigned seed) {
+    unsigned random = seed;
+    const auto unit = [&] {
+        random = random * 1664525u + 1013904223u;
+        return static_cast<double>(random >> 8) / 16777216.0;
+    };
+    for (int i = 0; i < count; ++i) {
+        const int x = rect.left + static_cast<int>(unit() * (rect.right - rect.left));
+        const int y = rect.top + static_cast<int>(unit() * (rect.bottom - rect.top));
+        const double phase = unit() * 6.283;
+        const double period = 850 + 1050 * unit();
+        const double beat = animated ? 0.5 + 0.5 * std::sin(static_cast<double>(now % 100000) / period * 6.283 + phase)
+            : 0.48;
+        const double brightness = 0.17 + 0.41 * beat * beat;
+        const COLORREF tint = i % 5 == 0 ? RGB(255,224,154) : i % 3 == 0 ? RGB(191,151,255) : RGB(156,218,255);
+        const COLORREF color = mix(RGB(22,19,48), tint, brightness);
+        const int dot = std::max(1, scale(i % 4 == 0 ? 2 : 1, dpi));
+        fill(dc, {x, y, x + dot, y + dot}, color);
+        if (i % 7 == 0 && beat > 0.62) {
+            const int arm = std::max(dot, scale(3, dpi));
+            const auto ray = mix(RGB(22,19,48), tint, brightness * 0.55);
+            fill(dc, {x - arm, y, x + arm + 1, y + 1}, ray);
+            fill(dc, {x, y - arm, x + 1, y + arm + 1}, ray);
+            fill(dc, {x, y, x + dot, y + dot}, tint);
+        }
+    }
+}
+
+void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, double phase, int density) {
+    const double progress = std::clamp(phase, 0.0, 1.0);
+    if (progress <= 0) return;
+    const int inset = std::max(1, scale(2, dpi));
+    InflateRect(&bounds, -inset, -inset);
+    const int r = std::max<LONG>(0, std::min<LONG>({radius - inset, (bounds.right - bounds.left) / 2,
+        (bounds.bottom - bounds.top) / 2}));
+    std::vector<POINT> path{{(bounds.left + bounds.right) / 2, bounds.top}};
+    const POINT centers[]{{bounds.right - r, bounds.top + r}, {bounds.right - r, bounds.bottom - r},
+        {bounds.left + r, bounds.bottom - r}, {bounds.left + r, bounds.top + r}};
+    for (int corner = 0; corner < 4; ++corner) {
+        for (int part = 0; part <= 6; ++part) {
+            const double angle = (corner - 1 + part / 6.0) * 1.57079632679;
+            path.push_back({centers[corner].x + std::lround(r * std::cos(angle)),
+                centers[corner].y + std::lround(r * std::sin(angle))});
+        }
+    }
+    path.push_back(path.front());
+    const auto length = [](POINT a, POINT b) { return std::hypot(double(b.x - a.x), double(b.y - a.y)); };
+    std::vector<double> distances(path.size());
+    for (size_t i = 1; i < path.size(); ++i)
+        distances[i] = distances[i - 1] + length(path[i - 1], path[i]);
+    const double perimeter = distances.back();
+    double remaining = perimeter * progress;
+    std::vector<POINT> trace{path.front()};
+    for (size_t i = 1; i < path.size() && remaining > 0; ++i) {
+        const auto previous = path[i - 1];
+        const auto next = path[i];
+        const double segment = length(previous, next);
+        const double fraction = segment > 0 ? std::min(1.0, remaining / segment) : 1;
+        trace.push_back({previous.x + std::lround((next.x - previous.x) * fraction),
+            previous.y + std::lround((next.y - previous.y) * fraction)});
+        remaining -= segment;
+    }
+    const auto stroke = [&](int width, COLORREF ink) {
+        if (HPEN pen = CreatePen(PS_SOLID, width, ink)) {
+            const auto old = SelectObject(dc, pen);
+            Polyline(dc, trace.data(), static_cast<int>(trace.size()));
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
+    };
+    stroke(std::max(2, scale(9, dpi)), RGB(30,10,84));
+    stroke(std::max(2, scale(5, dpi)), RGB(83,24,158));
+    stroke(std::max(1, scale(2, dpi)), mix(RGB(148,104,255), color, 0.65));
+    stroke(std::max(1, scale(1, dpi)), RGB(220,224,255));
+
+    if (density && phase < 1.42 && trace.size() > 1 && perimeter > 0) {
+        const auto point_at = [&](double distance) {
+            auto segment = std::upper_bound(distances.begin(), distances.end(), distance);
+            const size_t next = std::min(path.size() - 1, static_cast<size_t>(segment - distances.begin()));
+            const size_t previous = next - 1;
+            const double span = distances[next] - distances[previous];
+            const double ratio = span > 0 ? (distance - distances[previous]) / span : 0;
+            return POINT{path[previous].x + std::lround((path[next].x - path[previous].x) * ratio),
+                path[previous].y + std::lround((path[next].y - path[previous].y) * ratio)};
+        };
+        unsigned state = 0xcb98f39u;
+        const auto random = [&] {
+            state = state * 1664525u + 1013904223u;
+            return static_cast<double>(state >> 8) / 16777216.0;
+        };
+        const COLORREF neon[]{RGB(182,97,255), RGB(89,193,255), RGB(245,115,245),
+            RGB(149,247,255), RGB(255,219,156)};
+        const double head = perimeter * progress;
+        const double tail = std::min(head, perimeter * 0.49);
+        const double afterglow = std::clamp((1.42 - phase) / 0.42, 0.0, 1.0);
+        for (int i = 0; i < density * 3; ++i) {
+            const double age = random();
+            const auto anchor = point_at(head - tail * age);
+            const double angle = random() * 6.283 + phase * (i % 2 ? 2 : -2);
+            const double drift = scale(27, dpi) * random() * (0.18 + 0.82 * age);
+            const auto x = anchor.x + std::lround(drift * std::cos(angle));
+            const auto y = anchor.y + std::lround(drift * std::sin(angle));
+            const double intensity = (0.15 + 0.85 * random()) * (1 - 0.55 * age) * afterglow;
+            const auto core = mix(RGB(8,4,28), neon[i % ARRAYSIZE(neon)], intensity);
+            const int dot = std::max(1, scale(i % 11 == 0 ? 2 : 1, dpi));
+            if (i % 9 == 0 && intensity > 0.20) {
+                const int ray = std::max(2, scale(i % 18 == 0 ? 5 : 3, dpi));
+                const auto glow = mix(RGB(8,4,28), core, 0.52);
+                fill(dc, {x - ray, y, x + ray + 1, y + dot}, glow);
+                fill(dc, {x, y - ray, x + dot, y + ray + 1}, glow);
+            }
+            fill(dc, {x, y, x + dot, y + dot}, core);
+        }
+        if (phase < 1) {
+            const auto tip = trace.back();
+            const int arm = std::max(3, scale(7, dpi));
+            fill(dc, {tip.x - arm, tip.y - 1, tip.x + arm + 1, tip.y + 2}, RGB(164,112,255));
+            fill(dc, {tip.x - 1, tip.y - arm, tip.x + 2, tip.y + arm + 1}, RGB(164,112,255));
+            fill(dc, {tip.x - arm / 2, tip.y, tip.x + arm / 2 + 1, tip.y + 1}, RGB(255,245,199));
+            fill(dc, {tip.x, tip.y - arm / 2, tip.x + 1, tip.y + arm / 2 + 1}, RGB(255,245,199));
+        }
+    }
+}
+constexpr double reveal_delay = 130.0;
+constexpr double reveal_sweep = 0.66;
+constexpr double reveal_feather = 1 - reveal_sweep;
+
+unsigned fresh_seed() {
+    static std::atomic<unsigned> sequence{0};
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return static_cast<unsigned>(counter.QuadPart) ^ (sequence.fetch_add(1, std::memory_order_relaxed) * 0x9e3779b9u)
+        ^ GetCurrentProcessId();
+}
+
+double random_unit(unsigned& state) {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<double>(state >> 8) / 16777216.0;
+}
+
+constexpr int deposit_columns = 49;
+constexpr int deposit_rows = 17;
+
+double reveal_at(double x, double y, double time, double duration, double start, const std::vector<double>& arrivals) {
+    if (x <= start || start >= 1.0) return 1.0;
+    x = std::clamp((x - start) / (1 - start), 0.0, 1.0);
+    double arrival = reveal_delay + duration * reveal_sweep * x;
+    if (arrivals.size() == deposit_columns * deposit_rows) {
+        const double column = x * (deposit_columns - 1);
+        const double row = std::clamp(y, 0.0, 1.0) * (deposit_rows - 1);
+        const int left = static_cast<int>(column), upper = static_cast<int>(row);
+        const int right = std::min(left + 1, deposit_columns - 1), lower = std::min(upper + 1, deposit_rows - 1);
+        const auto at = [&](int cx, int cy) { return arrivals[cy * deposit_columns + cx]; };
+        const double u = column - left, v = row - upper;
+        arrival = std::lerp(std::lerp(at(left, upper), at(right, upper), u),
+            std::lerp(at(left, lower), at(right, lower), u), v);
+    }
+    const double fade_ms = std::clamp(duration * 0.34, 150.0, 390.0);
+    const double p = std::clamp((time - arrival) / fade_ms, 0.0, 1.0);
+    return p * p * (3 - 2 * p);
+}
+double cut_time(double x, double time) {
+    return time + 8.0 - 43.0 * std::clamp(x, 0.0, 1.0);
+}
+
+double spread_at(double local, double duration) {
+    const double p = std::clamp((local - 30.0) / std::clamp(duration * 0.16, 105.0, 240.0), 0.0, 1.0);
+    return p * p * (3 - 2 * p);
+}
+
+double cut_coverage(double x, double distance, double time, double duration) {
+    const double local = cut_time(x, time);
+    if (local <= 22) return 0;
+    const double opening = spread_at(local, duration);
+    const double soft_edge = std::clamp((opening * 1.18 - std::clamp(distance, 0.0, 1.0)) / 0.17, 0.0, 1.0);
+    return soft_edge * soft_edge * (3 - 2 * soft_edge);
+}
+
+double opening_flash(double time, double duration) {
+    const double peak = 57 + std::clamp(duration * 0.16, 105.0, 240.0);
+    const double phase = (time - peak) / (time < peak ? 26 : 53);
+    return std::exp(-phase * phase);
+}
+void draw_cut(HDC dc, RECT frame, int seam, int dpi, double time, double duration, int radius,
+    unsigned seed, StarRenderer& renderer) {
+    const int inset = std::max(2, scale(2, dpi));
+    const int span = std::max(1, static_cast<int>(frame.right - frame.left - 2 * inset));
+    const int step = std::max(1, scale(2, dpi));
+    const int reach = std::max(1, radius - inset);
+    const int halo = std::max(2, scale(3, dpi));
+    const auto rail = [&](int x, int right, int at, double strength) {
+        if (strength < 0.04 || right <= x) return;
+        fill(dc, {x, at - halo, right, at + halo + 1}, mix(RGB(0,0,0), RGB(129,41,235), strength * 0.34));
+        fill(dc, {x, at - 1, right, at + 2}, mix(RGB(0,0,0), RGB(179,91,255), strength * 0.64));
+        fill(dc, {x, at, right, at + 1}, mix(RGB(0,0,0), RGB(238,194,255), strength));
+    };
+    const auto edge = [&](int column, bool lower) {
+        const int corner = std::clamp(std::max(reach - column, column - (span - reach)), 0, reach);
+        const int lift = reach - static_cast<int>(std::sqrt(reach * reach - corner * corner));
+        return lower ? frame.bottom - inset - 1 - lift : frame.top + inset + lift;
+    };
+
+    struct Landing { int column; double time; };
+    std::vector<Landing> landings[2];
+    std::vector<ParticleLight> lights;
+    const int count = std::clamp(span / std::max(1, scale(7, dpi)), 18, 64);
+    lights.reserve(static_cast<size_t>(count) * 2);
+    const double journey = std::clamp(duration * 0.19, 115.0, 255.0);
+    const bool settled = time > 70 + 115 + journey * 1.22 + 130;
+    for (int side = 0; !settled && side < 2; ++side) {
+        for (int index = 0; index < count; ++index) {
+            const double position = (index + 0.16 + 0.68 * random_unit(seed)) / count;
+            const int column = static_cast<int>(position * span);
+            const double local = cut_time(position, time);
+            const double departure = 22 + 49 * random_unit(seed);
+            const double lifespan = journey * (0.70 + 0.52 * random_unit(seed));
+            const double arrival = departure + lifespan;
+            const double age = local - departure;
+            const double shift = (random_unit(seed) - 0.5) * scale(31, dpi);
+            const double bend = (random_unit(seed) - 0.5) * scale(24, dpi);
+            landings[side].push_back({column, time - local + arrival});
+            if (age < 0 || age > lifespan + 120) continue;
+            const int goal = edge(column, side != 0);
+            const auto point = [&](double t) {
+                const double p = std::clamp(t, 0.0, 1.0);
+                const double ease = p * p * (3 - 2 * p);
+                return D2D1::Point2F(static_cast<float>(frame.left + inset + column + (1 - ease) * shift
+                        + std::sin(p * 3.14159265) * bend),
+                    static_cast<float>(std::lerp(double(seam), double(goal), ease)));
+            };
+            const double t = age / lifespan;
+            const double lifetime = std::clamp((lifespan + 120 - age) / 120, 0.0, 1.0);
+            const float energy = static_cast<float>(std::min(1.0, lifetime * (0.38 + 0.30 * std::clamp(age / 75, 0.0, 1.0)) *
+                (1 + 0.75 * opening_flash(time, duration))));
+            lights.push_back({point(t), point(t - 0.20), point(t - 0.09),
+                static_cast<float>(scale(index % 7 == 0 ? 6 : 4, dpi)), energy, index % 7 == 0, StarColor::violet});
+        }
+    }
+    for (int column = 0; column < span; column += step) {
+        const double local = cut_time(column / double(span), time);
+        if (local < 0) continue;
+        const int x = frame.left + inset + column;
+        const int right = std::min(x + step, static_cast<int>(frame.right - inset));
+        rail(x, right, seam, 0.42 + 0.58 * std::exp(-local / 160));
+        for (int side = 0; side < 2; ++side) {
+            double first = 1000000;
+            for (const auto& landing : landings[side])
+                first = std::min(first, landing.time + std::abs(column - landing.column) * 2.6);
+            const double settle = settled ? 1.0 : std::clamp((time - first) / 108, 0.0, 1.0);
+            rail(x, right, edge(column, side != 0), 0.92 * settle * settle * (3 - 2 * settle));
+        }
+    }
+    renderer.draw(dc, frame, lights);
+}
+void white_spark(HDC dc, int x, int y, int dpi, double pulse, bool large) {
+    const int unit = std::max(1, scale(1, dpi));
+    const int ray = std::max(2, scale((large ? 4 : 2) + static_cast<int>(pulse * 2), dpi));
+    const int inner = std::max(unit, ray / 2);
+    const auto halo = mix(RGB(0,0,0), RGB(129,153,255), 0.54 + pulse * 0.28);
+    const auto light = mix(RGB(145,174,220), RGB(255,255,255), 0.44 + pulse * 0.56);
+    fill(dc, {x - ray, y, x + ray + 1, y + unit}, halo);
+    fill(dc, {x, y - ray, x + unit, y + ray + 1}, halo);
+    fill(dc, {x - inner, y, x + inner + 1, y + unit}, light);
+    fill(dc, {x, y - inner, x + unit, y + inner + 1}, light);
+    fill(dc, {x, y, x + unit, y + unit}, RGB(255,255,255));
+}
+constexpr double star_speed_limit = 180.0; // logical pixels per second at 96 DPI
+
+double flight_scale(double distance, double curl, double lifespan, int dpi) {
+    const double peak_per_flight = 1.5 * distance + 3.14159265 * std::abs(curl) * std::hypot(1.0, 0.48);
+    if (peak_per_flight <= 0) return 1;
+    const double budget = star_speed_limit * dpi / 96.0 * lifespan / 1000;
+    return std::min(1.0, budget / peak_per_flight);
+}
+
+StarColor sky_color(bool large, double hue) {
+    if (large || hue < 0.23) return StarColor::teal;
+    if (hue < 0.31) return StarColor::red;
+    if (hue < 0.44) return StarColor::violet;
+    return StarColor::white;
+}
+void particle_reveal(HDC dc, RECT frame, int radius, int dpi, COLORREF tint,
+    double time, double duration, bool stationary, int immediate_width,
+    const std::vector<StarFlight>& flights, const std::vector<double>& arrivals, StarRenderer& renderer,
+    bool draw_horizontal_border) {
+    const int width = frame.right - frame.left;
+    const int height = frame.bottom - frame.top;
+    if (width < 4 || height < 4) return;
+    const int inset = std::max(2, scale(2, dpi));
+    const int left = frame.left + inset, right = frame.right - inset - 1;
+    const int top = frame.top + inset, bottom = frame.bottom - inset - 1;
+    const int r = std::max(0, std::min({radius - inset, (right - left) / 2, (bottom - top) / 2}));
+    const double start = std::clamp(immediate_width / double(width - 1), 0.0, 1.0);
+    const int step = std::max(1, scale(2, dpi));
+    const auto edge = [&](int x) {
+        const int distance = std::max({0, left + r - x, x - (right - r)});
+        const int lift = r - static_cast<int>(std::sqrt(std::max(0, r * r - distance * distance)));
+        return std::pair{top + lift, bottom - lift};
+    };
+    const COLORREF neon[]{RGB(235,188,255), RGB(211,146,255), RGB(248,210,255), RGB(221,164,255)};
+    for (int x = left; draw_horizontal_border && x <= right; x += step) {
+        const double position = (x - frame.left) / double(width - 1);
+        const auto [up, down] = edge(x);
+        const int glow = std::max(1, scale(2, dpi));
+        for (int y : {up, down}) {
+            const double v = (y - frame.top) / double(height - 1);
+            const double amount = stationary ? 1 : reveal_at(position, v, time, duration, start, arrivals);
+            if (amount <= 0.04) continue;
+            const auto outer = mix(RGB(0,0,0), RGB(173,64,255), amount * 0.49);
+            const auto core = mix(RGB(0,0,0), mix(neon[(x / step) % ARRAYSIZE(neon)], tint, 0.16), amount);
+            fill(dc, {x, y - glow, x + step, y + glow + 1}, outer);
+            fill(dc, {x, y, x + std::max(1, step - 1), y + std::max(1, step / 2)}, core);
+        }
+    }
+    for (int x : {left, right}) {
+        const auto [up, down] = edge(x);
+        const double position = (x - frame.left) / double(width - 1);
+        for (int y = up; y <= down; y += step) {
+            const double amount = stationary ? 1 : reveal_at(position, (y - frame.top) / double(height - 1),
+                time, duration, start, arrivals);
+            if (amount <= 0.04) continue;
+            fill(dc, {x - 1, y, x + 2, y + std::max(1, step - 1)},
+                mix(RGB(0,0,0), neon[(y / step) % ARRAYSIZE(neon)], amount * 0.92));
+        }
+    }
+    if (stationary || start >= 1 || time < 0 || time > reveal_delay + duration + 260) return;
+
+    std::vector<ParticleLight> lights;
+    lights.reserve(flights.size());
+    for (const auto& star : flights) {
+        if (time < star.start || time > star.arrival + 190) continue;
+        const double lifespan = star.arrival - star.start;
+        const double travel = std::clamp((time - star.start) / lifespan, 0.0, 1.0);
+        const int anchor = std::clamp(static_cast<int>(frame.left + (start + (1 - start) * star.target_x) * (width - 1)),
+            left, right);
+        const auto [up, down] = edge(anchor);
+        const double goal_y = std::lerp(double(up), double(down), star.target_y);
+        const double origin_x = star.origin_x == -2 ? anchor + std::sin(star.phase) * scale(19, dpi)
+            : frame.left + star.origin_x * width;
+        const double origin_y = frame.top + star.origin_y * height;
+        const double bend = std::sin(star.phase) * scale(star.large ? 13 : 7, dpi);
+        const double speed_scale = flight_scale(std::hypot(origin_x - anchor, origin_y - goal_y), bend, lifespan, dpi);
+        const double from_x = std::lerp(double(anchor), origin_x, speed_scale);
+        const double from_y = std::lerp(goal_y, origin_y, speed_scale);
+        const auto point = [&](double t) {
+            t = std::clamp(t, 0.0, 1.0);
+            const double ease = t * t * (3 - 2 * t);
+            const double curl = std::sin(t * 3.14159265) * bend * speed_scale;
+            return D2D1::Point2F(static_cast<float>(std::lerp(from_x, double(anchor), ease) + curl),
+                static_cast<float>(std::lerp(from_y, goal_y, ease) - curl * 0.48));
+        };
+        const auto head = point(travel);
+        const double twinkle = 0.5 + 0.5 * std::sin(time / 105 + star.phase);
+        const double afterglow = std::clamp(1 - (time - star.arrival) / 190, 0.0, 1.0);
+        const bool leading = star.large;
+        const double expansion = std::clamp((time - star.arrival) / 190, 0.0, 1.0);
+        const float light_radius = static_cast<float>(scale(leading ? 7 : 3, dpi) *
+            (0.86 + 0.13 * twinkle + 0.42 * expansion));
+        const float intensity = static_cast<float>(std::min(1.0, (leading ? 0.47 + 0.12 * twinkle : 0.18 + 0.11 * twinkle) * afterglow *
+            (draw_horizontal_border ? 1 : 1 + 1.05 * opening_flash(time, duration))));
+        lights.push_back({head, point(travel - 58 / lifespan), point(travel - 27 / lifespan), light_radius, intensity, leading, sky_color(leading, star.phase / 6.283185307)});
+    }
+    if (renderer.draw(dc, frame, lights)) return;
+    for (const auto& star : lights) {
+        if (star.head.x < frame.left || star.head.x >= frame.right ||
+            star.head.y < frame.top || star.head.y >= frame.bottom) continue;
+        white_spark(dc, static_cast<int>(star.head.x), static_cast<int>(star.head.y), dpi, star.intensity, star.leading);
+    }
+}
+constexpr double resize_duration = 420.0;
+
+void orbit_stars(HDC dc, RECT frame, int dpi, double time, double duration, unsigned seed, StarRenderer& renderer,
+    SIZE world = {}, POINT offset = {}, float eased_right = 0) {
+    if (time < 0) return;
+    constexpr double turn = 6.283185307;
+    const double seconds = time / 1000;
+    const double visibility = std::min(1.0, 0.32 + 0.68 * time / 550);
+    const double flash = opening_flash(time, duration);
+    const float width = static_cast<float>(frame.right), height = static_cast<float>(frame.bottom);
+    if (width < 8 || height < 8) return;
+    std::vector<ParticleLight> lights;
+    const double sky_width = world.cx > 0 ? world.cx : width;
+    const double sky_height = world.cy > 0 ? world.cy : height;
+    lights.reserve(160);
+    for (int index = 0; index < 68; ++index) {
+        const double phase = random_unit(seed) * turn;
+        const double tilt = -0.38 + random_unit(seed) * 0.66;
+        const double radius_x = sky_width * (0.13 + 0.68 * std::pow(random_unit(seed), 0.84));
+        const double radius_y = sky_height * (0.24 + 0.54 * random_unit(seed));
+        const double speed = scale(10, dpi) + scale(35, dpi) * random_unit(seed);
+        const double angular_speed = std::clamp(speed / radius_x, 0.035, 0.42);
+        const double angle = phase + seconds * angular_speed;
+        const double depth = std::sin(angle);
+        const auto project = [&](double theta) {
+            const double z = std::sin(theta);
+            const double perspective = 1 + 0.23 * z;
+            const double x = radius_x * std::cos(theta);
+            const double y = radius_y * z * 0.59 + x * tilt;
+            return D2D1::Point2F(static_cast<float>(offset.x + sky_width * 0.20 + x * perspective),
+                static_cast<float>(offset.y + sky_height * 0.39 + y * perspective));
+        };
+        const bool foreground_star = index % 11 == 0 && depth > 0.25;
+        const double twinkle = 0.5 + 0.5 * std::sin(phase + seconds * 2);
+        const float size = static_cast<float>(scale(foreground_star ? 6 : 3, dpi) * (0.86 + 0.29 * depth));
+        const float intensity = static_cast<float>(std::min(1.0, visibility * (0.24 + 0.30 * ((depth + 1) / 2) + 0.13 * twinkle)
+            + 0.46 * flash));
+        lights.push_back({project(angle), project(angle - 0.19), project(angle - 0.09), size, intensity, foreground_star,
+            sky_color(index % 11 == 0, std::fmod(phase * 0.73, 1.0))});
+    }
+
+    const float inset = static_cast<float>(scale(3, dpi));
+    const float top = inset, bottom = height - inset;
+    const float left = inset, right = (eased_right > 0 ? eased_right : width) - inset;
+    for (int index = 0; index < 92; ++index) {
+        const double gate = random_unit(seed);
+        const double phase = random_unit(seed) * turn;
+        const double along = random_unit(seed);
+        const double flutter = 0.5 + 0.5 * std::sin(seconds * (1.45 + gate) + phase);
+        const float shimmer = static_cast<float>(std::min(1.0, visibility * flutter * (0.46 + 0.50 * gate) + 0.52 * flash));
+        const float drift = static_cast<float>((0.25 + std::sin(seconds * (0.95 + 0.36 * gate) + phase))
+            * scale(7, dpi));
+        const float float_along = static_cast<float>(std::clamp(along
+            + std::sin(seconds * 0.63 + phase * 1.7) * 0.035, 0.0, 1.0));
+        const float x = index % 7 == 0 ? left - drift : index % 7 == 1 ? right + drift
+            : static_cast<float>(offset.x + inset + float_along * (sky_width - 2 * inset));
+        if (index % 7 >= 2 && (x < left - inset * 2 || x > width + inset * 2)) continue;
+        const float y = index % 7 < 2 ? std::lerp(top + inset, bottom - inset, float_along)
+            : index % 2 == 0 ? top - drift : bottom + drift;
+        const D2D1_POINT_2F center{x, y};
+        lights.push_back({center, center, center, static_cast<float>(scale(3, dpi) + 1.9 * flutter),
+            shimmer, false, StarColor::violet});
+    }
+    renderer.draw(dc, frame, lights);
+}
+void resize_stars(HDC dc, int from, int to, int height, int dpi, double time, unsigned seed) {
+    if (time >= resize_duration || !height || from == to) return;
+    const double progress = time / resize_duration;
+    const double ease = progress * progress * (3 - 2 * progress);
+    const double focus = to > from ? to : from;
+    unsigned random = seed;
+    const auto unit = [&] {
+        random = random * 1664525u + 1013904223u;
+        return static_cast<double>(random >> 8) / 16777216.0;
+    };
+    for (int i = 0; i < 30; ++i) {
+        const double position = unit();
+        const double flight = unit();
+        const double phase = unit();
+        if (phase < progress * 0.63) continue;
+        const double spread = to > from ? 1 - ease : ease;
+        const double angle = flight * 6.283;
+        const double scatter = scale(22, dpi) * spread * (0.38 + 0.62 * phase);
+        const int x = static_cast<int>(std::lround(focus + std::cos(angle) * scatter));
+        const int y = static_cast<int>(position * (height - 8) + std::sin(angle) * scatter) + 4;
+        const double flash = 0.48 + 0.52 * std::sin(time / 95 + phase * 6.283);
+        white_spark(dc, x, y, dpi, std::clamp(flash, 0.0, 1.0), i % 12 == 0);
+    }
+}
+void draw(HDC dc, const wchar_t* text, RECT rect, COLORREF color, UINT flags) {
+    SetTextColor(dc, color);
+    DrawTextW(dc, text, -1, &rect, flags);
+}
+}
+
+namespace {
+constexpr double exit_duration_ms = 470;
+thread_local CandidatePopup* warm_owner = nullptr;
+
+void exit_particles(HDC dc, RECT panel, int dpi, double elapsed, unsigned seed, StarRenderer& renderer) {
+    const double time = std::clamp(elapsed / exit_duration_ms, 0.0, 1.0);
+    const double travel = 1 - (1 - time) * (1 - time);
+    const int width = panel.right, height = panel.bottom;
+    const int inset = scale(3, dpi);
+    const int count = std::clamp(MulDiv(width, 96, dpi) / 4, 35, 108);
+    std::vector<ParticleLight> particles;
+    particles.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        const double along = random_unit(seed);
+        const double speed = 0.35 + 0.65 * random_unit(seed);
+        const double tangent = random_unit(seed) - 0.5;
+        const bool vertical = i % 7 == 0 || i % 7 == 1;
+        const double direction = i % 2 ? 1 : -1;
+        const float x = static_cast<float>(vertical ? (direction > 0 ? width - inset : inset) : along * width);
+        const float y = static_cast<float>(vertical ? along * height : (direction > 0 ? height - inset : inset));
+        const auto point = [&](double phase) {
+            const float drift = static_cast<float>(phase * scale(39, dpi) * speed);
+            return D2D1::Point2F(x + drift * static_cast<float>(vertical ? direction : tangent),
+                y + drift * static_cast<float>(vertical ? tangent : direction));
+        };
+        const float energy = static_cast<float>((0.48 + speed * 0.43) * (1 - time) * (1 - time));
+        const float radius = static_cast<float>(scale(i % 9 == 0 ? 7 : 4, dpi) * (1 - time * 0.70));
+        particles.push_back({point(travel), point(std::max(0.0, travel - 0.16)),
+            point(std::max(0.0, travel - 0.08)), radius, energy, i % 9 == 0, StarColor::violet});
+    }
+    renderer.draw(dc, panel, particles);
+}
+}
+
+void CALLBACK CandidatePopup::warm_timer(HWND, UINT, UINT_PTR id, DWORD) {
+    KillTimer(nullptr, id);
+    if (!warm_owner || warm_owner->warm_timer_ != id) return;
+    auto* owner = std::exchange(warm_owner, nullptr);
+    owner->warm_timer_ = 0;
+    owner->warmed_ = true;
+    owner->star_renderer_.warm_up();
+}
+
+void CandidatePopup::warm_up_soon() {
+    if (warmed_ || warm_timer_ || warm_owner) return;
+    warm_timer_ = SetTimer(nullptr, 0, 250, warm_timer);
+    if (warm_timer_) warm_owner = this;
+}
+
+void CandidatePopup::show(const std::string& code, const std::vector<pinyin::Choice>& choices,
+    size_t page, const std::wstring& hint) {
+    std::vector<std::wstring> words;
+    words.reserve(choices.size());
+    for (const auto& choice : choices) {
+        words.push_back(choice.hint.empty() ? choice.word : choice.word + L"  " + choice.hint);
+    }
+    show(code, words, page, hint);
+}
+
+void CandidatePopup::flash_text(const std::wstring& title, const std::wstring& detail, const char*) {
+    hide();
+    show("", std::vector<std::wstring>{}, 0, title + (detail.empty() || detail == title ? L"" : L"  " + detail));
+    if (window_ && !(flashing_ = SetTimer(window_, 5, 850, nullptr) != 0)) hide();
+}
+
+void CandidatePopup::flash_mode(bool chinese) {
+    flash_text(chinese ? L"中文" : L"英文", L"", "");
+}
+CandidatePopup::~CandidatePopup() {
+    if (warm_timer_) KillTimer(nullptr, warm_timer_);
+    if (warm_owner == this) warm_owner = nullptr;
+    hide();
+}
+
+void CandidatePopup::hide(bool animate) {
+    if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && skin_.orbit
+        && skin_.border_reveal_ms && !candidates_.empty() && SetTimer(window_, 4, 16, nullptr)) {
+        exit_started_ = GetTickCount64();
+        KillTimer(window_, 2);
+        if (present()) return;
+    }
+    exit_started_ = 0;
+    if (resize_echo_) resize_echo_->hide();
+    flashing_ = false;
+    if (window_) DestroyWindow(std::exchange(window_, nullptr));
+    if (font_) DeleteObject(std::exchange(font_, nullptr));
+    dpi_ = 0;
+    original_foreground_ = nullptr;
+    border_start_ = stars_until_ = 0;
+    flights_.clear();
+    arrivals_.clear();
+    effects_enabled_ = false;
+    layout_width_ = layout_height_ = resize_from_ = effect_margin_ = 0;
+    effect_space_ = {};
+    effect_origin_ = effect_offset_ = {};
+    resize_started_ = 0;
+    effect_right_from_ = 0;
+    if (image_) DeleteObject(std::exchange(image_, nullptr));
+    candidates_.clear();
+    first_index_ = page_ = page_count_ = 0;
+}
+
+void CandidatePopup::start_resize_echo() {
+    RECT old{};
+    if (!GetWindowRect(window_, &old) || !layout_width_ || !layout_height_) return;
+    if (!resize_echo_) resize_echo_ = std::make_unique<CandidatePopup>();
+    auto& echo = *resize_echo_;
+    echo.hide();
+    constexpr DWORD style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+        | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    const int width = layout_width_ + 2 * effect_margin_;
+    const int height = layout_height_ + 2 * effect_margin_;
+    echo.window_ = CreateWindowExW(style, L"STATIC", L"", WS_POPUP, old.left, old.top, width, height,
+        nullptr, nullptr, nullptr, nullptr);
+    if (!echo.window_) return;
+    SetWindowLongPtrW(echo.window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&echo));
+    echo.original_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(echo.window_, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(window_proc)));
+    if (!echo.original_proc_) {
+        echo.hide();
+        return;
+    }
+    echo.dpi_ = dpi_;
+    echo.layout_width_ = layout_width_;
+    echo.layout_height_ = layout_height_;
+    echo.effect_margin_ = effect_margin_;
+    echo.star_seed_ = fresh_seed();
+    echo.exit_started_ = GetTickCount64();
+    if (!SetTimer(echo.window_, 4, 24, nullptr) || !echo.present()) {
+        echo.hide();
+        return;
+    }
+    SetWindowPos(echo.window_, HWND_TOPMOST, old.left, old.top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+void CandidatePopup::show(const std::string& code, const std::vector<std::wstring>& words, size_t page,
+    const std::wstring& hint) {
+    if (exit_started_ || flashing_) hide();
+    GUITHREADINFO info{sizeof(info)};
+    GetGUIThreadInfo(GetCurrentThreadId(), &info);
+    POINT point{};
+    HWND anchor = info.hwndCaret ? info.hwndCaret : info.hwndFocus;
+    if (info.hwndCaret) {
+        point = {info.rcCaret.left, info.rcCaret.bottom};
+        ClientToScreen(info.hwndCaret, &point);
+    } else {
+        GetCursorPos(&point);
+    }
+    MONITORINFO monitor{sizeof(monitor)};
+    const bool have_monitor = GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &monitor);
+    const UINT window_dpi = anchor ? GetDpiForWindow(anchor) : GetDpiForSystem();
+    const int dpi = window_dpi ? static_cast<int>(window_dpi) : 96;
+
+    const bool opening = !window_;
+    if (opening) {
+        skin_ = load_candidate_skin();
+        if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
+        window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
+            L"STATIC", L"", WS_POPUP, point.x, point.y, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        if (!window_) {
+            hide();
+            return;
+        }
+        SetWindowLongPtrW(window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        original_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window_, GWLP_WNDPROC,
+            reinterpret_cast<LONG_PTR>(window_proc)));
+        if (!original_proc_) {
+            hide();
+            return;
+        }
+    }
+    if (dpi_ != dpi) {
+        NONCLIENTMETRICSW metrics{sizeof(metrics)};
+        if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
+            if (HFONT font = CreateFontIndirectW(&metrics.lfMessageFont)) {
+                if (font_) DeleteObject(font_);
+                font_ = font;
+            }
+        }
+        dpi_ = dpi;
+    }
+
+    HDC dc = GetDC(window_);
+    if (!dc) return;
+    const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
+    const int padding = scale(skin_.padding, dpi);
+    const int spacing = scale(skin_.gap, dpi);
+    const int inset = scale(6, dpi);
+    const int badge_width = scale(19, dpi);
+    const int maximum = have_monitor ? std::min(scale(skin_.max_width, dpi), static_cast<int>(monitor.rcWork.right - monitor.rcWork.left))
+        : scale(skin_.max_width, dpi);
+    const int line_width = std::max(1, maximum - 2 * padding);
+    const int word_width = std::max(1, line_width - badge_width - 3 * inset - 2);
+
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    const int height_per_item = std::max(static_cast<int>(metrics.tmHeight), badge_width) + 2 * inset;
+    struct Page { size_t start; std::vector<Candidate> items; };
+    std::vector<Page> pages{{0, {}}};
+    int x = padding;
+    for (size_t i = 0; i < words.size(); ++i) {
+        RECT text{};
+        DrawTextW(dc, words[i].c_str(), -1, &text, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        const int width = std::min(word_width, static_cast<int>(text.right)) + badge_width + 3 * inset + 2;
+        if (x > padding && x + width > padding + line_width) {
+            pages.push_back({i, {}});
+            x = padding;
+        }
+        pages.back().items.push_back({words[i], {x, 0, x + width, height_per_item}});
+        x += width + spacing;
+    }
+
+    page_count_ = pages.size();
+    page_ = std::min(page, page_count_ - 1);
+    first_index_ = pages[page_].start;
+    const bool had_candidates = !candidates_.empty();
+    candidates_ = std::move(pages[page_].items);
+    page_label_ = page_count_ > 1 ? std::to_wstring(page_ + 1) + L"/" + std::to_wstring(page_count_) : L"";
+    const int page_width = page_label_.empty() ? 0 : scale(38, dpi);
+    const int image_slot = image_ && skin_.layers.empty() ? scale(32, dpi) : 0;
+    std::wstring new_code(code.begin(), code.end());
+    if (!hint.empty()) new_code += new_code.empty() ? hint : L"   " + hint;
+    const bool code_changed = code_ != new_code;
+    code_ = new_code;
+    code_bounds_ = measure(dc, code_, std::max(1, line_width - page_width - image_slot));
+    OffsetRect(&code_bounds_, padding, padding);
+    const int y = code_bounds_.bottom + 2 * spacing;
+    int right = code_bounds_.right + page_width + image_slot;
+    for (auto& candidate : candidates_) {
+        OffsetRect(&candidate.bounds, 0, y);
+        right = std::max(right, static_cast<int>(candidate.bounds.right));
+    }
+    const int bottom = candidates_.empty() ? code_bounds_.bottom : y + height_per_item;
+    SelectObject(dc, old_font);
+    ReleaseDC(window_, dc);
+
+    const int width = std::min(maximum, std::max(scale(200, dpi), right + padding));
+    const int height = bottom + padding;
+    if (image_slot) {
+        const int side = std::min(scale(24, dpi), static_cast<int>(code_bounds_.bottom - code_bounds_.top));
+        const int longest = std::max(image_size_.cx, image_size_.cy);
+        const int w = std::max(1, MulDiv(side, image_size_.cx, longest));
+        const int h = std::max(1, MulDiv(side, image_size_.cy, longest));
+        const int right_edge = width - padding - page_width;
+        const int top = code_bounds_.top + (code_bounds_.bottom - code_bounds_.top - h) / 2;
+        image_bounds_ = {right_edge - w, top, right_edge, top + h};
+    }
+    if (opening) {
+        original_foreground_ = dismiss_ ? GetForegroundWindow() : nullptr;
+        if (original_foreground_) SetTimer(window_, 3, 50, nullptr);
+        if (!(skin_.border_reveal_ms && skin_.sparkles)) start_fade();
+    }
+    update_effects(opening, code_changed);
+    const bool particle_panel = skin_.border_reveal_ms && skin_.sparkles;
+    const bool large_shrink = layout_width_ - width >= scale(64, dpi)
+        || layout_height_ - height >= scale(23, dpi) || (had_candidates && candidates_.empty() && height < layout_height_);
+    if (!opening && effects_enabled_ && particle_panel && skin_.orbit && large_shrink) start_resize_echo();
+    if (!opening && effects_enabled_ && particle_panel && layout_width_ && layout_width_ != width) {
+        const auto now = GetTickCount64();
+        const double previous = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
+        const double ease = previous * previous * (3 - 2 * previous);
+        effect_right_from_ = std::lerp(effect_right_from_, double(layout_width_), ease);
+        resize_from_ = layout_width_;
+        resize_seed_ = fresh_seed();
+        resize_started_ = GetTickCount64();
+        SetTimer(window_, 2, 33, nullptr);
+    }
+    layout_width_ = width;
+    layout_height_ = height;
+    const int panel_width = resize_started_ ? std::min(maximum, std::max(width, resize_from_)) : width;
+    effect_margin_ = particle_panel && effects_enabled_ ? scale(49, dpi) : 0;
+    const int window_width = panel_width + 2 * effect_margin_;
+    const int window_height = height + 2 * effect_margin_;
+    const int radius = scale(2 * skin_.radius, dpi);
+    if (particle_panel) SetWindowRgn(window_, nullptr, FALSE);
+    else if (HRGN shape = radius > 0 ? CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
+                               : CreateRectRgn(0, 0, width, height)) {
+        if (!SetWindowRgn(window_, shape, FALSE)) DeleteObject(shape);
+    }
+    std::wstring description = code_;
+    for (size_t i = 0; i < candidates_.size(); ++i)
+        description += L"  " + std::to_wstring(i + 1) + L"  " + candidates_[i].word;
+    SetWindowTextW(window_, description.c_str());
+
+    const int gap = scale(7, dpi);
+    point.x -= effect_margin_;
+    point.y += gap - effect_margin_;
+    if (have_monitor) {
+        point.x = std::clamp(point.x, monitor.rcWork.left - effect_margin_, monitor.rcWork.right + effect_margin_ - window_width);
+        if (point.y + effect_margin_ + height > monitor.rcWork.bottom) point.y -= height + 2 * gap;
+        point.y = std::max(point.y, monitor.rcWork.top - effect_margin_);
+    }
+    if (particle_panel) {
+        const POINT panel_origin{point.x + effect_margin_, point.y + effect_margin_};
+        if (opening || !effect_space_.cx) {
+            effect_origin_ = panel_origin;
+            effect_space_ = {std::max(maximum, scale(420, dpi)), std::max(height, scale(75, dpi))};
+        }
+        effect_offset_ = {effect_origin_.x - panel_origin.x, effect_origin_.y - panel_origin.y};
+    }
+    SetWindowPos(window_, HWND_TOPMOST, point.x, point.y, window_width, window_height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void CandidatePopup::start_fade() {
+    BOOL enabled = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
+    if (allow_effects_ && skin_.fade_ms && enabled && !high_contrast()) {
+        if (SetTimer(window_, 1, 15, nullptr)) {
+            fade_start_ = GetTickCount64();
+            SetLayeredWindowAttributes(window_, 0, 96, LWA_ALPHA);
+            return;
+        }
+    }
+    SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA);
+}
+void CandidatePopup::update_effects(bool opening, bool changed) {
+    if (opening) {
+        BOOL enabled = TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
+        effects_enabled_ = allow_effects_ && enabled && !high_contrast();
+        star_seed_ = fresh_seed();
+        if (skin_.border_reveal_ms && effects_enabled_) {
+            border_start_ = GetTickCount64();
+            if (skin_.sparkles) make_star_field();
+        }
+    }
+    if (!effects_enabled_) return;
+    const auto now = GetTickCount64();
+    if (skin_.sparkles && (opening || changed)) stars_until_ = now + 2300;
+    if ((opening && border_start_) || stars_until_ > now) SetTimer(window_, 2, 33, nullptr);
+}
+void CandidatePopup::make_star_field() {
+    unsigned random = star_seed_;
+    const double duration = skin_.border_reveal_ms;
+    constexpr int columns = 17;
+    const int per_column = std::max(3, skin_.sparkles * 2 / columns);
+    arrivals_.clear();
+    flights_.clear();
+
+    flights_.reserve(columns * per_column);
+    for (int column = 0; column < columns; ++column) {
+        const double lane = column / double(columns - 1);
+        const double jitter = (random_unit(random) - 0.5) * duration * 0.055;
+        const double nominal = 22 + duration * reveal_sweep * lane + jitter;
+        for (int index = 0; index < per_column; ++index) {
+            StarFlight star{};
+            const int side = (index + static_cast<int>(random_unit(random) * 4)) % 4;
+            const double offset = random_unit(random);
+            const double distance = 0.025 + random_unit(random) * 0.12;
+            star.origin_x = side == 0 ? -distance : side == 1 ? 1 + distance : offset;
+            star.origin_y = side == 2 ? -distance : side == 3 ? 1 + distance : offset;
+            star.target_x = std::clamp(lane + (random_unit(random) - 0.5) * 0.045, 0.0, 1.0);
+            star.target_y = index % 4 == 0 ? 0 : index % 4 == 1 ? 1 : 0.08 + random_unit(random) * 0.84;
+            if (index % 4 == 0 || index % 4 == 1) {
+                star.origin_x = -2; // Place these flights above or below their own landing column.
+                star.origin_y = index % 4 == 0 ? -distance : 1 + distance;
+            }
+            star.arrival = std::max(34.0, nominal + duration * (0.015 + 0.095 * random_unit(random)));
+            star.start = std::max(0.0, star.arrival - 145 - duration * (0.08 + 0.18 * random_unit(random)));
+            star.phase = random_unit(random) * 6.283;
+            star.large = random_unit(random) < 0.10;
+            flights_.push_back(star);
+        }
+
+    }
+    // Growth reaches each point from the nearest arriving stars, not from a shared column clock.
+    arrivals_.reserve(deposit_columns * deposit_rows);
+    for (int row = 0; row < deposit_rows; ++row) {
+        const double y = row / double(deposit_rows - 1);
+        for (int column = 0; column < deposit_columns; ++column) {
+            const double x = column / double(deposit_columns - 1);
+            double first_touch = reveal_delay + 3 * duration;
+            for (const auto& star : flights_) {
+                const double dx = (x - star.target_x) * 4.1;
+                const double dy = (y - star.target_y) * 0.94;
+                const double growth = std::hypot(dx, dy) * (190 + 0.31 * duration);
+                first_touch = std::min(first_touch, star.arrival + growth);
+            }
+            arrivals_.push_back(first_touch);
+        }
+    }
+    // Smooth the arrival field so overlapping deposits read as one soft front.
+    constexpr int weights[]{1, 4, 6, 4, 1};
+    std::vector<double> filtered(arrivals_.size());
+    for (int pass = 0; pass < 4; ++pass) {
+        for (int y = 0; y < deposit_rows; ++y) {
+            for (int x = 0; x < deposit_columns; ++x) {
+                double sum = 0;
+                for (int offset = -2; offset <= 2; ++offset) {
+                    const int px = std::clamp(x + (pass % 2 == 0 ? offset : 0), 0, deposit_columns - 1);
+                    const int py = std::clamp(y + (pass % 2 != 0 ? offset : 0), 0, deposit_rows - 1);
+                    sum += arrivals_[py * deposit_columns + px] * weights[offset + 2];
+                }
+                filtered[y * deposit_columns + x] = sum / 16;
+            }
+        }
+        arrivals_.swap(filtered);
+    }
+}
+void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) const {
+    const auto colors = palette(skin_);
+    const bool decorative = !high_contrast();
+    const bool reveal = decorative && skin_.border_reveal_ms > 0;
+    const auto now = frame_time ? frame_time : GetTickCount64();
+    const RECT frame = bounds;
+    const bool background = pass != 2;
+    const bool foreground = pass != 1;
+    const bool glow = pass == 2 && decorative;
+    if (background) {
+    fill(dc, bounds, reveal ? colors.surface : colors.border);
+    InflateRect(&bounds, -1, -1);
+    round_box(dc, bounds, scale(2 * skin_.radius, dpi_), colors.surface);
+    if (decorative && (!skin_.layers.empty() || skin_.sparkles)) {
+        const int state = SaveDC(dc);
+        if (state) {
+            const int radius = scale(2 * skin_.radius, dpi_);
+            auto clip = radius ? CreateRoundRectRgn(bounds.left, bounds.top, bounds.right, bounds.bottom, radius, radius)
+                : CreateRectRgn(bounds.left, bounds.top, bounds.right, bounds.bottom);
+            if (clip) {
+                apply_clip(dc, clip);
+                DeleteObject(clip);
+                const double mist_seconds = skin_.mist_motion && effects_enabled_ && border_start_
+                    ? double(now - border_start_) / 1000 : -1;
+                paint_layers(dc, bounds, skin_.layers, image_, image_size_, mist_seconds, effect_space_, effect_offset_);
+                if (skin_.sparkles && (!skin_.orbit || !effects_enabled_)) stars(dc, bounds, skin_.sparkles, dpi_, now, now < stars_until_, star_seed_);
+            }
+            RestoreDC(dc, state);
+        }
+    }
+    } else InflateRect(&bounds, -1, -1);
+    if (reveal && foreground) {
+        const double delay = glow ? 180.0 : 0.0;
+        const double phase = border_start_ ? (double(now - border_start_) - delay) / skin_.border_reveal_ms : 2.0;
+        if (glow) {
+            const double time = border_start_ ? double(now - border_start_) : 0;
+            particle_reveal(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border,
+                time, skin_.border_reveal_ms, !effects_enabled_ || !border_start_, reveal_start(), flights_, arrivals_, star_renderer_, !skin_.orbit || !effects_enabled_);
+            if (skin_.orbit && effects_enabled_ && border_start_) {
+                const double resize = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
+                const double eased = resize * resize * (3 - 2 * resize);
+                const float right = static_cast<float>(resize < 1 ? std::lerp(effect_right_from_, double(frame.right), eased)
+                    : frame.right);
+                orbit_stars(dc, frame, dpi_, time, skin_.border_reveal_ms, star_seed_, star_renderer_,
+                    effect_space_, effect_offset_, right);
+            }
+        } else {
+            reveal_border(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border, phase,
+                effects_enabled_ ? skin_.sparkles : 0);
+        }
+    }
+    const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
+    const int old_mode = SetBkMode(dc, TRANSPARENT);
+    if (foreground) draw(dc, code_.c_str(), code_bounds_, colors.muted, text_flags);
+    if (background && image_ && skin_.layers.empty() && !high_contrast()) {
+        if (HDC source = CreateCompatibleDC(dc)) {
+            const auto old = SelectObject(source, image_);
+            AlphaBlend(dc, image_bounds_.left, image_bounds_.top, image_bounds_.right - image_bounds_.left,
+                image_bounds_.bottom - image_bounds_.top, source, 0, 0, image_size_.cx, image_size_.cy,
+                BLENDFUNCTION{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+            SelectObject(source, old);
+            DeleteDC(source);
+        }
+    }
+    if (foreground && !page_label_.empty()) {
+        const int right = bounds.right + 1 - scale(skin_.padding, dpi_);
+        draw(dc, page_label_.c_str(), {right - scale(32, dpi_), code_bounds_.top, right, code_bounds_.bottom},
+            colors.muted, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
+    }
+    const bool split = skin_.orbit && effects_enabled_ && border_start_;
+    if (background && !candidates_.empty() && !split) {
+        const int rule_y = code_bounds_.bottom + scale(skin_.gap, dpi_);
+        fill(dc, {scale(skin_.padding, dpi_), rule_y, bounds.right + 1 - scale(skin_.padding, dpi_), rule_y + 1}, colors.border);
+    }
+    if (glow && split) {
+        const int seam = std::clamp(static_cast<int>(code_bounds_.bottom) + scale(skin_.gap, dpi_),
+            1, static_cast<int>(frame.bottom - 2));
+        draw_cut(dc, frame, seam, dpi_, double(now - border_start_), skin_.border_reveal_ms,
+            scale(skin_.radius, dpi_), star_seed_ ^ 0xb12eaul, star_renderer_);
+    }    const int inset = scale(6, dpi_);
+    const int badge_size = scale(19, dpi_);
+    for (size_t i = 0; i < candidates_.size(); ++i) {
+        const auto& choice = candidates_[i];
+        const RECT box = choice.bounds;
+        const bool first = i == 0;
+        if (background && first) round_box(dc, box, scale(12, dpi_), colors.selected);
+        const int badge_y = box.top + (box.bottom - box.top - badge_size) / 2;
+        const RECT badge{box.left + inset, badge_y, box.left + inset + badge_size, badge_y + badge_size};
+        if (background && !first) round_box(dc, badge, scale(8, dpi_), colors.badge);
+        if (!foreground) continue;
+        const wchar_t number[] = {static_cast<wchar_t>(L'1' + i), L'\0'};
+        draw(dc, number, badge, first ? colors.accent : colors.badge_text, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        const RECT text{badge.right + inset, box.top, box.right - inset, box.bottom};
+        if (glow) {
+            const POINT directions[]{{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,1},{-1,1},{1,-1}};
+            const int stroke = std::max(1, scale(1, dpi_));
+            for (const POINT direction : directions) {
+                RECT outline = text;
+                OffsetRect(&outline, direction.x * stroke, direction.y * stroke);
+                draw(dc, choice.word.c_str(), outline, RGB(86,61,154),
+                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            }
+        }
+        draw(dc, choice.word.c_str(), text, first ? colors.accent : colors.primary,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    SetBkMode(dc, old_mode);
+    SelectObject(dc, old_font);
+}
+
+int CandidatePopup::reveal_start() const {
+    const LONG first = candidates_.empty() ? code_bounds_.right : candidates_.front().bounds.right;
+    return static_cast<int>(first) + scale(5, dpi_);
+}
+namespace {
+double border_halo(int x, int y, int width, int height, int radius, int reach) {
+    const int dx = std::max(radius - x, x - (width - 1 - radius));
+    const int dy = std::max(radius - y, y - (height - 1 - radius));
+    if (dx > radius + reach || dy > radius + reach) return 0;
+    const double edge_distance = std::hypot(double(std::max(0, dx)), double(std::max(0, dy))) - radius;
+    if (edge_distance < 0 || edge_distance >= reach) return 0;
+    const double fade = 1 - edge_distance / reach;
+    return 0.23 * fade * fade * fade;
+}
+void scatter_particle_shadow(const DWORD* ink, int width, int height, RECT panel, int radius,
+    std::vector<unsigned char>& output) {
+    output.assign(static_cast<size_t>(width) * height, 0);
+    struct Tap { int x, y, weight; };
+    Tap taps[121];
+    int count = 0;
+    const int span = (radius + 1) * (radius + 1);
+    for (int dy = -radius; dy <= radius; ++dy) {
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const int d = dx * dx + dy * dy;
+            if (d && d <= radius * radius) taps[count++] = {dx, dy, (span - d) * (span - d)};
+        }
+    }
+    const int divisor = span * span * 5;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (x > panel.left && x < panel.right && y > panel.top && y < panel.bottom) continue;
+            const DWORD pixel = ink[static_cast<size_t>(y) * width + x];
+            if (!(pixel & 0xFFFFFF)) continue;
+            const unsigned brightness = std::max({static_cast<unsigned>(pixel & 255),
+                static_cast<unsigned>((pixel >> 8) & 255), static_cast<unsigned>((pixel >> 16) & 255)});
+            if (brightness < 5) continue;
+            for (int i = 0; i < count; ++i) {
+                const auto& tap = taps[i];
+                const int dx = x + tap.x, dy = y + tap.y;
+                if (dx < 0 || dx >= width || dy < 0 || dy >= height) continue;
+                const auto shade = static_cast<unsigned char>(std::min(42u, brightness * tap.weight / divisor));
+                auto& target = output[static_cast<size_t>(dy) * width + dx];
+                target = std::max(target, shade);
+            }
+        }
+    }
+}
+}
+
+CandidatePopup::FrameSurface::~FrameSurface() {
+    if (original) SelectObject(dc, original);
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+}
+
+bool CandidatePopup::FrameSurface::ensure(int w, int h) {
+    if (bitmap && width == w && height == h) return true;
+    if (!dc) dc = CreateCompatibleDC(nullptr);
+    if (!dc) return false;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
+    void* memory = nullptr;
+    const auto next = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &memory, nullptr, 0);
+    if (!next || !memory) return false;
+    const auto old = SelectObject(dc, next);
+    if (!old || old == HGDI_ERROR) {
+        DeleteObject(next);
+        return false;
+    }
+    if (bitmap) DeleteObject(bitmap);
+    else original = old;
+    bitmap = next;
+    pixels = static_cast<DWORD*>(memory);
+    width = w;
+    height = h;
+    return true;
+}
+bool CandidatePopup::present() {
+    RECT bounds{}, screen{};
+    GetClientRect(window_, &bounds);
+    GetWindowRect(window_, &screen);
+    const int w = bounds.right, h = bounds.bottom;
+    if (w <= 0 || h <= 0) return false;
+    auto& base = base_frame_;
+    auto& ink = ink_frame_;
+    if (!base.ensure(w, h) || !ink.ensure(w, h)) return false;
+    std::fill_n(ink.pixels, static_cast<size_t>(w) * h, DWORD{});
+    const bool full = !effects_enabled_ || !border_start_;
+    const bool split = skin_.orbit && !full;
+    const double panel_opacity = high_contrast() ? 1.0 : (skin_.orbit ? 0.91 : 0.68);
+    const auto frame_time = GetTickCount64();
+    const double time = border_start_ ? double(frame_time - border_start_) : 0;
+    const int margin = effect_margin_;
+    const int panel_height = h - 2 * margin;
+    if (panel_height <= 0) return false;
+    RECT panel{0, 0, std::min(w - 2 * margin, layout_width_ ? layout_width_ : w), panel_height};
+    SetViewportOrgEx(base.dc, margin, margin, nullptr);
+    SetViewportOrgEx(ink.dc, margin, margin, nullptr);
+    if (exit_started_) {
+        exit_particles(ink.dc, panel, dpi_, double(frame_time - exit_started_), star_seed_, star_renderer_);
+        GdiFlush();
+        for (size_t index = 0; index < static_cast<size_t>(w) * h; ++index) {
+            const DWORD rgb = ink.pixels[index] & 0xFFFFFF;
+            const DWORD alpha = std::max({(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255});
+            base.pixels[index] = rgb | (alpha << 24);
+        }
+        POINT position{screen.left, screen.top}, source{};
+        SIZE size{w, h};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        return UpdateLayeredWindow(window_, nullptr, &position, &size, base.dc, &source, 0, &blend, ULW_ALPHA);
+    }
+    paint(base.dc, panel, 1, frame_time);
+    paint(ink.dc, panel, 2, frame_time);
+    const double resize_time = resize_started_ ? double(frame_time - resize_started_) : resize_duration;
+    if (resize_time < resize_duration && (!resize_echo_ || !resize_echo_->window_)) resize_stars(ink.dc, resize_from_, panel.right, panel_height, dpi_, resize_time, resize_seed_);
+    GdiFlush();
+    const int panel_width = static_cast<int>(panel.right);
+    const double width_span = std::max(1, panel_width - 1);
+    const double start = std::clamp(reveal_start() / width_span, 0.0, 1.0);
+    const int radius = std::min({scale(skin_.radius, dpi_), panel_width / 2, panel_height / 2});
+    const int seam = std::clamp(static_cast<int>(code_bounds_.bottom) + scale(skin_.gap, dpi_), 1, std::max(1, panel_height - 2));
+    if (margin) {
+        const int shadow_radius = std::clamp(scale(3, dpi_), 2, 5);
+        const int inset = radius + shadow_radius + 1;
+        const RECT interior{margin + inset, margin + inset,
+            margin + panel_width - inset, margin + panel_height - inset};
+        scatter_particle_shadow(ink.pixels, w, h, interior, shadow_radius, shadow_buffer_);
+    }
+    const int halo_reach = std::max(1, scale(13, dpi_));
+    const bool background_ready = full || time >= (split ? 420 : skin_.border_reveal_ms + 790);
+    const int initial_width = reveal_start();
+    const double early_reach = scale(15, dpi_) + std::min(1.0, time / 140.0) * scale(11, dpi_);
+    for (int col = 0; col < w; ++col) {
+        const int x = col - margin;
+        const double border_ready = split ? cut_coverage(x / width_span, 0.94, time, skin_.border_reveal_ms) : 0;
+        const Candidate* hit_column = nullptr;
+        if (handler_) {
+            for (const auto& choice : candidates_) {
+                if (x >= choice.bounds.left && x < choice.bounds.right) {
+                    hit_column = &choice;
+                    break;
+                }
+            }
+        }
+        double resize_opacity = 1.0;
+        if (resize_time < resize_duration && panel.right > resize_from_ && x >= resize_from_) {
+            const double column = (x - resize_from_) / double(panel.right - resize_from_);
+            const double coverage = std::clamp((resize_time / resize_duration - 0.58 * column) / 0.42, 0.0, 1.0);
+            resize_opacity = coverage * coverage * (3 - 2 * coverage);
+        }
+        const int corner = std::max({0, radius - x, x - (panel_width - 1 - radius)});
+        const int rounding = corner > radius ? h : radius - static_cast<int>(std::sqrt(radius * radius - corner * corner));
+
+        for (int row = 0; row < h; ++row) {
+            const int y = row - margin;
+            const size_t index = static_cast<size_t>(row) * w + col;
+            const DWORD bg = base.pixels[index], fg = ink.pixels[index];
+            const unsigned b = fg & 255, g = (fg >> 8) & 255, r = (fg >> 16) & 255;
+            const unsigned alpha = std::max({r, g, b});
+            unsigned beneath = 0;
+            if (x >= 0 && x < panel.right && y >= rounding && y < panel_height - rounding) {
+                double deposited = background_ready || split ? 1 : reveal_at(x / width_span, y / double(std::max(1, panel_height - 1)),
+                    time, skin_.border_reveal_ms, start, arrivals_);
+                if (split && !background_ready) {
+                    const double distance = y < seam ? (seam - y) / double(seam)
+                        : (y - seam) / double(std::max(1, panel_height - seam - 1));
+                    deposited = cut_coverage(x / width_span, distance, time, skin_.border_reveal_ms);
+                } else if (!background_ready && x > initial_width) {
+
+                    const double soft_join = std::max(0.0, 1.0 - (x - initial_width) / early_reach);
+                    deposited = std::max(deposited, soft_join * soft_join);
+                }
+                beneath = static_cast<unsigned>((255 - alpha) * deposited * resize_opacity * panel_opacity);
+            }
+            // Layered windows pass mouse input through fully transparent pixels.
+            const unsigned hit_alpha = hit_column && y >= hit_column->bounds.top && y < hit_column->bounds.bottom ? 1 : 0;
+            unsigned shadow = 0;
+            if (margin && (x < 0 || x >= panel_width || y < rounding || y >= panel_height - rounding)) {
+                const unsigned coverage = shadow_buffer_[index];
+                shadow = coverage * (255 - alpha) / 255;
+            }
+            unsigned halo = 0;
+            if (border_ready > 0 && (x < 0 || x >= panel_width || y < rounding || y >= panel_height - rounding)) {
+                halo = static_cast<unsigned>((255 - alpha - shadow)
+                    * border_halo(x, y, panel_width, panel_height, radius, halo_reach) * border_ready);
+            }
+            base.pixels[index] = (std::max(alpha + beneath + shadow + halo, hit_alpha) << 24)
+                | ((r + (((bg >> 16) & 255) * beneath + 205 * halo) / 255) << 16)
+                | ((g + (((bg >> 8) & 255) * beneath + 157 * halo) / 255) << 8)
+                | (b + ((bg & 255) * beneath + 255 * halo) / 255);
+        }
+    }
+    POINT position{screen.left, screen.top}, origin{};
+    SIZE size{w, h};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    return UpdateLayeredWindow(window_, nullptr, &position, &size, base.dc, &origin, 0, &blend, ULW_ALPHA);
+}
+size_t CandidatePopup::hit_test(POINT point) const {
+    if (exit_started_ || flashing_) return candidates_.size();
+    point.x -= effect_margin_;
+    point.y -= effect_margin_;
+    for (size_t i = 0; i < candidates_.size(); ++i) {
+        if (PtInRect(&candidates_[i].bounds, point)) return i;
+    }
+    return candidates_.size();
+}
+LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* self = reinterpret_cast<CandidatePopup*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!self) return DefWindowProcW(window, message, wparam, lparam);
+    switch (message) {
+    case WM_NCHITTEST: {
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(window, &point);
+        return self->handler_ && self->hit_test(point) < self->candidates_.size() ? HTCLIENT : HTTRANSPARENT;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lparam) == HTCLIENT) {
+            SetCursor(LoadCursor(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    case WM_LBUTTONDOWN: {
+        if (self->original_foreground_ && GetForegroundWindow() != self->original_foreground_) {
+            self->dismiss_(self->owner_);
+            return 0;
+        }
+        const size_t index = self->hit_test({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        if (self->handler_ && index < self->candidates_.size()) {
+            self->handler_(self->owner_, self->first_index_ + index);
+        }
+        return 0;
+    }
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_ERASEBKGND: return 1;
+    case WM_TIMER:
+        if (wparam == 4) {
+            if (self->exit_started_ && GetTickCount64() - self->exit_started_ < exit_duration_ms)
+                InvalidateRect(window, nullptr, FALSE);
+            else self->hide();
+            return 0;
+        }
+        if (wparam == 5) {
+            self->hide();
+            return 0;
+        }
+        if (wparam == 3) {
+            if (self->original_foreground_ && GetForegroundWindow() != self->original_foreground_) {
+                self->dismiss_(self->owner_);
+            }
+            return 0;
+        }
+        if (wparam == 2) {
+            const auto now = GetTickCount64();
+            if (self->resize_started_ && now - self->resize_started_ >= resize_duration) {
+                self->resize_started_ = 0;
+                RECT rect{};
+                GetClientRect(window, &rect);
+                SetWindowPos(window, nullptr, 0, 0, self->layout_width_ + 2 * self->effect_margin_, rect.bottom,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            InvalidateRect(window, nullptr, FALSE);
+            if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
+                && now >= self->stars_until_ && !self->resize_started_ && !self->skin_.orbit) KillTimer(window, 2);
+            return 0;
+        }
+        if (wparam == 1) {
+            const auto elapsed = GetTickCount64() - self->fade_start_;
+            const auto duration = static_cast<ULONGLONG>(self->skin_.fade_ms);
+            const BYTE alpha = elapsed >= duration ? 255 : static_cast<BYTE>(96 + elapsed * 159 / duration);
+            SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
+            if (alpha == 255) KillTimer(window, 1);
+            return 0;
+        }
+        break;
+    case WM_PRINTCLIENT: {
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        self->paint(reinterpret_cast<HDC>(wparam), bounds);
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(window, &ps);
+        if (self->exit_started_ || (self->skin_.border_reveal_ms && self->skin_.sparkles)) {
+            EndPaint(window, &ps);
+            self->present();
+            return 0;
+        }
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        HDC buffer = CreateCompatibleDC(dc);
+        HBITMAP bitmap = buffer ? CreateCompatibleBitmap(dc, bounds.right, bounds.bottom) : nullptr;
+        if (bitmap) {
+            const auto old_bitmap = SelectObject(buffer, bitmap);
+            self->paint(buffer, bounds);
+            BitBlt(dc, 0, 0, bounds.right, bounds.bottom, buffer, 0, 0, SRCCOPY);
+            SelectObject(buffer, old_bitmap);
+            DeleteObject(bitmap);
+        } else {
+            self->paint(dc, bounds);
+        }
+        if (buffer) DeleteDC(buffer);
+        EndPaint(window, &ps);
+        return 0;
+    }
+    default: break;
+    }
+    return CallWindowProcW(self->original_proc_, window, message, wparam, lparam);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

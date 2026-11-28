@@ -1,0 +1,27 @@
+# Build output
+App/build/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+*.exp
+
+# Bundled binaries (download with tools/fetch-deps.md steps)
+resources/rime/runtime/
+Addons/tools/out/
+
+# Local screenshots and captures
+*.bmp
+settings/*.png
+Addons/skins-archive/
+
+# Python
+__pycache__/
+*.pyc
+Addons/skin-sdk/dist/
+
+# Author backups and machine-local shortcuts
+*.bak-*
+home.lnk

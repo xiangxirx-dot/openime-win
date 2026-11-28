@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openime-skin"
+version = "0.6.0"
+description = "Author and manage candidate window skins for OpenIME Pinyin"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+openime-skin = "openime_skin.manager:main"
+
+[tool.setuptools]
+packages = ["openime_skin"]
+
+
+
+
+

@@ -1,0 +1,207 @@
+#include "engine.h"
+#include "shuangpin.h"
+#include "rime_backend.h"
+#include <windows.h>
+#include <msctf.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+void first(const char* code, std::wstring_view expected, bool personalized = false) {
+    const auto result = pinyin::candidates(code, personalized);
+    if (result.empty() || result.front().word != expected) throw std::runtime_error(code);
+}
+
+namespace {
+using Microsoft::WRL::ComPtr;
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void test_rime() {
+    first("nihao", L"你好");
+    first("nh", L"你好");
+    first("nihoa", L"你好");
+    first("gonggongjiaotong", L"公共交通");
+    first("minshengyinhang", L"民生银行");
+    first("woxiangqubeijing", L"我想去北京");
+    first("shijian", L"时间");
+    const auto sentences = pinyin::candidates("woxiangqubeijing", false);
+    require(!sentences.empty() && sentences.front().word == L"我想去北京", "sentence candidate first");
+    const auto whole = pinyin::commit("woxiangqubeijing", sentences.front());
+    require(whole.text == L"我想去北京" && whole.remainder.empty(), "whole sentence commit");
+    // Segment rows must hand back what is left instead of silently dropping it.
+    bool continued = false;
+    for (const auto& choice : sentences) {
+        const auto part = pinyin::commit("woxiangqubeijing", choice);
+        if (!part.remainder.empty()) {
+            require(!part.text.empty(), "partial commit keeps text");
+            continued = true;
+            break;
+        }
+    }
+    require(continued, "partial segment commit reports a remainder");
+    require(!pinyin::candidates("nihao", false).empty(), "hints available");
+}
+
+void test_tsf() {
+    HMODULE dll = LoadLibraryW(L".\\LocalPinyin.dll");
+    require(dll != nullptr, "load TSF DLL");
+    const auto unload = reinterpret_cast<decltype(&DllCanUnloadNow)>(
+        GetProcAddress(dll, "DllCanUnloadNow"));
+    const auto factory_for = reinterpret_cast<decltype(&DllGetClassObject)>(
+        GetProcAddress(dll, "DllGetClassObject"));
+    require(unload && factory_for && GetProcAddress(dll, "DllRegisterServer")
+        && GetProcAddress(dll, "DllUnregisterServer"), "TSF exports");
+    const CLSID service = {0xd82db557,0xf1de,0x4fad,{0x9e,0xb9,0xec,0x30,0x0f,0xfc,0x05,0x9a}};
+    {
+        ComPtr<IClassFactory> factory;
+        require(factory_for(service, IID_PPV_ARGS(&factory)) == S_OK, "COM class factory");
+        ComPtr<ITfTextInputProcessor> processor;
+        require(factory->CreateInstance(nullptr, IID_PPV_ARGS(&processor)) == S_OK, "TSF text processor");
+        ComPtr<ITfKeyEventSink> sink;
+        require(processor.As(&sink) == S_OK && unload() == S_FALSE, "TSF key event sink");
+        BOOL eaten = TRUE;
+        require(sink->OnTestKeyDown(nullptr, 'A', 0, &eaten) == S_OK && !eaten, "null context pass-through");
+    }
+    require(unload() == S_OK, "COM object cleanup");
+    FreeLibrary(dll);
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        // The suite owns its own switch, but a previous run may have left it
+        // armed; every full-pinyin assertion below assumes 双拼 is off.
+        pinyin::set_shuangpin(false);
+        pinyin::set_shuangpin_scheme(pinyin::Scheme::Flypy);
+        if (argc == 3 && std::string_view(argv[1]) == "--dump") {
+            // Human readable dump used while tuning candidate order and hints.
+            const auto result = pinyin::candidates(argv[2], false);
+            LARGE_INTEGER frequency{}, start{}, stop{};
+            QueryPerformanceFrequency(&frequency);
+            const ULONGLONG begin = GetTickCount64();
+            for (int i = 0; i < 200; ++i) (void)pinyin::candidates(argv[2], false);
+            const double per_call = double(GetTickCount64() - begin) / 200.0;
+            QueryPerformanceCounter(&start);
+            for (int i = 0; i < 50; ++i) (void)pinyin::rime_choices(argv[2]);
+            QueryPerformanceCounter(&stop);
+            const double choices_us = 1e6 * double(stop.QuadPart - start.QuadPart) / double(frequency.QuadPart) / 50.0;
+            const auto preview = pinyin::rime_preview(argv[2], 9);
+            QueryPerformanceCounter(&start);
+            for (int i = 0; i < 50; ++i) (void)pinyin::rime_preview(argv[2], 9);
+            QueryPerformanceCounter(&stop);
+            const double preview_us = 1e6 * double(stop.QuadPart - start.QuadPart) / double(frequency.QuadPart) / 50.0;
+            // Console output stays UTF-8; wide streams need extra mode setup.
+            auto utf8 = [](const std::wstring& text) {
+                if (text.empty()) return std::string();
+                const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                std::string out(length ? length - 1 : 0, '\0');
+                if (length > 1) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out.data(), length, nullptr, nullptr);
+                return out;
+            };
+            for (size_t i = 0; i < result.size(); ++i) {
+                std::cout << (i + 1) << ' ' << utf8(result[i].word) << "  [" << utf8(result[i].hint)
+                          << "]  index=" << result[i].index << '\n';
+            }
+            std::cout << "get_context " << choices_us << " us | preview " << preview_us << " us | per call "
+                      << per_call << " ms\n";
+            for (const auto& word : preview) std::cout << "  preview: " << utf8(word) << '\n';
+        } else if (argc == 3 && std::string_view(argv[1]) == "--trad") {
+            // Exercised by hand while wiring the simplifier filter: the whole
+            // point is that the switch flips the visible output.
+            require(pinyin::rime_set_option("traditional", true), "set traditional option");
+            auto list = pinyin::candidates(argv[2], false);
+            for (size_t i = 0; i < list.size() && i < 9; ++i) {
+                const int length = WideCharToMultiByte(CP_UTF8, 0, list[i].word.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                std::string out(length ? length - 1 : 0, '\0');
+                if (length > 1)
+                    WideCharToMultiByte(CP_UTF8, 0, list[i].word.c_str(), -1, out.data(), length, nullptr, nullptr);
+                std::cout << (i + 1) << ' ' << out << "  index=" << list[i].index << '\n';
+            }
+            pinyin::rime_set_option("traditional", false);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--rime") {
+            test_rime();
+        } else if (argc == 2 && std::string_view(argv[1]) == "--tsf") {
+            test_tsf();
+        } else if (argc == 2 && std::string_view(argv[1]) == "--learn") {
+            require(pinyin::learn(L"事件"), "write test word frequency");
+        } else if (argc == 2 && std::string_view(argv[1]) == "--verify-learning") {
+            first("shijian", L"事件", true);
+        } else {
+            first("nihao", L"你好");
+            first("nh", L"你好");
+            first("zhongg", L"中国");
+            first("niha", L"你好");
+            first("nihoa", L"你好");
+            first("nihap", L"你好");
+            first("nihhao", L"你好");
+            first("shijian", L"时间");
+            if (!pinyin::candidates("").empty() || !pinyin::candidates("123").empty()
+                || !pinyin::candidates(std::string(33, 'a')).empty())
+                throw std::runtime_error("invalid input");
+            // Fuzzy spelling comes from the schema algebra: zongguo has to
+            // reach 中国 without the user typing the retroflex.
+            const auto fuzzy = pinyin::candidates("zongguo", false);
+            require(!fuzzy.empty() && fuzzy.front().word == L"\u4e2d\u56fd", "fuzzy z/zh");
+            // The traditional switch has to flip the visible text, not just
+            // the option value.
+            require(pinyin::rime_set_option("traditional", true), "set traditional");
+            const auto traditional = pinyin::candidates("zhongguo", false);
+            require(!traditional.empty() && traditional.front().word == L"\u4e2d\u570b",
+                "traditional output");
+            pinyin::rime_set_option("traditional", false);
+            const auto simplified = pinyin::candidates("zhongguo", false);
+            require(!simplified.empty() && simplified.front().word == L"\u4e2d\u56fd",
+                "simplified output");
+            // 双拼 expansion has to be exactly right: every key pair is a
+            // syllable, and a wrong table silently types the wrong words.
+            require(pinyin::shuangpin("nihc") == "nihao", "shuangpin ni hao");
+            require(pinyin::shuangpin("vsgo") == "zhongguo", "shuangpin zhong guo");
+            require(pinyin::shuangpin("ulpb") == "shuangpin", "shuangpin shuang pin");
+            require(pinyin::shuangpin("uurufa") == "shurufa", "shuangpin shu ru fa");
+            require(pinyin::shuangpin("ad") == "ai", "shuangpin zero initial ai");
+            require(pinyin::shuangpin("xian") == "xian", "shuangpin plain syllable");
+            require(pinyin::shuangpin("xiaj") == "xi'an", "shuangpin apostrophe");
+            // 自然码: 好 is h+k, 双 is sh+uang on d, 拼 is p+in on n.
+            require(pinyin::shuangpin("nihk", pinyin::Scheme::Ziran) == "nihao", "ziran ni hao");
+            require(pinyin::shuangpin("vsgo", pinyin::Scheme::Ziran) == "zhongguo", "ziran zhong guo");
+            require(pinyin::shuangpin("udpn", pinyin::Scheme::Ziran) == "shuangpin", "ziran shuang pin");
+            require(pinyin::shuangpin("yy", pinyin::Scheme::Ziran) == "ying", "ziran ing on y");
+            // 微软双拼 moves ing to ";", which is the only key map difference.
+            require(pinyin::shuangpin("nihk", pinyin::Scheme::Mspy) == "nihao", "mspy ni hao");
+            require(pinyin::shuangpin("udpn", pinyin::Scheme::Mspy) == "shuangpin", "mspy shuang pin");
+            require(pinyin::shuangpin("y;", pinyin::Scheme::Mspy) == "ying", "mspy ing on semicolon");
+            require(pinyin::shuangpin("ol", pinyin::Scheme::Mspy) == "ai", "mspy virtual o");
+            // End to end: the keys have to reach the same dictionary the full
+            // pinyin path uses, or 双拼 is just a different way of being wrong.
+            pinyin::set_shuangpin(false);
+            const auto full_path = pinyin::candidates("shuangpin", false);
+            pinyin::set_shuangpin(true);
+            const auto keys_path = pinyin::candidates("ulpb", false);
+            require(!keys_path.empty() && keys_path.front().word == L"\u53cc\u62fc",
+                "shuangpin end to end");
+            require(!full_path.empty() && full_path.front().word == keys_path.front().word,
+                "shuangpin equals full pinyin");
+            pinyin::set_shuangpin(false);
+            // Paging only works if one keystroke yields more rows than a page
+            // holds, and every row keeps a distinct global index so the row you
+            // click is the row rime resolves.
+            const auto long_run = pinyin::candidates("gonggongjiaotong");
+            require(long_run.size() > 9, "multi-page candidate list");
+            for (size_t i = 0; i < long_run.size(); ++i)
+                for (size_t j = i + 1; j < long_run.size(); ++j)
+                    require(long_run[i].index != long_run[j].index, "distinct candidate indices");
+        }
+        std::cout << "PASS\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL: " << error.what() << '\n';
+        return 1;
+    }
+}
+
+
+
