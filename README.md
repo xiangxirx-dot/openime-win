@@ -128,6 +128,20 @@ settings\OpenIMESettings.exe --shot settings\panel.bmp --press 12
 
 `--shot` 把界面画进一个 DIB 而不是窗口，所以不受当前前台窗口遮挡影响；`--press <编号>` 在渲染前多走一次点击，用来验证控件真的写进了注册表（编号见 `settings.cpp` 顶部的 `kSchemeBase` / `kAnimations` 等常量）。
 
+## English
+
+**OpenIME for Windows** — an offline Simplified Chinese pinyin IME built on TSF and librime.
+
+- Full pinyin, abbreviated pinyin, typo tolerance and whole-sentence candidates, powered by librime with a built-in dictionary fallback
+- Fuzzy sounds (`zh/z`, `ch/c`, `sh/s`, `n/l`), simplified/traditional switching (OpenCC), 50 candidates with paging
+- Three Shuangpin layouts sharing one parser: Xiaohe, Ziranma, Microsoft
+- Custom Direct2D candidate window: nebula particles, per-cell border reveal, particle dissolve on exit; skins are JSON files
+- Standalone settings app (Win32 + Direct2D), no installer, no network, no telemetry
+
+Build: download the librime 1.18.0 Windows MSVC x64 package into `resources/rime/`, then run `App/build.cmd` (Visual Studio C++ x64 + Windows SDK). See the Chinese section above for details.
+
+License: MIT for this project. Third-party notices in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 ## 许可证
 
 代码按 [MIT](LICENSE) 发布。运行时依赖 librime、OpenCC 等上游组件，各自许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
