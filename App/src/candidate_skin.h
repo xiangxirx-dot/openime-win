@@ -28,6 +28,12 @@ struct CandidateSkin {
     int sparkles = 0;
     int orbit = 0;
     int mist_motion = 0;
+    // 自由画布：stage=1 时窗口铺满虚拟屏幕，图层坐标是屏幕绝对坐标，
+    // 面板按 panel_x/panel_y 摆放（-1 = 跟随光标），persistent=1 时空闲也不消失。
+    int stage = 0;
+    int panel_x = -1;
+    int panel_y = -1;
+    int persistent = 0;
     std::string image;
     std::vector<SkinLayer> layers;
 };

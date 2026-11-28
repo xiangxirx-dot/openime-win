@@ -27,7 +27,7 @@ Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通�
 | `settings/` | 独立设置面板 `OpenIMESettings.exe` 及其源码 |
 | `docs/` | 截图 |
 | `resources/` | `rime/include`（头文件，随仓库）、`rime/runtime`（librime 运行时与词库，需下载，见下） |
-| `skins/` | `*.openime-skin` 皮肤文件，设置面板直接读取。当前 4 套：OpenIME、暮色星云（星云粒子 + 出场动画，主推）、简约女巫、薄荷 |
+| `skins/` | `*.openime-skin` 皮肤文件，设置面板直接读取。当前 5 套：OpenIME、暮色星云（星云粒子 + 出场动画，主推）、简约女巫、薄荷、舞台示例（自由摆位与常驻装饰） |
 | `Addons/` | `tools/`（离线预览、性能基准、截图脚本）、`skin-sdk/`（Python 皮肤打包工具）、`skins-archive/`（本地留档，不入库） |
 
 运行时要求 `LocalPinyin.dll`、`rime.dll`、`rime-data` 三者相邻，所以这三样都在 `App/build` 里；注册表指向 `App/build/large-candidates/LocalPinyin.dll`。
@@ -171,6 +171,38 @@ settings\OpenIMESettings.exe --shot settings\panel.bmp --press 12
 - 只有 JSON 语法错误才算失败，这时候继续用上一套皮肤。
 - 加载结果写在 `%LOCALAPPDATA%\OpenIME\skin.log`，例如 `ok | unknown key: my_note`。
 - `image_png` 是整张底图（base64），配合 `layer_N` 摆位置；`mist_motion` 需要同时开 `orbit` 且有 `image_png`，否则自动降级为 0。
+
+### 自由舞台（可以往屏幕上任意位置放东西）
+
+默认皮肤只管候选框自己那一小块。给皮肤加上 `stage`，坐标就变成**整块虚拟屏幕**的坐标，候选框和装饰都能摆在任何地方，不避让、不吸附、不夹紧工作区。
+
+```json
+{
+  "name": "舞台示例",
+  "stage": 1,
+  "persistent": 1,
+  "panel_x": 900,
+  "panel_y": 640,
+  "layer_count": 3,
+  "layer_0": "rect,0,0,10000,260,120,#7c3aed",
+  "layer_1": "rect,0,9740,10000,260,120,#22d3ee",
+  "layer_2": "ellipse,8300,300,1400,1400,110,#f472b6"
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `stage` | 1 = 坐标按整块虚拟屏幕算。关掉则一切照旧 |
+| `panel_x` / `panel_y` | 候选框的左上角，单位是物理像素；写 `-1` 就跟着光标 |
+| `persistent` | 1 = 输入结束、候选框收起后装饰仍然留在屏幕上（常驻显示） |
+| `layer_N` | `形状,x,y,w,h,opacity,#RRGGBB`，**x/y/w/h 是舞台的万分比**：`0..10000` 映射整块屏幕，`10000` = 屏幕宽/高，和 DPI 无关 |
+
+要点：
+
+- 图层是**静态画面**，只在皮肤变化时画一次，之后就是一块常驻的透明窗口（`WS_EX_TRANSPARENT`，不挡鼠标点击）。所以整屏铺满装饰也不会拖慢打字——候选框自己的窗口仍然只有面板那么大（实测 14.85 ms CPU/帧，和没有装饰时一致）。
+- 舞台模式下候选框**完全不夹紧**：`panel_x: 20000` 就把面板放到第二块屏幕外面去，不做任何纠正。
+- 装饰的透明度是「黑底亮度反推 alpha」，所以 `opacity` 偏低会显得更淡，想要实心就用 200 以上。
+- 参考文件：`skins/舞台示例.openime-skin`（顶部紫条 + 底部青条 + 右侧粉圆），可直接改数值试。
 
 ### 扩充词库
 

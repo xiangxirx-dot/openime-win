@@ -904,6 +904,74 @@ void CandidatePopup::warm_up_soon() {
     if (warm_timer_) warm_owner = this;
 }
 
+void CandidatePopup::destroy_stage() {
+    if (stage_window_) DestroyWindow(std::exchange(stage_window_, nullptr));
+    if (stage_bitmap_) DeleteObject(std::exchange(stage_bitmap_, nullptr));
+}
+
+void CandidatePopup::paint_stage() {
+    const int width = stage_size_.cx;
+    const int height = stage_size_.cy;
+    if (width <= 1 || height <= 1) return;
+    if (!stage_window_) {
+        stage_window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+                | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            L"STATIC", L"", WS_POPUP, stage_origin_.x, stage_origin_.y, width, height, nullptr, nullptr,
+            reinterpret_cast<HINSTANCE>(GetModuleHandleW(nullptr)), nullptr);
+        if (!stage_window_) return;
+    }
+    if (stage_bitmap_) DeleteObject(std::exchange(stage_bitmap_, nullptr));
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* pixels = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    stage_bitmap_ = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (!stage_bitmap_ || !pixels) {
+        if (stage_bitmap_) DeleteObject(std::exchange(stage_bitmap_, nullptr));
+        DeleteDC(dc);
+        ReleaseDC(nullptr, screen);
+        return;
+    }
+    HGDIOBJ previous = SelectObject(dc, stage_bitmap_);
+    const RECT canvas{0, 0, width, height};
+    fill(dc, canvas, RGB(0, 0, 0));
+    paint_layers(dc, canvas, skin_.layers, image_, image_size_, -1, {}, {});
+    GdiFlush();
+    // GDI 没有 alpha 通道，所以按亮度反推不透明度：黑底上的发光就是 alpha。
+    auto* pixel = static_cast<DWORD*>(pixels);
+    for (int i = 0; i < width * height; ++i) {
+        const DWORD color = pixel[i];
+        const unsigned r = color & 0xFF;
+        const unsigned g = (color >> 8) & 0xFF;
+        const unsigned b = (color >> 16) & 0xFF;
+        // 图层里的 opacity 是 GDI 的暗淡而不是真 alpha，这里把亮度放大回可用的发光强度。
+        const unsigned alpha = std::min(255u, std::max({r, g, b}) * 3u);
+        if (!alpha) {
+            pixel[i] = 0;
+            continue;
+        }
+        pixel[i] = (alpha << 24) | (((b * alpha / 255) & 0xFF) << 16) | (((g * alpha / 255) & 0xFF) << 8)
+            | ((r * alpha / 255) & 0xFF);
+    }
+    POINT destination{stage_origin_.x, stage_origin_.y};
+    SIZE size{width, height};
+    POINT source{0, 0};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(stage_window_, screen, &destination, &size, dc, &source, 0, &blend, ULW_ALPHA);
+    ShowWindow(stage_window_, SW_SHOWNOACTIVATE);
+    SetWindowPos(stage_window_, HWND_TOPMOST, stage_origin_.x, stage_origin_.y, width, height,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SelectObject(dc, previous);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+}
+
 void CandidatePopup::show(const std::string& code, const std::vector<pinyin::Choice>& choices,
     size_t page, const std::wstring& hint) {
     std::vector<std::wstring> words;
@@ -936,9 +1004,26 @@ void CandidatePopup::hide(bool animate) {
         KillTimer(window_, 2);
         if (present()) return;
     }
+    if (skin_.stage && skin_.persistent && window_ && !flashing_) {
+        // 常驻皮肤：输入结束只是回到「只有装饰」的状态，窗口留着继续画。
+        KillTimer(window_, 1);
+        KillTimer(window_, 2);
+        KillTimer(window_, 4);
+        exit_started_ = 0;
+        flashing_ = false;
+        stage_idle_ = true;
+        candidates_.clear();
+        code_.clear();
+        page_label_.clear();
+        layout_width_ = layout_height_ = 0;
+        border_start_ = stars_until_ = 0;
+        InvalidateRect(window_, nullptr, FALSE);
+        return;
+    }
     exit_started_ = 0;
     if (resize_echo_) resize_echo_->hide();
     flashing_ = false;
+    if (!skin_.stage) destroy_stage();
     if (window_) DestroyWindow(std::exchange(window_, nullptr));
     if (font_) DeleteObject(std::exchange(font_, nullptr));
     dpi_ = 0;
@@ -1007,11 +1092,13 @@ void CandidatePopup::refresh_skin() {
     // The shadow buffer is sized and shaded from the old palette; drop it so the
     // next frame rebuilds against the new border radius.
     shadow_buffer_.clear();
+    if (stage_window_) paint_stage();
     if (window_) InvalidateRect(window_, nullptr, FALSE);
 }
 
 void CandidatePopup::show(const std::string& code, const std::vector<std::wstring>& words, size_t page,
     const std::wstring& hint) {
+    if (stage_idle_) stage_idle_ = false;
     if (exit_started_ || flashing_) hide();
     GUITHREADINFO info{sizeof(info)};
     GetGUIThreadInfo(GetCurrentThreadId(), &info);
@@ -1147,8 +1234,27 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     layout_height_ = height;
     const int panel_width = resize_started_ ? std::min(maximum, std::max(width, resize_from_)) : width;
     effect_margin_ = particle_panel && effects_enabled_ ? scale(49, dpi) : 0;
-    const int window_width = panel_width + 2 * effect_margin_;
-    const int window_height = height + 2 * effect_margin_;
+    // stage 皮肤把窗口铺满虚拟屏幕：图层坐标就是屏幕坐标，面板自己决定落在哪。
+    int window_x = point.x;
+    int window_y = point.y;
+    int window_width = panel_width + 2 * effect_margin_;
+    int window_height = height + 2 * effect_margin_;
+    if (skin_.stage) {
+        // 舞台皮肤只决定面板落在哪：完全按皮肤给的屏幕坐标，不夹紧、不避让。
+        stage_origin_ = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+        stage_size_ = {std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN)),
+            std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN))};
+        const int want_x = skin_.panel_x >= 0 ? skin_.panel_x : point.x;
+        const int want_y = skin_.panel_y >= 0 ? skin_.panel_y : point.y + scale(7, dpi);
+        window_x = want_x - effect_margin_;
+        window_y = want_y - effect_margin_;
+        margin_left_ = margin_top_ = margin_right_ = margin_bottom_ = effect_margin_;
+        if (!stage_window_ && !high_contrast()) paint_stage();
+    } else {
+        margin_left_ = margin_top_ = effect_margin_;
+    }
+    margin_right_ = std::max(0, window_width - margin_left_ - panel_width);
+    margin_bottom_ = std::max(0, window_height - margin_top_ - height);
     const int radius = scale(2 * skin_.radius, dpi);
     if (particle_panel) SetWindowRgn(window_, nullptr, FALSE);
     else if (HRGN shape = radius > 0 ? CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
@@ -1161,22 +1267,26 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     SetWindowTextW(window_, description.c_str());
 
     const int gap = scale(7, dpi);
-    point.x -= effect_margin_;
-    point.y += gap - effect_margin_;
-    if (have_monitor) {
-        point.x = std::clamp(point.x, monitor.rcWork.left - effect_margin_, monitor.rcWork.right + effect_margin_ - window_width);
-        if (point.y + effect_margin_ + height > monitor.rcWork.bottom) point.y -= height + 2 * gap;
-        point.y = std::max(point.y, monitor.rcWork.top - effect_margin_);
+    if (!skin_.stage) {
+        point.x -= effect_margin_;
+        point.y += gap - effect_margin_;
+        if (have_monitor) {
+            point.x = std::clamp(point.x, monitor.rcWork.left - effect_margin_, monitor.rcWork.right + effect_margin_ - window_width);
+            if (point.y + effect_margin_ + height > monitor.rcWork.bottom) point.y -= height + 2 * gap;
+            point.y = std::max(point.y, monitor.rcWork.top - effect_margin_);
+        }
+        window_x = point.x;
+        window_y = point.y;
     }
+    const POINT panel_origin{window_x + margin_left_, window_y + margin_top_};
     if (particle_panel) {
-        const POINT panel_origin{point.x + effect_margin_, point.y + effect_margin_};
         if (opening || !effect_space_.cx) {
             effect_origin_ = panel_origin;
             effect_space_ = {std::max(maximum, scale(420, dpi)), std::max(height, scale(75, dpi))};
         }
         effect_offset_ = {effect_origin_.x - panel_origin.x, effect_origin_.y - panel_origin.y};
     }
-    SetWindowPos(window_, HWND_TOPMOST, point.x, point.y, window_width, window_height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(window_, HWND_TOPMOST, window_x, window_y, window_width, window_height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -1478,12 +1588,13 @@ bool CandidatePopup::present() {
     const double panel_opacity = high_contrast() ? 1.0 : (skin_.orbit ? 0.91 : 0.68);
     const auto frame_time = GetTickCount64();
     const double time = border_start_ ? double(frame_time - border_start_) : 0;
-    const int margin = effect_margin_;
-    const int panel_height = h - 2 * margin;
-    if (panel_height <= 0) return false;
-    RECT panel{0, 0, std::min(w - 2 * margin, layout_width_ ? layout_width_ : w), panel_height};
-    SetViewportOrgEx(base.dc, margin, margin, nullptr);
-    SetViewportOrgEx(ink.dc, margin, margin, nullptr);
+    const int left = margin_left_, top = margin_top_;
+    const int panel_height = h - top - margin_bottom_;
+    const int panel_ceiling = w - left - margin_right_;
+    if (panel_height <= 0 || panel_ceiling <= 0) return false;
+    RECT panel{0, 0, std::min(panel_ceiling, layout_width_ ? layout_width_ : panel_ceiling), panel_height};
+    SetViewportOrgEx(base.dc, left, top, nullptr);
+    SetViewportOrgEx(ink.dc, left, top, nullptr);
     if (exit_started_) {
         exit_particles(ink.dc, panel, dpi_, double(frame_time - exit_started_), star_seed_, star_renderer_);
         GdiFlush();
@@ -1507,11 +1618,11 @@ bool CandidatePopup::present() {
     const double start = std::clamp(reveal_start() / width_span, 0.0, 1.0);
     const int radius = std::min({scale(skin_.radius, dpi_), panel_width / 2, panel_height / 2});
     const int seam = std::clamp(static_cast<int>(code_bounds_.bottom) + scale(skin_.gap, dpi_), 1, std::max(1, panel_height - 2));
-    if (margin) {
+    if (left || top || margin_right_ || margin_bottom_) {
         const int shadow_radius = std::clamp(scale(3, dpi_), 2, 5);
         const int inset = radius + shadow_radius + 1;
-        const RECT interior{margin + inset, margin + inset,
-            margin + panel_width - inset, margin + panel_height - inset};
+        const RECT interior{left + inset, top + inset,
+            left + panel_width - inset, top + panel_height - inset};
         scatter_particle_shadow(ink.pixels, w, h, interior, shadow_radius, shadow_buffer_);
     }
     const int halo_reach = std::max(1, scale(13, dpi_));
@@ -1519,7 +1630,7 @@ bool CandidatePopup::present() {
     const int initial_width = reveal_start();
     const double early_reach = scale(15, dpi_) + std::min(1.0, time / 140.0) * scale(11, dpi_);
     for (int col = 0; col < w; ++col) {
-        const int x = col - margin;
+        const int x = col - left;
         const double border_ready = split ? cut_coverage(x / width_span, 0.94, time, skin_.border_reveal_ms) : 0;
         const Candidate* hit_column = nullptr;
         if (handler_) {
@@ -1540,7 +1651,7 @@ bool CandidatePopup::present() {
         const int rounding = corner > radius ? h : radius - static_cast<int>(std::sqrt(radius * radius - corner * corner));
 
         for (int row = 0; row < h; ++row) {
-            const int y = row - margin;
+            const int y = row - top;
             const size_t index = static_cast<size_t>(row) * w + col;
             const DWORD bg = base.pixels[index], fg = ink.pixels[index];
             const unsigned b = fg & 255, g = (fg >> 8) & 255, r = (fg >> 16) & 255;
@@ -1563,7 +1674,7 @@ bool CandidatePopup::present() {
             // Layered windows pass mouse input through fully transparent pixels.
             const unsigned hit_alpha = hit_column && y >= hit_column->bounds.top && y < hit_column->bounds.bottom ? 1 : 0;
             unsigned shadow = 0;
-            if (margin && (x < 0 || x >= panel_width || y < rounding || y >= panel_height - rounding)) {
+            if ((left || top) && (x < 0 || x >= panel_width || y < rounding || y >= panel_height - rounding)) {
                 const unsigned coverage = shadow_buffer_[index];
                 shadow = coverage * (255 - alpha) / 255;
             }
@@ -1585,8 +1696,8 @@ bool CandidatePopup::present() {
 }
 size_t CandidatePopup::hit_test(POINT point) const {
     if (exit_started_ || flashing_) return candidates_.size();
-    point.x -= effect_margin_;
-    point.y -= effect_margin_;
+    point.x -= margin_left_;
+    point.y -= margin_top_;
     for (size_t i = 0; i < candidates_.size(); ++i) {
         if (PtInRect(&candidates_[i].bounds, point)) return i;
     }

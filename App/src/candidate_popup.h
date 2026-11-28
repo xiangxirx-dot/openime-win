@@ -114,6 +114,18 @@ private:
     int layout_width_{}, layout_height_{};
     std::unique_ptr<CandidatePopup> resize_echo_;
     int effect_margin_{};
+    // 面板在窗口里的位置（stage 模式下四边不等，所以分开存）。
+    int margin_left_{}, margin_top_{}, margin_right_{}, margin_bottom_{};
+    // stage 皮肤在没输入时保留窗口，只画皮肤图层。
+    bool stage_idle_{};
+    // 舞台是整块虚拟屏幕，但窗口只盖住内容外接框；图层坐标按舞台尺寸换算。
+    SIZE stage_size_{};
+    POINT stage_origin_{};
+    // 常驻装饰是独立窗口：皮肤图层是静态画面，只在皮肤变化时重画一次。
+    HWND stage_window_{};
+    HBITMAP stage_bitmap_{};
+    void paint_stage();
+    void destroy_stage();
     SIZE effect_space_{};
     POINT effect_origin_{}, effect_offset_{};
     int resize_from_{};

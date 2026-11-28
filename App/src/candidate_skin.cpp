@@ -194,6 +194,10 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
     take("sparkles", skin.sparkles, 0, 256);
     take("orbit", skin.orbit, 0, 1);
     take("mist_motion", skin.mist_motion, 0, 1);
+    take("stage", skin.stage, 0, 1);
+    take("persistent", skin.persistent, 0, 1);
+    take("panel_x", skin.panel_x, -8000, 20000);
+    take("panel_y", skin.panel_y, -8000, 20000);
     palette_of("light_", skin.light);
     palette_of("dark_", skin.dark);
 
