@@ -3,6 +3,7 @@
 #include "choice.h"
 #include <d2d1.h>
 #include <wrl/client.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,6 +56,8 @@ public:
     // Reload active.openime-skin when its timestamp moved (skin authors edit the
     // file and keep typing; they should not have to restart the host app).
     void refresh_skin();
+    void set_stage_action(std::function<void(const std::string&)> action) { stage_action_ = std::move(action); }
+    LRESULT stage_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void set_effects(bool enabled) { allow_effects_ = enabled; }
     void warm_up_soon();
     void flash_text(const std::wstring& title, const std::wstring& detail, const char*);
@@ -126,6 +129,12 @@ private:
     HBITMAP stage_bitmap_{};
     void paint_stage();
     void destroy_stage();
+    // 舞台装饰的点击区域（屏幕坐标）与对应动作。
+    std::vector<std::pair<RECT, std::string>> stage_actions_;
+    std::vector<HWND> stage_hot_;
+    std::function<void(const std::string&)> stage_action_;
+    WNDPROC stage_previous_{};
+    bool run_stage_action(const std::string& action);
     SIZE effect_space_{};
     POINT effect_origin_{}, effect_offset_{};
     int resize_from_{};

@@ -1,4 +1,5 @@
 #include "candidate_popup.h"
+#include <cstdio>
 #include <filesystem>
 
 #include <algorithm>
@@ -904,72 +905,199 @@ void CandidatePopup::warm_up_soon() {
     if (warm_timer_) warm_owner = this;
 }
 
+namespace {
+LRESULT CALLBACK stage_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
+    auto* self = reinterpret_cast<CandidatePopup*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!self) return DefWindowProcW(window, message, wparam, lparam);
+    return self->stage_proc(window, message, wparam, lparam);
+}
+}  // namespace
+
 void CandidatePopup::destroy_stage() {
     if (stage_window_) DestroyWindow(std::exchange(stage_window_, nullptr));
     if (stage_bitmap_) DeleteObject(std::exchange(stage_bitmap_, nullptr));
+    stage_actions_.clear();
+    for (auto& hot : stage_hot_) if (hot) DestroyWindow(std::exchange(hot, nullptr));
+    stage_hot_.clear();
+    stage_previous_ = nullptr;
 }
 
 void CandidatePopup::paint_stage() {
     const int width = stage_size_.cx;
     const int height = stage_size_.cy;
     if (width <= 1 || height <= 1) return;
-    if (!stage_window_) {
-        stage_window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-                | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-            L"STATIC", L"", WS_POPUP, stage_origin_.x, stage_origin_.y, width, height, nullptr, nullptr,
-            reinterpret_cast<HINSTANCE>(GetModuleHandleW(nullptr)), nullptr);
-        if (!stage_window_) return;
-    }
-    if (stage_bitmap_) DeleteObject(std::exchange(stage_bitmap_, nullptr));
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    void* pixels = nullptr;
-    HDC screen = GetDC(nullptr);
-    HDC dc = CreateCompatibleDC(screen);
-    stage_bitmap_ = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
-    if (!stage_bitmap_ || !pixels) {
-        if (stage_bitmap_) DeleteObject(std::exchange(stage_bitmap_, nullptr));
+    const HINSTANCE instance = reinterpret_cast<HINSTANCE>(GetModuleHandleW(nullptr));
+    static const ATOM stage_class = []() -> ATOM {
+        WNDCLASSEXW info{};
+        info.cbSize = sizeof(info);
+        info.style = CS_HREDRAW | CS_VREDRAW;
+        info.lpfnWndProc = stage_window_proc;
+        info.hInstance = reinterpret_cast<HINSTANCE>(GetModuleHandleW(nullptr));
+        info.lpszClassName = L"OpenIMEStage";
+        return RegisterClassExW(&info);
+    }();
+    if (!stage_class) return;
+
+    // 把一组图层画进一个分层窗口：黑底画完按亮度反推 alpha，再一次性交给 DWM。
+    auto compose = [&](HWND window, HBITMAP& bitmap, POINT origin, SIZE size,
+                       const std::vector<SkinLayer>& layers) {
+        if (bitmap) DeleteObject(std::exchange(bitmap, nullptr));
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = size.cx;
+        info.bmiHeader.biHeight = -size.cy;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* pixels = nullptr;
+        HDC screen = GetDC(nullptr);
+        HDC dc = CreateCompatibleDC(screen);
+        bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        if (!bitmap || !pixels) {
+            if (bitmap) DeleteObject(std::exchange(bitmap, nullptr));
+            DeleteDC(dc);
+            ReleaseDC(nullptr, screen);
+            return;
+        }
+        HGDIOBJ previous = SelectObject(dc, bitmap);
+        const RECT canvas{stage_origin_.x - origin.x, stage_origin_.y - origin.y,
+            stage_origin_.x - origin.x + width, stage_origin_.y - origin.y + height};
+        fill(dc, RECT{0, 0, size.cx, size.cy}, RGB(0, 0, 0));
+        paint_layers(dc, canvas, layers, image_, image_size_, -1, {}, {});
+        GdiFlush();
+        auto* pixel = static_cast<DWORD*>(pixels);
+        for (int i = 0; i < size.cx * size.cy; ++i) {
+            const DWORD color = pixel[i];
+            const unsigned r = color & 0xFF;
+            const unsigned g = (color >> 8) & 0xFF;
+            const unsigned b = (color >> 16) & 0xFF;
+            // 图层里的 opacity 是 GDI 的暗淡而不是真 alpha，这里把亮度放大回可用的发光强度。
+            const unsigned alpha = std::min(255u, std::max({r, g, b}) * 3u);
+            if (!alpha) {
+                pixel[i] = 0;
+                continue;
+            }
+            pixel[i] = (alpha << 24) | (((b * alpha / 255) & 0xFF) << 16) | (((g * alpha / 255) & 0xFF) << 8)
+                | ((r * alpha / 255) & 0xFF);
+        }
+        POINT destination{origin.x, origin.y};
+        SIZE layered{size.cx, size.cy};
+        POINT source{0, 0};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(window, screen, &destination, &layered, dc, &source, 0, &blend, ULW_ALPHA);
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        SetWindowPos(window, HWND_TOPMOST, origin.x, origin.y, size.cx, size.cy,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SelectObject(dc, previous);
         DeleteDC(dc);
         ReleaseDC(nullptr, screen);
-        return;
+    };
+
+    // 静态装饰：整屏一块，永远点击穿透。
+    if (!stage_window_) {
+        const DWORD style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED
+            | WS_EX_TRANSPARENT;
+        stage_window_ = CreateWindowExW(style, L"OpenIMEStage", L"", WS_POPUP,
+            stage_origin_.x, stage_origin_.y, width, height, nullptr, nullptr, instance, this);
+        if (!stage_window_) return;
     }
-    HGDIOBJ previous = SelectObject(dc, stage_bitmap_);
-    const RECT canvas{0, 0, width, height};
-    fill(dc, canvas, RGB(0, 0, 0));
-    paint_layers(dc, canvas, skin_.layers, image_, image_size_, -1, {}, {});
-    GdiFlush();
-    // GDI 没有 alpha 通道，所以按亮度反推不透明度：黑底上的发光就是 alpha。
-    auto* pixel = static_cast<DWORD*>(pixels);
-    for (int i = 0; i < width * height; ++i) {
-        const DWORD color = pixel[i];
-        const unsigned r = color & 0xFF;
-        const unsigned g = (color >> 8) & 0xFF;
-        const unsigned b = (color >> 16) & 0xFF;
-        // 图层里的 opacity 是 GDI 的暗淡而不是真 alpha，这里把亮度放大回可用的发光强度。
-        const unsigned alpha = std::min(255u, std::max({r, g, b}) * 3u);
-        if (!alpha) {
-            pixel[i] = 0;
-            continue;
+    std::vector<SkinLayer> plain;
+    for (const auto& layer : skin_.layers) {
+        if (layer.action.empty()) plain.push_back(layer);
+    }
+    compose(stage_window_, stage_bitmap_, stage_origin_, {width, height}, plain);
+
+    // 带动作的装饰各自一块窗口：它自己就是可点的那块画面，点击落在透明处照样穿透。
+    stage_actions_.clear();
+    for (auto& hot : stage_hot_) if (hot) DestroyWindow(std::exchange(hot, nullptr));
+    stage_hot_.clear();
+    for (const auto& layer : skin_.layers) {
+        if (layer.action.empty()) continue;
+        RECT box{stage_origin_.x + MulDiv(layer.x, width, 10000),
+            stage_origin_.y + MulDiv(layer.y, height, 10000), 0, 0};
+        box.right = box.left + std::max<LONG>(1, MulDiv(layer.width, width, 10000));
+        box.bottom = box.top + std::max<LONG>(1, MulDiv(layer.height, height, 10000));
+        stage_actions_.emplace_back(box, layer.action);
+        HWND hot = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
+            L"OpenIMEStage", L"", WS_POPUP, box.left, box.top, box.right - box.left, box.bottom - box.top,
+            nullptr, nullptr, instance, this);
+        if (!hot) continue;
+        HBITMAP bitmap = nullptr;
+        compose(hot, bitmap, {box.left, box.top}, {box.right - box.left, box.bottom - box.top},
+            std::vector<SkinLayer>{layer});
+        if (bitmap) DeleteObject(bitmap);
+        stage_hot_.push_back(hot);
+    }
+}
+
+bool CandidatePopup::run_stage_action(const std::string& action) {
+    if (action == "settings") {
+        // 面板和 DLL 的相对位置会随部署方式变，按常见层级逐个试。
+        wchar_t path[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring base{path};
+        const auto cut = base.find_last_of(L"\\/");
+        if (cut != std::wstring::npos) base.erase(cut + 1);
+        const wchar_t* const suffixes[] = {L"..\\..\\..\\settings\\OpenIMESettings.exe",
+            L"..\\..\\settings\\OpenIMESettings.exe", L"..\\settings\\OpenIMESettings.exe",
+            L"settings\\OpenIMESettings.exe"};
+        for (const wchar_t* suffix : suffixes) {
+            const std::wstring candidate = base + suffix;
+            if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+            ShellExecuteW(nullptr, L"open", candidate.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return true;
         }
-        pixel[i] = (alpha << 24) | (((b * alpha / 255) & 0xFF) << 16) | (((g * alpha / 255) & 0xFF) << 8)
-            | ((r * alpha / 255) & 0xFF);
+        return false;
     }
-    POINT destination{stage_origin_.x, stage_origin_.y};
-    SIZE size{width, height};
-    POINT source{0, 0};
-    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(stage_window_, screen, &destination, &size, dc, &source, 0, &blend, ULW_ALPHA);
-    ShowWindow(stage_window_, SW_SHOWNOACTIVATE);
-    SetWindowPos(stage_window_, HWND_TOPMOST, stage_origin_.x, stage_origin_.y, width, height,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    SelectObject(dc, previous);
-    DeleteDC(dc);
-    ReleaseDC(nullptr, screen);
+    if (stage_action_) {
+        stage_action_(action);
+        return true;
+    }
+    return false;
+}
+
+LRESULT CandidatePopup::stage_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_LBUTTONDOWN) {
+        for (const auto& [box, action] : stage_actions_) {
+            const POINT origin = [&] { POINT p{0, 0}; ClientToScreen(window, &p); return p; }();
+            if (!PtInRect(&box, origin)) continue;
+            run_stage_action(action);
+            return 0;
+        }
+        return 0;
+    }
+    switch (message) {
+    case WM_NCHITTEST: {
+        // 只有贴着动作的装饰才吃点击，其余位置照旧穿透到下面的程序。
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        for (const auto& [box, action] : stage_actions_)
+            if (PtInRect(&box, point)) return HTCLIENT;
+        return HTTRANSPARENT;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lparam) == HTCLIENT) {
+            SetCursor(LoadCursor(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    case WM_LBUTTONDOWN: {
+        const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        for (const auto& [box, action] : stage_actions_) {
+            if (!PtInRect(&box, point)) continue;
+            run_stage_action(action);
+            return 0;
+        }
+        return 0;
+    }
+    default:
+        break;
+    }
+    return stage_previous_ ? CallWindowProcW(stage_previous_, window, message, wparam, lparam)
+        : DefWindowProcW(window, message, wparam, lparam);
 }
 
 void CandidatePopup::show(const std::string& code, const std::vector<pinyin::Choice>& choices,

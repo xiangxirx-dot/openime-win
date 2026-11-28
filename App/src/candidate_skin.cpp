@@ -104,13 +104,16 @@ bool palette(Fields& fields, std::string_view prefix, SkinPalette& out) {
 bool read_layer(std::string_view raw, SkinLayer& out) {
     if (raw.size() < 3 || raw.front() != '"' || raw.back() != '"') return false;
     raw = raw.substr(1, raw.size() - 2);
-    std::string_view tokens[7];
-    for (size_t i = 0; i < ARRAYSIZE(tokens); ++i) {
+    // 七段是基本形状，第八段可选：点了要执行的动作。
+    std::string_view tokens[8];
+    size_t count = 0;
+    while (count < ARRAYSIZE(tokens)) {
         const auto split = raw.find(',');
-        if ((split == raw.npos) != (i + 1 == ARRAYSIZE(tokens))) return false;
-        tokens[i] = raw.substr(0, split);
-        if (split != raw.npos) raw.remove_prefix(split + 1);
+        tokens[count++] = raw.substr(0, split);
+        if (split == raw.npos) break;
+        raw.remove_prefix(split + 1);
     }
+    if (count < 7 || count > 8) return false;
     if (tokens[0] == "rect") out.kind = SkinLayerKind::rectangle;
     else if (tokens[0] == "ellipse") out.kind = SkinLayerKind::ellipse;
     else if (tokens[0] == "image") out.kind = SkinLayerKind::image;
@@ -120,7 +123,8 @@ bool read_layer(std::string_view raw, SkinLayer& out) {
         && number(tokens[3], out.width, 1, 20000)
         && number(tokens[4], out.height, 1, 20000)
         && number(tokens[5], out.opacity, 0, 255)
-        && color(std::string("\"") + std::string(tokens[6]) + "\"", out.fill);
+        && color(std::string("\"") + std::string(tokens[6]) + "\"", out.fill)
+        && (count == 7 || ((out.action = std::string(tokens[7])), true));
 }
 CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string* report) {
     // A skin is a hand written file, so nothing here is fatal except unreadable

@@ -12,6 +12,8 @@ struct SkinLayer {
     SkinLayerKind kind;
     int x, y, width, height, opacity;
     COLORREF fill;
+    // 可选的第八段：点击这块装饰要做什么（settings / toggle / traditional）。
+    std::string action;
 };
 
 struct CandidateSkin {

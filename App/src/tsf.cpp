@@ -95,6 +95,19 @@ public:
         // Warm the popup's d2d device while the user is still idle; otherwise
         // the first keystroke pays ~150 ms for it.
         popup_.warm_up_soon();
+        // 皮肤里带动作的装饰图层被点中时回到这里：不抢焦点，只切自己的状态。
+        popup_.set_stage_action([this](const std::string& action) {
+            if (action == "toggle") {
+                chinese_ = !chinese_;
+                popup_.flash_text(chinese_ ? L"\u4e2d\u6587\u8f93\u5165" : L"\u82f1\u6587\u8f93\u5165",
+                    chinese_ ? L"\u4e2d" : L"\u82f1", chinese_ ? "cn" : "en");
+            } else if (action == "traditional") {
+                traditional_ = !traditional_;
+                pinyin::rime_set_option("traditional", traditional_);
+                popup_.flash_text(traditional_ ? L"\u7e41\u9ad4" : L"\u7b80\u4f53",
+                    traditional_ ? L"\u7e41" : L"\u7b80", "trad");
+            }
+        });
         // Apply the persisted defaults the settings app writes.
         traditional_ = pinyin::traditional_enabled();
         pinyin::rime_set_option("traditional", traditional_);

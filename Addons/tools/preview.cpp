@@ -85,6 +85,20 @@ bool save_screen_rect(RECT rect, const char* path) {
 }
 }
 
+static void pump(int milliseconds) {
+    // 候选框与舞台窗口都靠窗口消息驱动，没有消息泵就收不到鼠标与定时器。
+    const ULONGLONG end = GetTickCount64() + static_cast<ULONGLONG>(milliseconds);
+    MSG message{};
+    for (;;) {
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (GetTickCount64() >= end) break;
+        Sleep(4);
+    }
+}
+
 int main(int argc, char** argv) {
     log("start");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -127,7 +141,7 @@ int main(int argc, char** argv) {
         const ULONGLONG begin = GetTickCount64();
         SendMessageW(capture.window, WM_PAINT, 0, 0);
         frames.push_back(GetTickCount64() - begin);
-        Sleep(33);
+        pump(33);
     }
     char note[192]{};
     std::snprintf(note, sizeof(note), "anim cpu %llu ms / %zu frames = %.2f ms per frame",
@@ -139,7 +153,7 @@ int main(int argc, char** argv) {
         *std::max_element(frames.begin(), frames.end()));
     log(note);
 
-    Sleep(900);
+    pump(900);
     const ULONGLONG settle = GetTickCount64();
     SendMessageW(capture.window, WM_PAINT, 0, 0);
     std::snprintf(note, sizeof(note), "settled frame %llu ms", GetTickCount64() - settle);
@@ -147,7 +161,7 @@ int main(int argc, char** argv) {
 
     // Let the border reveal finish, then measure the steady state where the
     // baked border and the cached shadow are actually in play.
-    Sleep(2600);
+    pump(2600);
     std::vector<ULONGLONG> steady;
     steady.reserve(40);
     const ULONGLONG steady_cpu_begin = cpu_ms();
@@ -156,7 +170,7 @@ int main(int argc, char** argv) {
         const ULONGLONG begin = GetTickCount64();
         SendMessageW(capture.window, WM_PAINT, 0, 0);
         steady.push_back(GetTickCount64() - begin);
-        Sleep(33);
+        pump(33);
     }
     const ULONGLONG steady_span = GetTickCount64() - steady_begin;
     std::snprintf(note, sizeof(note), "steady cpu %llu ms / %zu frames = %.2f ms per frame",
@@ -168,10 +182,10 @@ int main(int argc, char** argv) {
         *std::max_element(steady.begin(), steady.end()));
     log(note);
 
-    Sleep(300);
+    pump(300);
     const ULONGLONG cpu_begin = cpu_ms();
     const ULONGLONG idle_begin = GetTickCount64();
-    Sleep(2000);
+    pump(2000);
     const ULONGLONG idle = GetTickCount64() - idle_begin;
     const ULONGLONG burnt = cpu_ms() - cpu_begin;
     std::snprintf(note, sizeof(note), "idle cpu %llu ms over %llu ms (%.1f%%)", burnt, idle, idle ? 100.0 * burnt / idle : 0.0);
