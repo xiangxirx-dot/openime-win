@@ -1,5 +1,6 @@
 #include "candidate_skin.h"
 #include <shlobj.h>
+#include <algorithm>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -47,11 +48,13 @@ bool parse(std::string_view body, Fields& fields) {
             value = string();
         } else {
             const size_t start = pos;
+            if (pos < body.size() && body[pos] == '-') ++pos;
             while (pos < body.size() && body[pos] >= '0' && body[pos] <= '9') ++pos;
             value = body.substr(start, pos - start);
             if (value.size() > 1 && value.front() == '0') return false;
         }
-        if (value.empty() || !fields.emplace(key.substr(1, key.size() - 2), value).second) return false;
+        if (value.empty()) return false;
+        fields.emplace(key.substr(1, key.size() - 2), value);
     } while (consume(','));
     if (!consume('}')) return false;
     skip();
@@ -62,6 +65,17 @@ bool number(std::string_view raw, int& out, int min, int max) {
     if (raw.empty()) return false;
     const auto result = std::from_chars(raw.data(), raw.data() + raw.size(), out);
     return result.ec == std::errc{} && result.ptr == raw.data() + raw.size() && out >= min && out <= max;
+}
+
+// Skin values are hand written, so out-of-range numbers are pulled back into
+// range instead of throwing the whole file away.
+bool number_clamped(std::string_view raw, int& out, int min, int max) {
+    if (raw.empty()) return false;
+    long long value = 0;
+    const auto result = std::from_chars(raw.data(), raw.data() + raw.size(), value);
+    if (result.ec != std::errc{} || result.ptr != raw.data() + raw.size()) return false;
+    out = static_cast<int>(std::clamp<long long>(value, min, max));
+    return true;
 }
 
 bool color(std::string_view raw, COLORREF& out) {
@@ -108,71 +122,160 @@ bool read_layer(std::string_view raw, SkinLayer& out) {
         && number(tokens[5], out.opacity, 0, 255)
         && color(std::string("\"") + std::string(tokens[6]) + "\"", out.fill);
 }
-CandidateSkin read_candidate_skin(const std::filesystem::path& file) {
-    std::ifstream input(file, std::ios::binary);
-    if (!input) return {};
-    std::string body(184001, '\0');
-    input.read(body.data(), static_cast<std::streamsize>(body.size()));
-    if (input.bad() || input.gcount() >= static_cast<std::streamsize>(body.size())) return {};
-
-    Fields fields;
-    if (!parse(std::string_view(body.data(), static_cast<size_t>(input.gcount())), fields)) return {};
+CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string* report) {
+    // A skin is a hand written file, so nothing here is fatal except unreadable
+    // JSON: bad values are clamped, unknown keys are ignored, missing keys keep
+    // the built-in default. Whatever was ignored is reported for the log.
+    std::vector<std::string> notes;
     CandidateSkin skin;
-    int version = 0;
-    const auto get = [&](const char* key, int& value, int min, int max) {
-        const auto it = fields.find(key);
-        if (it == fields.end() || !number(it->second, value, min, max)) return false;
-        fields.erase(it);
-        return true;
+    auto flush = [&](const char* status) {
+        if (!report) return;
+        std::string text = status;
+        for (const auto& note : notes) {
+            text += " | ";
+            text += note;
+        }
+        *report = std::move(text);
     };
+    std::ifstream input(file, std::ios::binary);
+    if (!input) {
+        flush("missing");
+        return skin;
+    }
+    std::string body(4u * 1024u * 1024u + 1u, '\0');
+    input.read(body.data(), static_cast<std::streamsize>(body.size()));
+    const std::streamsize got = input.gcount();
+    if (input.bad() || got >= static_cast<std::streamsize>(body.size())) {
+        notes.push_back("file larger than 4 MB, truncated");
+        body.resize(static_cast<size_t>(got));
+    }
+    Fields fields;
+    if (!parse(std::string_view(body.data(), static_cast<size_t>(got)), fields)) {
+        notes.push_back("not valid JSON");
+        flush("invalid");
+        return skin;
+    }
+
+    const auto take = [&](const char* key, int& value, int min, int max) {
+        const auto it = fields.find(key);
+        if (it == fields.end()) return;
+        int parsed = 0;
+        if (number_clamped(it->second, parsed, min, max)) value = parsed;
+        else notes.push_back(std::string(key) + " ignored");
+        fields.erase(it);
+    };
+    const auto palette_of = [&](std::string_view prefix, SkinPalette& out) {
+        const auto one = [&](const char* name, COLORREF& value) {
+            const auto it = fields.find(std::string(prefix) + name);
+            if (it == fields.end()) return;
+            COLORREF parsed{};
+            if (color(it->second, parsed)) value = parsed;
+            else notes.push_back(std::string(prefix) + name + " ignored");
+            fields.erase(it);
+        };
+        one("background", out.surface);
+        one("border", out.border);
+        one("text", out.primary);
+        one("muted_text", out.muted);
+        one("selected_text", out.accent);
+        one("selected_background", out.selected);
+        one("badge_background", out.badge);
+        one("badge_text", out.badge_text);
+    };
+
+    int version = 3;
+    take("version", version, 1, 3);
+    take("corner_radius", skin.radius, 0, 48);
+    take("padding", skin.padding, 4, 48);
+    take("candidate_gap", skin.gap, 2, 32);
+    take("max_width", skin.max_width, 200, 1920);
+    take("fade_ms", skin.fade_ms, 0, 2000);
+    take("border_reveal_ms", skin.border_reveal_ms, 0, 8000);
+    take("sparkles", skin.sparkles, 0, 256);
+    take("orbit", skin.orbit, 0, 1);
+    take("mist_motion", skin.mist_motion, 0, 1);
+    palette_of("light_", skin.light);
+    palette_of("dark_", skin.dark);
+
     const auto name = fields.find("name");
-    if (name == fields.end() || name->second.size() <= 2 || name->second.front() != '"') return {};
-    fields.erase(name);
-    if (!get("version", version, 1, 3) || !get("corner_radius", skin.radius, 0, 28)
-        || !get("padding", skin.padding, 8, 24) || !get("candidate_gap", skin.gap, 3, 16)
-        || !get("max_width", skin.max_width, 280, 960)
-        || !palette(fields, "light_", skin.light) || !palette(fields, "dark_", skin.dark)
-        ) return {};
-    if (version >= 2) {
-        if (!get("fade_ms", skin.fade_ms, 0, 350)) return {};
-        const auto image = fields.find("image_png");
-        if (image == fields.end() || image->second.size() < 2 || image->second.front() != '"') return {};
-        auto data = image->second.substr(1, image->second.size() - 2);
-        if (data.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != data.npos)
-            return {};
-        skin.image.assign(data);
+    if (name != fields.end()) fields.erase(name);
+
+    if (const auto image = fields.find("image_png"); image != fields.end()) {
+        const std::string_view raw = image->second;
+        if (raw.size() > 2 && raw.front() == '"' && raw.back() == '"') {
+            const std::string_view data = raw.substr(1, raw.size() - 2);
+            if (data.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\r\n") == data.npos)
+                skin.image.assign(data);
+            else
+                notes.push_back("image_png ignored (not base64)");
+        } else {
+            notes.push_back("image_png ignored (not a string)");
+        }
         fields.erase(image);
     }
-    if (version == 3) {
-        if (fields.contains("border_reveal_ms") && !get("border_reveal_ms", skin.border_reveal_ms, 0, 2500)) return {};
-        if (fields.contains("sparkles") && !get("sparkles", skin.sparkles, 0, 64)) return {};
-        if (fields.contains("orbit") && !get("orbit", skin.orbit, 0, 1)) return {};
-        if (fields.contains("mist_motion") && !get("mist_motion", skin.mist_motion, 0, 1)) return {};
-        if (skin.mist_motion && (!skin.orbit || skin.image.empty())) return {};
-        int count = 0;
-        if (!get("layer_count", count, 0, 32)) return {};
-        for (int index = 0; index < count; ++index) {
-            const auto key = "layer_" + std::to_string(index);
-            const auto item = fields.find(key);
-            SkinLayer layer{};
-            if (item == fields.end() || !read_layer(item->second, layer)
-                || (layer.kind == SkinLayerKind::image && skin.image.empty())) return {};
-            skin.layers.push_back(layer);
-            fields.erase(item);
+
+    int count = 0;
+    take("layer_count", count, 0, 64);
+    for (int index = 0; index < count; ++index) {
+        const auto key = "layer_" + std::to_string(index);
+        const auto item = fields.find(key);
+        SkinLayer layer{};
+        if (item == fields.end()) {
+            notes.push_back(key + " missing");
+            continue;
         }
+        if (read_layer(item->second, layer) && (layer.kind != SkinLayerKind::image || !skin.image.empty()))
+            skin.layers.push_back(layer);
+        else
+            notes.push_back(key + " ignored");
+        fields.erase(item);
     }
-    if (!fields.empty()) return {};
+    if (skin.mist_motion && (!skin.orbit || skin.image.empty())) {
+        notes.push_back("mist_motion needs orbit=1 and image_png, switched off");
+        skin.mist_motion = 0;
+    }
+
+    // Unknown keys are how people annotate their own skins; keep them harmless.
+    int unknown = 0;
+    for (const auto& field : fields) {
+        if (unknown++ == 3) {
+            notes.push_back("...");
+            break;
+        }
+        notes.push_back("unknown key: " + std::string(field.first));
+    }
+    flush(version >= 3 ? "ok" : "ok (older version)");
     return skin;
 }
 
 }
 
-CandidateSkin load_candidate_skin() {
+namespace {
+std::filesystem::path skin_path() {
     PWSTR folder = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder))) return {};
     const std::filesystem::path directory(folder);
     CoTaskMemFree(folder);
-    return read_candidate_skin(directory / L"OpenIME" / L"active.openime-skin");
+    return directory / L"OpenIME" / L"active.openime-skin";
+}
+
+void write_note(const std::string& text) {
+    const std::filesystem::path file = skin_path().parent_path() / L"skin.log";
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (out) out << text << "\n";
+}
+}
+
+std::wstring candidate_skin_file() {
+    return skin_path().wstring();
+}
+
+CandidateSkin load_candidate_skin(std::string* report) {
+    std::string text;
+    const CandidateSkin skin = read_candidate_skin(skin_path(), &text);
+    write_note(text);
+    if (report) *report = std::move(text);
+    return skin;
 }
 
 

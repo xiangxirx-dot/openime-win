@@ -4,6 +4,9 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string_view>
 #include <tuple>
 
@@ -37,6 +40,110 @@ constexpr auto profile = L"Software\\XiangLocalPinyinSmokeTest\\WordFrequency";
 constexpr auto profile = L"Software\\XiangLocalPinyin\\WordFrequency";
 
 #endif
+
+// ---------------------------------------------------------------------------
+// 用户词表（扩充词库）
+//
+// 一行一条：# 开头为注释，字段用制表符分隔
+//     词 <TAB> 编码 [<TAB> 权重]
+// 编码写全拼（nihaoshijie），空格会被忽略；权重默认 100，越大越靠前。
+// 文件放在 %LOCALAPPDATA%\OpenIME\phrases.txt，改完不用重启输入法，
+// 每次取候选都会比对修改时间，变了就重新读。
+// ---------------------------------------------------------------------------
+struct Phrase { std::wstring word; std::string code; double weight; };
+
+std::vector<Phrase> g_phrases;
+std::filesystem::file_time_type g_phrases_stamp{};
+bool g_phrases_loaded = false;
+
+std::filesystem::path phrases_file() {
+    if (const DWORD size = GetEnvironmentVariableW(L"OPENIME_PHRASES", nullptr, 0)) {
+        std::wstring value(size, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(L"OPENIME_PHRASES", value.data(), size);
+        if (copied > 0 && copied < size) {
+            value.resize(copied);
+            return std::filesystem::path(value);
+        }
+    }
+    std::wstring base(MAX_PATH, L'\0');
+    const DWORD copied = GetEnvironmentVariableW(L"LOCALAPPDATA", base.data(), MAX_PATH);
+    if (copied == 0 || copied >= MAX_PATH) return {};
+    base.resize(copied);
+    return std::filesystem::path(base) / L"OpenIME" / L"phrases.txt";
+}
+
+// 词表是 UTF-8；std::wstring(bytes.begin(), bytes.end()) would take one wchar
+// per byte and turn every 汉字 into mojibake.
+std::wstring widen(const std::string& utf8) {
+    if (utf8.empty()) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring wide(static_cast<size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), size);
+    return wide;
+}
+
+std::string trim_ascii(std::string text) {
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r')) text.pop_back();
+    size_t head = 0;
+    while (head < text.size() && (text[head] == ' ' || text[head] == '\t')) ++head;
+    return text.substr(head);
+}
+
+void parse_phrases(const std::string& body, std::vector<Phrase>& out) {
+    size_t start = 0;
+    while (start <= body.size()) {
+        const size_t end = body.find('\n', start);
+        std::string line = body.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        start = (end == std::string::npos) ? body.size() + 1 : end + 1;
+        line = trim_ascii(std::move(line));
+        if (line.empty() || line[0] == '#') continue;
+        const size_t tab = line.find('\t');
+        const std::string word = trim_ascii(line.substr(0, tab));
+        if (word.empty()) continue;
+        std::string code;
+        double weight = 100.0;
+        if (tab != std::string::npos) {
+            const std::string rest = trim_ascii(line.substr(tab + 1));
+            const size_t tab2 = rest.find('\t');
+            code = trim_ascii(rest.substr(0, tab2));
+            if (tab2 != std::string::npos) {
+                const std::string tail = trim_ascii(rest.substr(tab2 + 1));
+                if (!tail.empty()) {
+                    char* stop = nullptr;
+                    const double parsed = std::strtod(tail.c_str(), &stop);
+                    if (stop && stop != tail.c_str() && parsed > 0 && parsed <= 100000) weight = parsed;
+                }
+            }
+        }
+        std::string clean;
+        for (const char c : code) {
+            if (c == ' ' || c == '\'') continue;
+            clean.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+        }
+        if (clean.empty()) continue;
+        out.push_back({widen(word), clean, weight});
+    }
+}
+
+void refresh_phrases() {
+    const std::filesystem::path file = phrases_file();
+    if (file.empty()) return;
+    std::error_code error;
+    const auto stamp = std::filesystem::last_write_time(file, error);
+    if (error) {
+        if (g_phrases_loaded) { g_phrases.clear(); g_phrases_loaded = false; }
+        return;
+    }
+    if (g_phrases_loaded && stamp == g_phrases_stamp) return;
+    g_phrases.clear();
+    g_phrases_loaded = true;
+    g_phrases_stamp = stamp;
+    std::ifstream input(file, std::ios::binary);
+    if (!input) return;
+    const std::string body((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    parse_phrases(body, g_phrases);
+}
 
 DWORD frequency(HKEY key, const wchar_t* word) {
     DWORD count = 0, bytes = sizeof(count);
@@ -182,6 +289,27 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
     HKEY key = nullptr;
     if (personalized) RegOpenKeyExW(HKEY_CURRENT_USER, profile, 0, KEY_QUERY_VALUE, &key);
     auto rich = rime_choices(code);
+    refresh_phrases();
+    if (!g_phrases.empty()) {
+        auto seen = [&result](const std::wstring& word) {
+            return std::any_of(result.begin(), result.end(),
+                [&word](const Choice& choice) { return choice.word == word; });
+        };
+        std::vector<std::pair<double, const Phrase*>> hits;
+        for (const auto& phrase : g_phrases) {
+            int tier = 2;
+            if (phrase.code == code) tier = 0;
+            else if (code.size() >= 2 && phrase.code.starts_with(code)) tier = 1;
+            else continue;
+            hits.emplace_back(tier * 1000.0 - phrase.weight, &phrase);
+        }
+        std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& hit : hits) {
+            if (seen(hit.second->word)) continue;
+            result.push_back({hit.second->word, {}, -1});
+            if (result.size() == 90) break;
+        }
+    }
     if (!rich.empty()) {
         auto boost_of = [key](const std::wstring& word) {
             return key ? std::min(3.0, 1.25 * std::log2(1.0 + frequency(key, word.c_str()))) : 0.0;
@@ -259,6 +387,18 @@ Resolution commit(const std::string& raw, const Choice& choice) {
     Resolution resolved = rime_resolve(expand(raw), choice.index);
     if (resolved.text.empty()) resolved.text = choice.word;
     return resolved;
+}
+
+size_t user_phrases() {
+    refresh_phrases();
+    return g_phrases.size();
+}
+
+bool reload_user_phrases() {
+    g_phrases_loaded = false;
+    g_phrases_stamp = {};
+    refresh_phrases();
+    return true;
 }
 
 bool learn(const std::wstring& word) {

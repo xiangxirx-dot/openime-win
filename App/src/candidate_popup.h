@@ -52,11 +52,15 @@ public:
     void show(const std::string& code, const std::vector<std::wstring>& words, size_t page, const std::wstring& hint = {});
     void show(const std::string& code, const std::vector<pinyin::Choice>& choices, size_t page, const std::wstring& hint = {});
     void hide(bool animate = false);
+    // Reload active.openime-skin when its timestamp moved (skin authors edit the
+    // file and keep typing; they should not have to restart the host app).
+    void refresh_skin();
     void set_effects(bool enabled) { allow_effects_ = enabled; }
     void warm_up_soon();
     void flash_text(const std::wstring& title, const std::wstring& detail, const char*);
     void flash_mode(bool chinese);
     size_t first_index() const { return first_index_; }
+    long long skin_stamp_ = -1;
     size_t visible_count() const { return candidates_.size(); }
     size_t page() const { return page_; }
     size_t page_count() const { return page_count_; }

@@ -32,7 +32,13 @@ struct CandidateSkin {
     std::vector<SkinLayer> layers;
 };
 
-CandidateSkin load_candidate_skin();
+// Loads %LOCALAPPDATA%\OpenIME\active.openime-skin. Bad values are clamped and
+// unknown keys ignored, so a half-finished skin still renders. `report` receives
+// a one-line status ("ok", "invalid", "missing", plus what was ignored).
+CandidateSkin load_candidate_skin(std::string* report = nullptr);
+// Where that file lives; the popup watches its timestamp so a skin edit shows up
+// without restarting the app that is typing.
+std::wstring candidate_skin_file();
 
 
 

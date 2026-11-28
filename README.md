@@ -120,10 +120,11 @@ Direct2D 的设备在切到输入法时于空闲消息上预热（`CandidatePopu
 | 繁体输出 | 同上的 `traditional` |
 | 皮肤 | 选中的文件复制成 `%LOCALAPPDATA%\OpenIME\active.openime-skin`，并记下 `skin` |
 | 清空词频 | 删除 `HKCU\Software\XiangLocalPinyin\WordFrequency` |
+| 打开皮肤目录 / 导入自造词 | 打开 `skins\`；把选中的词表追加进 `%LOCALAPPDATA%\OpenIME\phrases.txt` |
 
 改动不需要重启系统，但**正在运行的应用不会热加载**：关掉再打开那个应用（或重新激活它）才会用新设置。
 
-面板按 880×632 DIP 绘制、不可缩放；启动时按显示器工作区整体缩放（200% 屏上约 1.96×），保证四张卡和页脚都在屏幕内。截图和排版回归用离屏模式：
+面板按 880×678 DIP 绘制、不可缩放；启动时按显示器工作区整体缩放（200% 屏上约 1.96×），保证四张卡和页脚都在屏幕内。截图和排版回归用离屏模式：
 
 ```
 settings\OpenIMESettings.exe --shot settings\panel.bmp
@@ -131,6 +132,61 @@ settings\OpenIMESettings.exe --shot settings\panel.bmp --press 12
 ```
 
 `--shot` 把界面画进一个 DIB 而不是窗口，所以不受当前前台窗口遮挡影响；`--press <编号>` 在渲染前多走一次点击，用来验证控件真的写进了注册表（编号见 `settings.cpp` 顶部的 `kSchemeBase` / `kAnimations` 等常量）。
+
+### 自己做皮肤
+
+皮肤就是一个 `skins\*.openime-skin` 文件，内容是 UTF-8 的 JSON 对象。放进去以后在面板里点一下就能用；**正在打开的候选框会在下次弹出时自动重载**，改颜色不用重启任何程序。
+
+```json
+{
+  "name": "我的皮肤",
+  "version": 3,
+  "corner_radius": 18,
+  "padding": 14,
+  "candidate_gap": 8,
+  "max_width": 640,
+  "light_background": "#ffffffee",
+  "light_border":   "#7c3aedff",
+  "light_text":     "#1f2937ff",
+  "light_muted":    "#6b7280ff",
+  "dark_background":"#14121fee",
+  "dark_border":    "#a855f7ff",
+  "dark_text":      "#f5f3ffff",
+  "dark_muted":     "#9ca3afff",
+  "fade_ms": 120,
+  "border_reveal_ms": 1100,
+  "sparkles": 60,
+  "orbit": 1,
+  "mist_motion": 1,
+  "image_png": "<base64 of a PNG>",
+  "layer_count": 1,
+  "layer_0": "image,0,0,640,140,200,#000000"
+}
+```
+
+规则有意做得宽松：
+
+- 没写的字段用默认值，写错的字段被夹到合法范围（`corner_radius: 999` 会变成 48），不会整份失效。
+- 不认识的键只记一条日志，不影响加载——可以给自己的皮肤写 `"my_note": "..."` 当注释。
+- 只有 JSON 语法错误才算失败，这时候继续用上一套皮肤。
+- 加载结果写在 `%LOCALAPPDATA%\OpenIME\skin.log`，例如 `ok | unknown key: my_note`。
+- `image_png` 是整张底图（base64），配合 `layer_N` 摆位置；`mist_motion` 需要同时开 `orbit` 且有 `image_png`，否则自动降级为 0。
+
+### 扩充词库
+
+自造词表是 `%LOCALAPPDATA%\OpenIME\phrases.txt`（面板「导入自造词」会往里追加），一行一条：
+
+```
+# 词<TAB>全拼编码<TAB>权重（权重可省略，默认 200）
+输入法测试	shurufaceshi	900
+自定义皮肤	zidingyipifu	800
+```
+
+- 编码写全拼；双拼输入时引擎会先展开成全拼再匹配，所以两种输入法共用一张词表。
+- 权重越大排得越前；编码完全相等的排在前缀匹配之前。
+- 文件改动会被自动察觉（比修改时间），不用重启。
+- 例表见 `docs/phrases.example.txt`。
+
 
 ## English
 

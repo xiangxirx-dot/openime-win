@@ -23,4 +23,8 @@ bool traditional_enabled();
 bool set_traditional(bool enabled);
 bool animations_enabled();
 bool set_animations(bool enabled);
+// 用户词表（%LOCALAPPDATA%\\OpenIME\\phrases.txt）：条数与强制重读。
+// 文件改动会被自动发现，这两个接口给自检和面板用。
+size_t user_phrases();
+bool reload_user_phrases();
 }

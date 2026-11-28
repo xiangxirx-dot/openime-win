@@ -1,4 +1,5 @@
 #include "candidate_popup.h"
+#include <filesystem>
 
 #include <algorithm>
 #include <atomic>
@@ -988,6 +989,27 @@ void CandidatePopup::start_resize_echo() {
     }
     SetWindowPos(echo.window_, HWND_TOPMOST, old.left, old.top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
+void CandidatePopup::refresh_skin() {
+    const std::wstring file = candidate_skin_file();
+    if (file.empty()) return;
+    std::error_code error;
+    const auto stamp = std::filesystem::last_write_time(file, error);
+    const long long value = error ? -1 : static_cast<long long>(stamp.time_since_epoch().count());
+    if (value == skin_stamp_) return;
+    skin_stamp_ = value;
+    std::string report;
+    skin_ = load_candidate_skin(&report);
+    if (image_) {
+        DeleteObject(image_);
+        image_ = nullptr;
+    }
+    if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
+    // The shadow buffer is sized and shaded from the old palette; drop it so the
+    // next frame rebuilds against the new border radius.
+    shadow_buffer_.clear();
+    if (window_) InvalidateRect(window_, nullptr, FALSE);
+}
+
 void CandidatePopup::show(const std::string& code, const std::vector<std::wstring>& words, size_t page,
     const std::wstring& hint) {
     if (exit_started_ || flashing_) hide();
@@ -1008,7 +1030,8 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
 
     const bool opening = !window_;
     if (opening) {
-        skin_ = load_candidate_skin();
+        skin_stamp_ = -1;
+        refresh_skin();
         if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
         window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
             L"STATIC", L"", WS_POPUP, point.x, point.y, 0, 0, nullptr, nullptr, nullptr, nullptr);

@@ -5,6 +5,7 @@
 #include <msctf.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -189,6 +190,33 @@ int main(int argc, char** argv) {
             // Paging only works if one keystroke yields more rows than a page
             // holds, and every row keeps a distinct global index so the row you
             // click is the row rime resolves.
+            // 用户词表：写一份临时词表，确认自造词排在 rime 候选之前，
+            // 并且前缀输入也能命中（"ziz" 应该给出「自造词」）。
+            {
+                wchar_t temp[MAX_PATH]{};
+                GetTempPathW(MAX_PATH, temp);
+                const std::wstring path = std::wstring(temp) + L"openime-phrases-smoke.txt";
+                {
+                    std::ofstream out(path, std::ios::binary);
+                    out << "# \u6d4b\u8bd5\u7528\u7684\u4e34\u65f6\u8bcd\u8868\n";
+                    out << "\u6d4b\u8bd5\u8bcd\u8868\tniceshi\t500\n";
+                    out << "\u81ea\u9020\u8bcd\tzizao\t300\n";
+                    out << "\n";
+                }
+                SetEnvironmentVariableW(L"OPENIME_PHRASES", path.c_str());
+                pinyin::reload_user_phrases();
+                require(pinyin::user_phrases() == 2, "user phrase count");
+                const auto exact = pinyin::candidates("niceshi", false);
+                require(!exact.empty() && exact.front().word == L"\u6d4b\u8bd5\u8bcd\u8868",
+                    "user phrase wins exact code");
+                const auto prefix = pinyin::candidates("ziz", false);
+                require(!prefix.empty() && prefix.front().word == L"\u81ea\u9020\u8bcd",
+                    "user phrase by prefix");
+                DeleteFileW(path.c_str());
+                SetEnvironmentVariableW(L"OPENIME_PHRASES", nullptr);
+                pinyin::reload_user_phrases();
+                require(pinyin::user_phrases() == 0, "user phrase table released");
+            }
             const auto long_run = pinyin::candidates("gonggongjiaotong");
             require(long_run.size() > 9, "multi-page candidate list");
             for (size_t i = 0; i < long_run.size(); ++i)

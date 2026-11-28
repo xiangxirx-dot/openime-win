@@ -12,5 +12,5 @@ if not defined VCToolsInstallDir (
 where cl >nul 2>&1 || exit /b 1
 cl /nologo /std:c++20 /utf-8 /W4 /EHsc /O2 /MT /DNOMINMAX /DUNICODE /D_UNICODE /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00 ^
    settings.cpp ..\App\src\shuangpin.cpp /I..\App\src /Fe:OpenIMESettings.exe ^
-   /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:settings.manifest /MANIFESTUAC:"level='asInvoker' uiAccess='false'" advapi32.lib user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib shell32.lib ole32.lib uuid.lib || exit /b 1
+   /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:settings.manifest /MANIFESTUAC:"level='asInvoker' uiAccess='false'" advapi32.lib user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib || exit /b 1
 echo settings panel ok

@@ -1,0 +1,4 @@
+# 自造词表示例：一行一条，词<TAB>全拼编码<TAB>权重（权重可省略）
+输入法测试	shurufaceshi	900
+自定义皮肤	zidingyipifu	800
+词库扩充	cikukuochong	700

@@ -13,8 +13,11 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
+#include <commdlg.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -44,6 +47,8 @@ enum Id {
     kTraditional = 21,
     kClearWords = 30,
     kOpenDir = 31,
+    kOpenSkins = 32,
+    kImportWords = 33,
     kReregister = 32,
 };
 
@@ -222,6 +227,8 @@ int word_count() {
     return static_cast<int>(values);
 }
 
+int count_phrases();
+
 struct Ui {
     ID2D1HwndRenderTarget* hwnd{};
     ID2D1RenderTarget* target{};
@@ -246,6 +253,8 @@ struct Ui {
     std::wstring skin;
     std::vector<Skin> skins;
     int words{};
+    int phrases{};            // 自造词条数（phrases.txt）
+    std::wstring status;      // 最近一次操作的反馈
 
     bool inside(const D2D1_RECT_F& r) const {
         return mouse_x >= r.left && mouse_x <= r.right && mouse_y >= r.top && mouse_y <= r.bottom;
@@ -273,6 +282,7 @@ void reload(Ui& ui) {
     ui.skin = settings_string(L"skin");
     // Nothing chosen yet: name whatever is deployed, so the list shows it as active.
     if (ui.skin.empty()) ui.skin = skin_name(app_dir() + L"\\" + kActiveSkin);
+    ui.phrases = count_phrases();
     ui.skins = find_skins();
     std::sort(ui.skins.begin(), ui.skins.end(),
         [](const Skin& a, const Skin& b) { return a.label < b.label; });
@@ -409,7 +419,7 @@ int hit_test(const Ui& ui, float x, float y) {
 // One place for the design size: the window, the offline renderer and the
 // layout all read these, so the panel can never be laid out taller than it is.
 constexpr float kPanelWidth = 880.0f;
-constexpr float kPanelHeight = 632.0f;
+constexpr float kPanelHeight = 678.0f;
 
 // Device pixels per design unit. The design box has to fit the work area too,
 // otherwise a 200% monitor clips the bottom cards no matter what the DPI says.
@@ -486,19 +496,25 @@ void paint(Ui& ui) {
 
     // ---- \u8bcd\u9891
     card(ui, brushes, 24, 418, 832, 84, L"\u8bcd\u9891\u5b66\u4e60");
-    label(ui, brushes.text, L"\u5df2\u5b66\u4e60 " + std::to_wstring(ui.words) + L" \u4e2a\u8bcd\u6761",
-        D2D1::RectF(48, 460, 500, 486), ui.body);
+    label(ui, brushes.text,
+        L"\u5df2\u5b66\u4e60 " + std::to_wstring(ui.words) + L" \u4e2a\u8bcd\u6761 \u00b7 \u81ea\u9020\u8bcd "
+            + std::to_wstring(ui.phrases) + L" \u6761",
+        D2D1::RectF(48, 460, 620, 486), ui.body);
     button(ui, brushes, kClearWords, D2D1::RectF(660, 452, 800, 488), L"\u6e05\u7a7a\u8bcd\u9891", false);
 
     // ---- \u7ef4\u62a4
-    card(ui, brushes, 24, 510, 832, 88, L"\u7ef4\u62a4");
+    card(ui, brushes, 24, 510, 832, 132, L"\u7ef4\u62a4");
     button(ui, brushes, kOpenDir, D2D1::RectF(48, 540, 208, 576), L"\u6253\u5f00\u6570\u636e\u76ee\u5f55", false);
-    label(ui, brushes.muted, L"\u76ae\u80a4\u3001\u65e5\u5fd7\u3001\u5b57\u5178\u90fd\u5728\u8fd9\u91cc",
-        D2D1::RectF(224, 546, 560, 572), ui.caption);
+    button(ui, brushes, kOpenSkins, D2D1::RectF(48, 584, 208, 620), L"\u6253\u5f00\u76ae\u80a4\u76ee\u5f55", false);
+    button(ui, brushes, kImportWords, D2D1::RectF(224, 584, 384, 620), L"\u5bfc\u5165\u81ea\u9020\u8bcd", false);
+    label(ui, brushes.muted, L"\u76ae\u80a4\u3001\u65e5\u5fd7\u3001\u5b57\u5178\u90fd\u5728\u6570\u636e\u76ee\u5f55\u91cc",
+        D2D1::RectF(224, 546, 700, 572), ui.caption);
+    if (!ui.status.empty())
+        label(ui, brushes.accent, ui.status, D2D1::RectF(400, 590, 832, 616), ui.caption);
 
     label(ui, brushes.muted,
         L"\u6539\u52a8\u5728\u4e0b\u4e00\u4e2a\u65b0\u6fc0\u6d3b\u7684\u5e94\u7528\u4e2d\u751f\u6548 \u00b7 Ctrl+Shift+D \u5207\u6362\u5168\u62fc/\u53cc\u62fc \u00b7 Ctrl+Shift+S \u8f6e\u6362\u65b9\u6848",
-        D2D1::RectF(24, 604, 856, 626), ui.caption);
+        D2D1::RectF(24, 650, 856, 672), ui.caption);
 
     const HRESULT hr = rt->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET && ui.hwnd) {
@@ -550,6 +566,92 @@ void create_formats(Ui& ui) {
     ui.tile_sub = make_format(family, DWRITE_FONT_WEIGHT_NORMAL, 11.5f);
 }
 
+std::wstring phrases_file() {
+    return app_dir() + L"\\phrases.txt";
+}
+
+// 自造词表是一行一条的纯文本：# 注释、空行忽略，其余按「词<TAB>编码<TAB>权重」。
+int count_phrases() {
+    std::ifstream input(std::filesystem::path(phrases_file()), std::ios::binary);
+    if (!input) return 0;
+    int lines = 0;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        ++lines;
+    }
+    return lines;
+}
+
+bool import_phrases(HWND owner, int& added, std::wstring& message) {
+    wchar_t file[MAX_PATH]{};
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = L"\u8bcd\u8868 (*.txt)\0*.txt\0\u6240\u6709\u6587\u4ef6\0*.*\0\0";
+    dialog.lpstrFile = file;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrTitle = L"\u9009\u62e9\u81ea\u9020\u8bcd\u8868";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (!GetOpenFileNameW(&dialog)) return false;
+
+    std::ifstream input(std::filesystem::path(file), std::ios::binary);
+    if (!input) {
+        message = L"\u65e0\u6cd5\u6253\u5f00\u8be5\u6587\u4ef6";
+        return true;
+    }
+    std::string existing;
+    if (std::ifstream previous{std::filesystem::path(phrases_file()), std::ios::binary})
+        existing.assign((std::istreambuf_iterator<char>(previous)), std::istreambuf_iterator<char>());
+    std::ofstream output(std::filesystem::path(phrases_file()), std::ios::binary | std::ios::app);
+    if (!output) {
+        message = L"\u65e0\u6cd5\u5199\u5165\u8bcd\u8868";
+        return true;
+    }
+    if (existing.empty()) {
+        output << "# \u81ea\u9020\u8bcd\u8868\uff1a\u4e00\u884c\u4e00\u6761\uff0c"
+                  "\u300c\u8bcd<TAB>\u5168\u62fc\u7f16\u7801<TAB>\u6743\u91cd\u300d\uff0c"
+                  "\u6743\u91cd\u53ef\u7701\u7565\u3002\n";
+    }
+    added = 0;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        std::string word, code, weight;
+        size_t pos = 0;
+        std::string fields[3];
+        for (int index = 0; index < 3 && pos <= line.size(); ++index) {
+            size_t split = line.find('\t', pos);
+            if (split == std::string::npos) split = line.find(' ', pos);
+            fields[index] = line.substr(pos, split == std::string::npos ? std::string::npos : split - pos);
+            if (split == std::string::npos) break;
+            pos = split + 1;
+            while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+        }
+        word = fields[0];
+        code = fields[1];
+        weight = fields[2];
+        if (word.empty() || code.empty()) continue;
+        std::string clean;
+        for (const char c : code) {
+            if (c == ' ' || c == '\'' || c == '\r') continue;
+            if (c >= 'A' && c <= 'Z') clean.push_back(static_cast<char>(c - 'A' + 'a'));
+            else if (c >= 'a' && c <= 'z' || c == ';') clean.push_back(c);
+        }
+        if (clean.empty()) continue;
+        if (!weight.empty() && weight.find_first_not_of("0123456789.") != std::string::npos) weight.clear();
+        const std::string entry = word + "\t" + clean + "\t" + (weight.empty() ? "200" : weight);
+        if (existing.find(word + "\t" + clean) != std::string::npos) continue;
+        output << entry << "\n";
+        existing += entry + "\n";
+        ++added;
+    }
+    message = added ? L"\u5df2\u5bfc\u5165 " + std::to_wstring(added) + L" \u6761"
+                    : L"\u6ca1\u6709\u65b0\u8bcd\u53ef\u5bfc\u5165";
+    return true;
+}
+
 void act(Ui& ui, int id, HWND hwnd) {
     if (id == kModeFull) {
         ui.shuangpin = false;
@@ -580,6 +682,17 @@ void act(Ui& ui, int id, HWND hwnd) {
     } else if (id == kOpenDir) {
         CreateDirectoryW(app_dir().c_str(), nullptr);
         ShellExecuteW(nullptr, L"open", app_dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (id == kOpenSkins) {
+        const std::wstring folder = exe_dir() + L"\\..\\skins";
+        ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (id == kImportWords) {
+        CreateDirectoryW(app_dir().c_str(), nullptr);
+        int added = 0;
+        std::wstring message;
+        if (import_phrases(hwnd, added, message)) {
+            ui.phrases = count_phrases();
+            ui.status = message;
+        }
     }
     InvalidateRect(hwnd, nullptr, FALSE);
 }
@@ -676,7 +789,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
 // without fighting whatever window happens to be on top of the screen.
 bool render_shot(const std::wstring& path, int press) {
     const int width = 880;
-    const int height = 632;
+    const int height = 678;
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = width;
