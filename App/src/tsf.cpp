@@ -66,37 +66,19 @@ private:
     bool learn_;
 };
 
-// 拼音边打边写进文档：先 StartComposition 拿出一段可改的 range，之后每次按键
-// 只改这段文字，提交时把它换成候选词再 EndComposition。这样字母就像主流输入法
-// 那样出现在输入框里，而不是只活在我们自己的候选框上。
-// 组合被应用自己收掉（切窗口、撤销）时，我们这边的指针必须同步失效，
-// 否则下一次 SetText 会写到一个已经结束的组合上。
-class Termination final : public Counted<ITfCompositionSink> {
+// 组字不进 TSF 组合，直接当普通文本写进文档：每一键都把「上次写的 n 个字符」
+// 换成新的字符串。组合（ITfComposition）要求宿主配合，实测在不少宿主里
+// range 会漂、残留下半截代理对（看到的就是一堆生僻符号），所以这里只用
+// 选区 + SetText 这两件确定性最高的事。
+class Replace final : public Counted<ITfEditSession> {
 public:
-    explicit Termination(ComPtr<ITfComposition>* live) : live_(live) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
-        *out = nullptr;
-        if (iid != IID_IUnknown && iid != IID_ITfCompositionSink) return E_NOINTERFACE;
-        *out = static_cast<ITfCompositionSink*>(this);
-        AddRef();
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie, ITfComposition*) override {
-        live_->Reset();
-        return S_OK;
-    }
-private:
-    ComPtr<ITfComposition>* live_;
-};
-
-class Compose final : public Counted<ITfEditSession> {
-public:
-    enum class Mode { Write, Finish, Abandon };
-    Compose(ITfContext* context, ITfContextComposition* owner, ITfCompositionSink* sink,
-        ComPtr<ITfComposition>* live, std::wstring text, Mode mode,
-        bool learn, void (*note)(const char*, long, long, long))
-        : context_(context), owner_(owner), sink_(sink), live_(live),
-        text_(std::move(text)), mode_(mode), learn_(learn), note_(note) {}
+    // expect = 上一次写进文档的那串字符。写入前先读回来核对，对不上就说明
+    // 光标已经不在我们以为的地方（宿主移动过、别的输入法抢过），这时宁可不写，
+    // 也不要按错误的长度去删别人的文字。
+    Replace(ITfContext* context, std::wstring text, std::wstring expect, bool learn,
+        void (*note)(const char*, long, long, long))
+        : context_(context), text_(std::move(text)), expect_(std::move(expect)),
+          learn_(learn), note_(note) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         *out = nullptr;
         if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
@@ -105,53 +87,55 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
-        ITfComposition* live = live_->Get();
-        if (!live) {
-            if (mode_ != Mode::Write || text_.empty()) return S_OK;
-            ComPtr<ITfInsertAtSelection> insertion;
-            HRESULT hr = context_.As(&insertion);
-            if (FAILED(hr)) { note_("fail-insertion", hr, 0, 0); return hr; }
-            ComPtr<ITfRange> selection;
-            hr = insertion->InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, nullptr, 0, &selection);
-            if (FAILED(hr) || !selection) {
-                note_("fail-query", hr, 0, 0);
-                return FAILED(hr) ? hr : E_FAIL;
-            }
-            hr = owner_->StartComposition(cookie, selection.Get(), sink_.Get(),
-                live_->ReleaseAndGetAddressOf());
-            if (FAILED(hr) || !live_->Get()) {
-                note_("fail-start", hr, 0, 0);
-                return FAILED(hr) ? hr : E_FAIL;
-            }
-            live = live_->Get();
-        }
-        // 每次写入都重新向组合要它当前的 range：缓存第一次拿到的那个是折叠点，
-        // 之后每次 SetText 都在同一点插入，字母会叠成「ni'haoni'hani'h」。
+        ComPtr<ITfInsertAtSelection> insertion;
+        HRESULT hr = context_.As(&insertion);
+        if (FAILED(hr)) { note_("fail-insertion", hr, 0, 0); return hr; }
+        ComPtr<ITfRange> caret;
+        hr = insertion->InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, nullptr, 0, &caret);
+        if (FAILED(hr) || !caret) { note_("fail-query", hr, 0, 0); return FAILED(hr) ? hr : E_FAIL; }
+
         ComPtr<ITfRange> range;
-        HRESULT hr = live->GetRange(&range);
-        if (FAILED(hr) || !range) {
-            note_("fail-range", hr, 0, 0);
-            return FAILED(hr) ? hr : E_FAIL;
+        if (expect_.empty()) {
+            hr = caret->Clone(&range);
+            if (FAILED(hr) || !range) { note_("fail-clone", hr, 0, 0); return FAILED(hr) ? hr : E_FAIL; }
+        } else {
+            // 从「上次写的长度」开始往回找，直到读回的文字与上次写的一致。
+            size_t matched = 0;
+            for (size_t k = expect_.size(); k >= 1; --k) {
+                ComPtr<ITfRange> probe;
+                if (FAILED(caret->Clone(&probe)) || !probe) break;
+                LONG shifted = 0;
+                if (FAILED(probe->ShiftStart(cookie, -static_cast<LONG>(k), &shifted, nullptr))) continue;
+                wchar_t buffer[256] = {};
+                ULONG got = 0;
+                if (FAILED(probe->GetText(cookie, 0, buffer,
+                        static_cast<ULONG>(std::size(buffer) - 1), &got))) continue;
+                if (got == static_cast<LONG>(k) && expect_ == std::wstring(buffer, static_cast<size_t>(got))) {
+                    range = probe;
+                    matched = k;
+                    break;
+                }
+            }
+            if (!range) {
+                // 文档里不是我们写的东西：放弃这一帧，只把计数清掉，让下次重新开始。
+                note_("drift", static_cast<long>(expect_.size()), 0, 0);
+                return S_OK;
+            }
+            (void)matched;
         }
         hr = range->SetText(cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
-        if (FAILED(hr)) {
-            note_("fail-text", hr, 0, static_cast<long>(text_.size()));
-            return hr;
-        }
-        if (mode_ != Mode::Write) {
-            live->EndComposition(cookie);
-            live_->Reset();
+        if (FAILED(hr)) { note_("fail-text", hr, 0, static_cast<long>(text_.size())); return hr; }
+        if (SUCCEEDED(range->Collapse(cookie, TF_ANCHOR_END))) {
+            const TF_SELECTION selection{range.Get(), {TF_AE_END, FALSE}};
+            context_->SetSelection(cookie, 1, &selection);
         }
         if (learn_ && !text_.empty()) pinyin::learn(text_);
         return S_OK;
     }
 private:
     ComPtr<ITfContext> context_;
-    ComPtr<ITfContextComposition> owner_;
-    ComPtr<ITfCompositionSink> sink_;
-    ComPtr<ITfComposition>* live_;
     std::wstring text_;
-    Mode mode_;
+    std::wstring expect_;
     bool learn_;
     void (*note_)(const char*, long, long, long);
 };
@@ -387,9 +371,12 @@ private:
         pinyin::Resolution resolution{std::wstring(code_.begin(), code_.end()), {}};
         if (!literal) resolution = pinyin::commit(code_, choices_[index]);
         if (resolution.text.empty()) return false;
-        // 有正在编辑的组合：把字母原地换成词，再收尾，光标自然落到词后面。
-        if (composition_) compose(resolution.text, Compose::Mode::Finish, !literal);
-        else {
+        // 有自己写进去的字母：原地换成词，光标自然落到词后面。
+        if (inserted_) {
+            compose(resolution.text, !literal);
+            inserted_ = 0;
+            written_.clear();
+        } else {
             ComPtr<ITfEditSession> edit;
             edit.Attach(new Insert(context.Get(), resolution.text, !literal));
             HRESULT result = E_FAIL;
@@ -497,17 +484,10 @@ private:
         const std::string split = pinyin::pinyin_split(full.empty() ? code_ : full);
         return std::wstring(split.begin(), split.end());
     }
-    bool compose(const std::wstring& text, Compose::Mode mode, bool learn = false) {
+    bool compose(const std::wstring& text, bool learn = false) {
         if (!context_ || !id_) return false;
-        if (!composition_owner_) context_.As(&composition_owner_);
-        if (!composition_owner_) return false;
-        if (!termination_) termination_.Attach(new Termination(&composition_));
         ComPtr<ITfEditSession> edit;
-        edit.Attach(new Compose(context_.Get(), composition_owner_.Get(), termination_.Get(),
-            &composition_, text, mode, learn, &note));
-        // 同步会话：字母必须逐键按顺序落到文档里，异步会把顺序打乱。
-        // 同步会话必须给 phrSession 一个有效指针，传 nullptr 会直接失败，
-        // 之前编辑区一直是空的就栽在这里。
+        edit.Attach(new Replace(context_.Get(), text, written_, learn, &note));
         HRESULT result = E_FAIL;
         const HRESULT hr = context_->RequestEditSession(id_, edit.Get(),
             TF_ES_SYNC | TF_ES_READWRITE, &result);
@@ -515,29 +495,35 @@ private:
             note("compose-fail", hr, result, static_cast<long>(text.size()));
             return false;
         }
-        note(composition_ ? "compose-write" : "compose-start", 0, 0,
-            static_cast<long>(text.size()));
+        inserted_ = text.size();
+        written_ = text;
         return true;
     }
-    // 切到英文时把已经打进去的字母留在文档里，顺手把撇号去掉。
+    // 切到英文时，正在拼的字母要留在文档里（用户要求 Ctrl+Space 后字母保留），
+    // 所以把分隔符去掉、原样写成一串普通字母，并清掉自己的计数。
     void release_letters() {
-        if (!composition_ || code_.empty()) return;
+        if (!inserted_ || code_.empty()) return;
         std::wstring plain;
         plain.reserve(code_.size());
         for (const char c : code_) plain.push_back(static_cast<wchar_t>(c));
-        compose(plain, Compose::Mode::Finish);
+        compose(plain);
+        inserted_ = 0;
+        written_.clear();
     }
+
     void refresh() {
         choices_ = pinyin::candidates(code_);
-        compose(display_code(), Compose::Mode::Write);
+        compose(display_code());
         popup_.show(code_, choices_, 0, code_hint());
     }
     void clear(bool animate = false) {
-        if (composition_) compose(L"", Compose::Mode::Abandon);
+        if (inserted_) {
+            compose(L"");
+            inserted_ = 0;
+            written_.clear();
+        }
         code_.clear();
         choices_.clear();
-        context_.Reset();
-        composition_owner_.Reset();
         popup_.hide(animate);
     }
     ComPtr<ITfKeystrokeMgr> keys_;
@@ -545,9 +531,9 @@ private:
     DWORD document_cookie_ = TF_INVALID_COOKIE;
     DWORD focus_cookie_ = TF_INVALID_COOKIE;
     ComPtr<ITfContext> context_;
-    ComPtr<ITfContextComposition> composition_owner_;
-    ComPtr<Termination> termination_;
-    ComPtr<ITfComposition> composition_;
+    // 上次自己写进文档的字符数：下一键要先把它们删掉再写新的。
+    size_t inserted_ = 0;
+    std::wstring written_;
     TfClientId id_{};
     std::string code_;
     bool chinese_ = true;
