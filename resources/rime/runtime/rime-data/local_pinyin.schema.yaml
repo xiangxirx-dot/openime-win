@@ -41,22 +41,23 @@ speller:
     - derive/ong$/on/
     - derive/ao$/oa/
     - derive/([iu])a(o|ng?)$/a$1$2/
-    # 模糊音: zh/ch/sh <-> z/c/s, n <-> l, an/ang, en/eng, in/ing
+    # 模糊音只留平翘舌（zh/ch/sh <-> z/c/s）。
+    # n <-> l 去掉了：lan 把 nan 的「男」全捞进来，把真正读 lan 的「蓝」压到后面，
+    # 输入法看起来像不会拼音。丢掉的 g（eng 打成 en）和 o/i 相邻键打错，
+    # 由 engine 侧按「只差这几类」重排，不靠 derive 放宽拼写。
     - derive/^zh/z/
     - derive/^ch/c/
     - derive/^sh/s/
     - derive/^z/zh/
     - derive/^c/ch/
     - derive/^s/sh/
-    - derive/^n/l/
-    - derive/^l/n/
     # The nasal fuzzy pairs are deliberately absent: rime composes derive rules
     # on the spelled dictionary form, so n/ng plus s/sh turn 算 (suan) into
     # shuang and 双 loses its own keys to a more frequent neighbour.
 translator:
   dictionary: pinyin_simp
   enable_sentence: true
-  enable_completion: true
+  enable_completion: false
   enable_user_dict: false
 menu:
   page_size: 50
@@ -65,3 +66,4 @@ traditional:
   opencc_config: s2t.json
   option_name: traditional
   tips: all
+...

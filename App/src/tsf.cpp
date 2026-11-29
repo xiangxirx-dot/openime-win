@@ -14,10 +14,75 @@ using Microsoft::WRL::ComPtr;
 namespace {
 constexpr CLSID service = {0xd82db557,0xf1de,0x4fad,{0x9e,0xb9,0xec,0x30,0x0f,0xfc,0x05,0x9a}};
 constexpr GUID profile = {0x9cc05222,0xfb72,0x425e,{0x90,0x02,0xae,0x6a,0xcd,0xaf,0x94,0xf6}};
+constexpr GUID toggle_language_key = {0x837e422f,0xc36c,0x4bc0,{0xb2,0xce,0x47,0x05,0xe6,0x2b,0xed,0xb3}};
+constexpr TF_PRESERVEDKEY ctrl_space{VK_SPACE, TF_MOD_CONTROL};
 constexpr LANGID language = 0x0804;
 constexpr wchar_t name[] = L"OpenIME 拼音";
 HMODULE module;
 std::atomic<long> objects{0};
+
+ComPtr<ITfTextInputProcessorEx> load_published_processor() {
+    wchar_t path[32768]{};
+    const DWORD length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
+    if (!length || length >= ARRAYSIZE(path)) return {};
+    const std::wstring current(path, length);
+    const auto slash = current.find_last_of(L'\\');
+    if (slash == std::wstring::npos) return {};
+    const std::wstring directory = current.substr(0, slash + 1) + L"reload\\";
+    FILE* marker = nullptr;
+    if (_wfopen_s(&marker, (directory + L"current.txt").c_str(), L"rb") != 0 || !marker) return {};
+    char bytes[65]{};
+    const size_t size = fread(bytes, 1, sizeof(bytes), marker);
+    fclose(marker);
+    if (size != 32) return {};
+    for (size_t i = 0; i < size; ++i) {
+        const char ch = bytes[i];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return {};
+    }
+    const auto dll = directory + std::wstring(bytes, bytes + size) + L"\\LocalPinyin.dll";
+    HMODULE loaded = LoadLibraryExW(dll.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!loaded) return {};
+    const auto get_factory = reinterpret_cast<decltype(&DllGetClassObject)>(
+        GetProcAddress(loaded, "DllGetClassObject"));
+    ComPtr<IClassFactory> factory;
+    ComPtr<ITfTextInputProcessorEx> processor;
+    HMODULE pinned = nullptr;
+    if (get_factory && SUCCEEDED(get_factory(service, IID_PPV_ARGS(&factory)))
+        && SUCCEEDED(factory->CreateInstance(nullptr, IID_PPV_ARGS(&processor)))) {
+        // A generation can initialize librime and keep process-wide callbacks alive.
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, dll.c_str(), &pinned)) processor.Reset();
+    }
+    factory.Reset();
+    FreeLibrary(loaded);
+    return processor;
+}
+
+bool is_shift(WPARAM key) {
+    return key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT;
+}
+
+bool modifier_down(int key) {
+    return ((GetKeyState(key) | GetAsyncKeyState(key)) & 0x8000) != 0;
+}
+
+bool is_ctrl_space(WPARAM key) {
+    return key == VK_SPACE && modifier_down(VK_CONTROL) && !modifier_down(VK_SHIFT)
+        && !modifier_down(VK_MENU) && !modifier_down(VK_LWIN) && !modifier_down(VK_RWIN);
+}
+
+bool popup_preedit_host() {
+    wchar_t path[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, path, MAX_PATH)) {
+        const wchar_t* slash = wcsrchr(path, L'\\');
+        const wchar_t* exe = slash ? slash + 1 : path;
+        if (!_wcsicmp(exe, L"Weixin.exe") || !_wcsicmp(exe, L"WeChat.exe")) return true;
+    }
+    wchar_t window_class[64]{};
+    if (!GetClassNameW(GetForegroundWindow(), window_class, ARRAYSIZE(window_class))) return false;
+    const std::wstring_view class_name(window_class);
+    return class_name.starts_with(L"Chrome_WidgetWin_") || class_name == L"MozillaWindowClass";
+}
 
 template<class Interface>
 class Counted : public Interface {
@@ -36,8 +101,8 @@ private:
 
 class Insert final : public Counted<ITfEditSession> {
 public:
-    Insert(ITfContext* context, const std::wstring& text, bool learn)
-        : context_(context), text_(text), learn_(learn) {}
+    Insert(ITfContext* context, const std::wstring& text, bool learn, std::string code = {})
+        : context_(context), text_(text), learn_(learn), code_(std::move(code)) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         *out = nullptr;
         if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
@@ -57,13 +122,17 @@ public:
             const TF_SELECTION selection{inserted.Get(), {TF_AE_END, FALSE}};
             context_->SetSelection(cookie, 1, &selection);
         }
-        if (learn_) pinyin::learn(text_);
+        if (learn_) {
+            pinyin::learn(code_, text_);
+            pinyin::note_commit(text_);
+        }
         return S_OK;
     }
 private:
     ComPtr<ITfContext> context_;
     std::wstring text_;
     bool learn_;
+    std::string code_;
 };
 
 // 组字不进 TSF 组合，直接当普通文本写进文档：每一键都把「上次写的 n 个字符」
@@ -75,10 +144,10 @@ public:
     // expect = 上一次写进文档的那串字符。写入前先读回来核对，对不上就说明
     // 光标已经不在我们以为的地方（宿主移动过、别的输入法抢过），这时宁可不写，
     // 也不要按错误的长度去删别人的文字。
-    Replace(ITfContext* context, std::wstring text, std::wstring expect, bool learn,
+    Replace(ITfContext* context, std::wstring text, std::wstring expect, bool learn, std::string code,
         void (*note)(const char*, long, long, long))
         : context_(context), text_(std::move(text)), expect_(std::move(expect)),
-          learn_(learn), note_(note) {}
+          learn_(learn), code_(std::move(code)), note_(note) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         *out = nullptr;
         if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
@@ -121,7 +190,10 @@ private:
             const TF_SELECTION after{range.Get(), {TF_AE_END, FALSE}};
             context_->SetSelection(cookie, 1, &after);
         }
-        if (learn_ && !text_.empty()) pinyin::learn(text_);
+        if (learn_ && !text_.empty()) {
+            pinyin::learn(code_, text_);
+            pinyin::note_commit(text_);
+        }
         return S_OK;
     }
     HRESULT outcome_ = E_PENDING;
@@ -129,28 +201,146 @@ private:
     std::wstring text_;
     std::wstring expect_;
     bool learn_;
+    std::string code_;
     void (*note_)(const char*, long, long, long);
 };
 
-class Input final : public Counted<ITfTextInputProcessor>, public ITfKeyEventSink,
-    public ITfThreadMgrEventSink, public ITfThreadFocusSink {
+class CompositionLifetime final : public Counted<ITfCompositionSink> {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfCompositionSink) return E_NOINTERFACE;
+        *out = static_cast<ITfCompositionSink*>(this);
+        AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie, ITfComposition*) override {
+        terminated = true;
+        return S_OK;
+    }
+    bool terminated = false;
+};
+
+class CompositionEdit final : public Counted<ITfEditSession> {
+public:
+    CompositionEdit(ITfContext* context, ITfComposition* composition, std::wstring text, std::wstring expected,
+        bool finish, bool learn, std::string code)
+        : context_(context), composition_(composition), text_(std::move(text)), expected_(std::move(expected)), finish_(finish),
+          learn_(learn), code_(std::move(code)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
+        *out = static_cast<ITfEditSession*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ITfComposition* composition() const { return composition_.Get(); }
+    CompositionLifetime* lifetime() const { return lifetime_.Get(); }
+    bool lost_range() const { return lost_range_; }
+    long phase() const { return phase_; }
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
+        const bool opening = !composition_;
+        if (opening) {
+            ComPtr<ITfContextComposition> host;
+            HRESULT hr = context_.As(&host);
+            if (FAILED(hr)) return hr;
+            phase_ = 1;
+            ComPtr<ITfInsertAtSelection> insertion;
+            hr = context_.As(&insertion);
+            if (FAILED(hr)) return hr;
+            ComPtr<ITfRange> range;
+            hr = insertion->InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, nullptr, 0, &range);
+            if (FAILED(hr) || !range) return FAILED(hr) ? hr : E_FAIL;
+            phase_ = 2;
+            lifetime_.Attach(new CompositionLifetime);
+            hr = host->StartComposition(cookie, range.Get(), lifetime_.Get(), &composition_);
+            if (FAILED(hr) || !composition_) return FAILED(hr) ? hr : E_FAIL;
+        }
+        ComPtr<ITfRange> range;
+        phase_ = 3;
+        HRESULT hr = composition_->GetRange(&range);
+        lost_range_ = FAILED(hr) || !range;
+        if (!lost_range_ && !opening) {
+            wchar_t current[64]{};
+            ULONG length = 0;
+            hr = range->GetText(cookie, 0, current, ARRAYSIZE(current), &length);
+            if (FAILED(hr)) return hr;
+            if (std::wstring_view(current, length) != expected_) {
+                if (finish_ && text_.empty()) return composition_->EndComposition(cookie);
+                return E_FAIL;
+            }
+        }
+        phase_ = 4;
+        if (SUCCEEDED(hr) && range)
+            hr = range->SetText(cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
+        else if (SUCCEEDED(hr))
+            hr = E_FAIL;
+        if (FAILED(hr)) {
+            if (opening) composition_->EndComposition(cookie);
+            return hr;
+        }
+        ComPtr<ITfRange> caret_range;
+        if (SUCCEEDED(range->Clone(&caret_range)) && SUCCEEDED(caret_range->Collapse(cookie, TF_ANCHOR_END))) {
+            const TF_SELECTION caret{caret_range.Get(), {TF_AE_NONE, FALSE}};
+            context_->SetSelection(cookie, 1, &caret);
+        }
+        if (!finish_) return S_OK;
+        hr = composition_->EndComposition(cookie);
+        if (SUCCEEDED(hr) && learn_) {
+            pinyin::learn(code_, text_);
+            pinyin::note_commit(text_);
+        }
+        return hr;
+    }
+private:
+    ComPtr<ITfContext> context_;
+    ComPtr<ITfComposition> composition_;
+    ComPtr<CompositionLifetime> lifetime_;
+    std::wstring text_;
+    std::wstring expected_;
+    bool finish_;
+    bool learn_;
+    std::string code_;
+    bool lost_range_ = false;
+    long phase_ = 0;
+};
+
+class Input final : public Counted<ITfTextInputProcessorEx>, public ITfKeyEventSink,
+    public ITfThreadMgrEventSink, public ITfThreadFocusSink, public ITfCompartmentEventSink {
 public:
     Input() : popup_(select_with_mouse, this, dismiss_popup) {}
-    ~Input() override { clear(); }
+    ~Input() override {
+        stop_shortcut_hook();
+        clear();
+    }
     ULONG STDMETHODCALLTYPE AddRef() override { return Counted::AddRef(); }
     ULONG STDMETHODCALLTYPE Release() override { return Counted::Release(); }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         *out = nullptr;
         if (iid == IID_IUnknown || iid == IID_ITfTextInputProcessor)
             *out = static_cast<ITfTextInputProcessor*>(this);
+        else if (iid == IID_ITfTextInputProcessorEx) *out = static_cast<ITfTextInputProcessorEx*>(this);
         else if (iid == IID_ITfKeyEventSink) *out = static_cast<ITfKeyEventSink*>(this);
         else if (iid == IID_ITfThreadMgrEventSink) *out = static_cast<ITfThreadMgrEventSink*>(this);
         else if (iid == IID_ITfThreadFocusSink) *out = static_cast<ITfThreadFocusSink*>(this);
+        else if (iid == IID_ITfCompartmentEventSink) *out = static_cast<ITfCompartmentEventSink*>(this);
         else return E_NOINTERFACE;
         AddRef();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Activate(ITfThreadMgr* manager, TfClientId id) override {
+        return ActivateEx(manager, id, 0);
+    }
+    HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr* manager, TfClientId id, DWORD flags) override {
+        if (!manager) return E_INVALIDARG;
+        if (auto published = load_published_processor()) {
+            const HRESULT updated = published->ActivateEx(manager, id, flags);
+            if (SUCCEEDED(updated)) {
+                published_processor_ = std::move(published);
+                return updated;
+            }
+        }
+        immersive_ = (flags & TF_TMF_IMMERSIVEMODE) != 0;
         HRESULT hr = manager->QueryInterface(IID_PPV_ARGS(&keys_));
         if (FAILED(hr)) return hr;
         hr = keys_->AdviseKeyEventSink(id, this, TRUE);
@@ -159,6 +349,11 @@ public:
             return hr;
         }
         id_ = id;
+        constexpr wchar_t description[] = L"OpenIME 中英文切换";
+        const HRESULT shortcut = keys_->PreserveKey(id_, toggle_language_key, &ctrl_space,
+            description, ARRAYSIZE(description) - 1);
+        ctrl_space_registered_ = SUCCEEDED(shortcut);
+        if (!ctrl_space_registered_) note("shortcut-register-fail", shortcut);
         // Warm the popup's d2d device while the user is still idle; otherwise
         // the first keystroke pays ~150 ms for it.
         popup_.warm_up_soon();
@@ -181,9 +376,22 @@ public:
         popup_.set_effects(pinyin::animations_enabled());
         hr = advise_focus(manager);
         if (FAILED(hr)) Deactivate();
+        else {
+            advise_open_mode(manager);
+            if (!immersive_) start_shortcut_hook();
+        }
         return hr;
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
+        if (published_processor_) {
+            auto published = std::move(published_processor_);
+            return published->Deactivate();
+        }
+        stop_shortcut_hook();
+        if (open_mode_source_) {
+            open_mode_source_->UnadviseSink(std::exchange(open_mode_cookie_, TF_INVALID_COOKIE));
+            open_mode_source_.Reset();
+        }
         clear();
         if (focus_source_) {
             if (focus_cookie_ != TF_INVALID_COOKIE)
@@ -192,8 +400,22 @@ public:
                 focus_source_->UnadviseSink(std::exchange(document_cookie_, TF_INVALID_COOKIE));
             focus_source_.Reset();
         }
-        if (keys_) keys_->UnadviseKeyEventSink(id_);
+        if (keys_) {
+            if (std::exchange(ctrl_space_registered_, false))
+                keys_->UnpreserveKey(toggle_language_key, &ctrl_space);
+            keys_->UnadviseKeyEventSink(id_);
+        }
         keys_.Reset();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnChange(REFGUID compartment) override {
+        if (compartment == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE
+            && open_mode_cookie_ != TF_INVALID_COOKIE && modifier_down(VK_CONTROL)
+            && shortcut_in_foreground()) {
+            // Let TSF finish its own mode change before editing the pending text.
+            if (!shortcut_window_ || !PostMessageW(shortcut_window_, dispatch_shortcut, TRUE, 0))
+                handle_ctrl_space(true);
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
@@ -217,38 +439,44 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM, BOOL* eaten) override {
-        *eaten = accepts(context, key);
+        if (is_shift(key)) shift_consumed_ = false;
+        else if (modifier_down(VK_SHIFT)) shift_consumed_ = true;
+        *eaten = is_ctrl_space(key) || accepts(context, key);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* eaten) override {
-        *eaten = FALSE;
+    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*, WPARAM key, LPARAM, BOOL* eaten) override {
+        *eaten = is_shift(key) && !shift_consumed_ && !modifier_down(VK_CONTROL)
+            && !modifier_down(VK_MENU) && !modifier_down(VK_LWIN) && !modifier_down(VK_RWIN);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext*, WPARAM key, LPARAM, BOOL* eaten) override {
         *eaten = FALSE;
         // A bare Shift tap flips between Chinese and English the way every
         // mainstream IME does; Shift used as a modifier is left alone.
-        if (key == VK_SHIFT) {
-            if (!shift_consumed_) {
-                chinese_ = !chinese_;
-                if (!chinese_) release_letters();
-                clear();
-                // Without a badge the switch is invisible: show a short
-                // 中文/英文 card so the user can see which mode is armed.
-                popup_.flash_mode(chinese_);
+        if (is_shift(key)) {
+            if (!shift_consumed_ && !modifier_down(VK_CONTROL) && !modifier_down(VK_MENU)
+                && !modifier_down(VK_LWIN) && !modifier_down(VK_RWIN)) {
+                *eaten = TRUE;
+                note("shortcut-shift", static_cast<long>(code_.size()));
+                toggle_language();
             }
             shift_consumed_ = false;
         }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) override {
-        *eaten = FALSE;
+    HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext*, REFGUID key, BOOL* eaten) override {
+        *eaten = key == toggle_language_key;
+        if (*eaten) {
+            handle_ctrl_space(false);
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* context, WPARAM key, LPARAM, BOOL* eaten) override {
         *eaten = FALSE;
+        // Modifier presses leave pending pinyin intact until the shortcut resolves.
+        if (is_shift(key) || key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL) return S_OK;
         try {
-            if (key != VK_SHIFT && (GetKeyState(VK_SHIFT) & 0x8000)) shift_consumed_ = true;
+            if (!is_shift(key) && modifier_down(VK_SHIFT)) shift_consumed_ = true;
             // Ctrl+. flips 簡/繁 through the rime schema switch.
             if (key == VK_OEM_PERIOD && (GetKeyState(VK_CONTROL) & 0x8000)) {
                 traditional_ = !traditional_;
@@ -261,11 +489,8 @@ public:
             }
             // Ctrl+Space 是中英切换的通用键位；切到英文时已经打进去的拼音留在
             // 文档里，只是把撇号去掉，等于「这一串就按字母提交」。
-            if (key == VK_SPACE && (GetKeyState(VK_CONTROL) & 0x8000)) {
-                chinese_ = !chinese_;
-                if (!chinese_) release_letters();
-                clear();
-                popup_.flash_mode(chinese_);
+            if (is_ctrl_space(key)) {
+                handle_ctrl_space(false);
                 *eaten = TRUE;
                 return S_OK;
             }
@@ -297,7 +522,6 @@ public:
                 return S_OK;
             }
             if (key >= 'A' && key <= 'Z') {
-                note("key", static_cast<long>(key), static_cast<long>(code_.size()));
                 context_ = context;
                 code_.push_back(static_cast<char>(key - 'A' + 'a'));
                 refresh();
@@ -363,23 +587,49 @@ private:
         pinyin::Resolution resolution{std::wstring(code_.begin(), code_.end()), {}};
         if (!literal) resolution = pinyin::commit(code_, choices_[index]);
         if (resolution.text.empty()) return false;
+        // 只有整串都被这个候选吃光时，键位与词才是一一对应的；分段选词留下的
+        // 那截余码不能用整串 code 去记，否则下次同码会顶出一个半截词。
+        const bool whole = resolution.remainder.empty();
+        // 这一段吃掉的键位：整串被吃完就是全部，否则是去掉余码的那截。
+        const size_t consumed = whole ? code_.size() : code_.size() - resolution.remainder.size();
+        const std::string segment_code = code_.substr(0, consumed);
+        // 用户常常一段一段选（字 / 的 / 组合），单段学不到整句；所以逐段累积，
+        // 整串收尾时再用「完整键位 → 完整文本」记一次。
+        const std::string learn_code = literal ? std::string() : segment_code;
+        // 这一段是用户自己选的：攒着，整串收尾时拼成一条组合词。
+        if (!literal) {
+            combo_code_ += segment_code;
+            combo_text_ += resolution.text;
+            ++combo_parts_;
+            if (resolution.text.size() != 1) combo_all_single_ = false;
+        }
         // 有自己写进去的字母：原地换成词，光标自然落到词后面。
         bool committed_now = true;
-        if (inserted_) {
-            if (!compose(resolution.text, !literal)) return false;
+        if (composition_) {
+            const HRESULT result = edit_composition(resolution.text, true, !literal, learn_code);
+            if (result != S_OK && result != TF_S_ASYNC) return false;
+            committed_now = result == S_OK;
+        } else if (inserted_) {
+            if (!compose(resolution.text, !literal, learn_code)) return false;
             inserted_ = 0;
             written_.clear();
         } else {
             ComPtr<ITfEditSession> edit;
-            edit.Attach(new Insert(context.Get(), resolution.text, !literal));
+            edit.Attach(new Insert(context.Get(), resolution.text, !literal, learn_code));
             HRESULT result = E_FAIL;
             const HRESULT hr = context->RequestEditSession(id_, edit.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
             if (FAILED(hr) || (result != S_OK && result != TF_S_ASYNC)) return false;
             committed_now = result == S_OK;
-            pinyin::learn(resolution.text);
         }
         if (!literal && committed_now) popup_.confirm_sonar(index, resolution.remainder.empty());
         if (resolution.remainder.empty()) {
+            // 一段一段选出来的整串都记下来。每个字都是他挨个点的（张 + 祈 + 雪、
+            // 张 + 三）就标 combo —— 下次同码直接给第一位；中间夹着整词
+            // （值得 + 组合）就当普通自造词攒权重。
+            if (!literal && combo_parts_ >= 2 && !combo_text_.empty()) {
+                const bool every_char_picked = combo_all_single_ && combo_parts_ >= 2;
+                pinyin::learn(combo_code_, combo_text_, every_char_picked);
+            }
             clear(true);
         } else {
             // A segment row leaves the rest of the input pending; keep the popup
@@ -473,16 +723,19 @@ private:
         }
     }
 
-    // 候选框上那行编码：双拼先展开成全拼，再按音节加撇号。
+    // 输入栏里的组字预览：双拼先展开成全拼，再按音节加撇号。
     std::wstring display_code() const {
         const std::string full = pinyin::shuangpin_display(code_);
         const std::string split = pinyin::pinyin_split(full.empty() ? code_ : full);
-        return std::wstring(split.begin(), split.end());
+        std::wstring display;
+        display.reserve(split.size());
+        for (char ch : split) display.push_back(ch == '\'' ? L'\u2019' : static_cast<wchar_t>(ch));
+        return display;
     }
-    bool compose(const std::wstring& text, bool learn = false) {
+    bool compose(const std::wstring& text, bool learn = false, std::string code = {}) {
         if (!context_ || !id_) return false;
         ComPtr<Replace> edit;
-        edit.Attach(new Replace(context_.Get(), text, written_, learn, &note));
+        edit.Attach(new Replace(context_.Get(), text, written_, learn, std::move(code), &note));
         HRESULT result = E_FAIL;
         const HRESULT hr = context_->RequestEditSession(id_, edit.Get(),
             TF_ES_SYNC | TF_ES_READWRITE, &result);
@@ -499,24 +752,192 @@ private:
         written_ = text;
         return true;
     }
-    // 切到英文时，正在拼的字母要留在文档里（用户要求 Ctrl+Space 后字母保留），
-    // 所以把分隔符去掉、原样写成一串普通字母，并清掉自己的计数。
-    void release_letters() {
-        if (!inserted_ || code_.empty()) return;
-        std::wstring plain;
-        plain.reserve(code_.size());
-        for (const char c : code_) plain.push_back(static_cast<wchar_t>(c));
-        compose(plain);
+    bool shortcut_in_foreground() const {
+        const HWND foreground = GetForegroundWindow();
+        const DWORD foreground_thread = GetWindowThreadProcessId(foreground, nullptr);
+        const DWORD owner_thread = GetCurrentThreadId();
+        if (foreground_thread == owner_thread) return true;
+        GUITHREADINFO gui{sizeof(gui)};
+        return foreground_thread && GetGUIThreadInfo(foreground_thread, &gui)
+            && gui.hwndFocus && GetWindowThreadProcessId(gui.hwndFocus, nullptr) == owner_thread;
+    }
+
+    static constexpr UINT dispatch_shortcut = WM_APP + 1;
+    static inline thread_local Input* shortcut_owner_ = nullptr;
+
+    static LRESULT CALLBACK shortcut_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+        auto* self = reinterpret_cast<Input*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (message == dispatch_shortcut && self && self == shortcut_owner_) {
+            if (self->shortcut_in_foreground()) {
+                if (!wparam) note("shortcut-hook-dispatch", static_cast<long>(self->code_.size()));
+                self->handle_ctrl_space(wparam != 0);
+            }
+            return 0;
+        }
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+
+    static LRESULT CALLBACK shortcut_hook_proc(int code, WPARAM message, LPARAM data) {
+        auto* self = shortcut_owner_;
+        if (code == HC_ACTION && self
+            && reinterpret_cast<const KBDLLHOOKSTRUCT*>(data)->vkCode == VK_SPACE) {
+            const bool focused = self->shortcut_in_foreground();
+            if (message == WM_KEYUP || message == WM_SYSKEYUP) {
+                if (std::exchange(self->shortcut_space_down_, false) && focused) return 1;
+            } else if (focused && message == WM_KEYDOWN) {
+                if (self->shortcut_space_down_) return 1;
+                const auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+                if (down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU)
+                    && !down(VK_LWIN) && !down(VK_RWIN)
+                    && PostMessageW(self->shortcut_window_, dispatch_shortcut, 0, 0)) {
+                    self->shortcut_space_down_ = true;
+                    return 1;
+                }
+            }
+        }
+        return CallNextHookEx(nullptr, code, message, data);
+    }
+
+    void start_shortcut_hook() {
+        if (shortcut_owner_) return;
+        shortcut_window_ = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0,
+            HWND_MESSAGE, nullptr, nullptr, nullptr);
+        if (!shortcut_window_) return;
+        SetWindowLongPtrW(shortcut_window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        if (SetWindowLongPtrW(shortcut_window_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(shortcut_window_proc))) {
+            shortcut_owner_ = this;
+            shortcut_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, shortcut_hook_proc, module, 0);
+        }
+        if (!shortcut_hook_) {
+            note("shortcut-hook-fail", static_cast<long>(GetLastError()));
+            stop_shortcut_hook();
+        }
+    }
+
+    void stop_shortcut_hook() {
+        if (shortcut_hook_) UnhookWindowsHookEx(std::exchange(shortcut_hook_, nullptr));
+        if (shortcut_owner_ == this) shortcut_owner_ = nullptr;
+        if (shortcut_window_) DestroyWindow(std::exchange(shortcut_window_, nullptr));
+        shortcut_space_down_ = false;
+    }
+
+    void advise_open_mode(ITfThreadMgr* manager) {
+        ComPtr<ITfCompartmentMgr> compartments;
+        ComPtr<ITfCompartment> mode;
+        ComPtr<ITfSource> source;
+        if (FAILED(manager->QueryInterface(IID_PPV_ARGS(&compartments)))
+            || FAILED(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &mode))
+            || FAILED(mode.As(&source))) return;
+        if (SUCCEEDED(source->AdviseSink(IID_ITfCompartmentEventSink,
+                static_cast<ITfCompartmentEventSink*>(this), &open_mode_cookie_)))
+            open_mode_source_ = std::move(source);
+    }
+
+    void handle_ctrl_space(bool system_notification) {
+        const auto now = GetTickCount64();
+        // Windows can deliver both a key event and a mode notification for one press.
+        if (last_ctrl_space_ && system_notification != last_ctrl_space_was_system_
+            && now - last_ctrl_space_ < 120) return;
+        last_ctrl_space_ = now;
+        last_ctrl_space_was_system_ = system_notification;
+        note(system_notification ? "shortcut-ctrl-space-system" : "shortcut-ctrl-space",
+            static_cast<long>(code_.size()));
+        toggle_language();
+    }
+
+    void toggle_language() {
+        if (chinese_ && !release_letters()) return;
+        chinese_ = !chinese_;
+        note("shortcut-mode", chinese_);
+        clear();
+        popup_.flash_mode(chinese_);
+    }
+
+    HRESULT edit_composition(const std::wstring& text, bool finish, bool learn = false, std::string code = {}) {
+        if (!context_ || !id_) return E_FAIL;
+        if (composition_lifetime_ && composition_lifetime_->terminated) {
+            composition_.Reset();
+            composition_lifetime_.Reset();
+            composition_text_.clear();
+            return E_FAIL;
+        }
+        const bool opening = !composition_;
+        ComPtr<CompositionEdit> edit;
+        edit.Attach(new CompositionEdit(context_.Get(), composition_.Get(), text, composition_text_,
+            finish, learn, std::move(code)));
+        HRESULT result = E_FAIL;
+        const DWORD mode = finish ? TF_ES_ASYNCDONTCARE : TF_ES_SYNC;
+        const HRESULT hr = context_->RequestEditSession(id_, edit.Get(), mode | TF_ES_READWRITE, &result);
+        if (FAILED(hr) || FAILED(result)) note("inline-composition-edit", FAILED(hr) ? hr : result, edit->phase(), finish);
+        if (FAILED(hr)) return hr;
+        if (edit->lost_range() || (finish && (result == S_OK || result == TF_S_ASYNC))) {
+            composition_.Reset();
+            composition_lifetime_.Reset();
+            composition_text_.clear();
+        } else if (!finish && result == S_OK) {
+            composition_ = edit->composition();
+            if (opening) {
+                composition_lifetime_ = edit->lifetime();
+                note("inline-composition-started");
+            }
+            composition_text_ = text;
+        }
+        return result;
+    }
+
+    bool release_letters() {
+        if (code_.empty()) return true;
+        if (!context_ || !id_) return false;
+        const std::wstring plain(code_.begin(), code_.end());
+        if (composition_) {
+            const HRESULT result = edit_composition(plain, true);
+            return result == S_OK || result == TF_S_ASYNC;
+        }
+        if (plain != written_) {
+            ComPtr<ITfEditSession> edit;
+            if (inserted_)
+                edit.Attach(new Replace(context_.Get(), plain, written_, false, {}, &note));
+            else
+                edit.Attach(new Insert(context_.Get(), plain, false));
+
+            // A preserved-key callback can run while the host holds the text lock.
+            HRESULT result = E_FAIL;
+            const HRESULT hr = context_->RequestEditSession(id_, edit.Get(),
+                TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
+            if (FAILED(hr) || (result != S_OK && result != TF_S_ASYNC)) {
+                note("release-fail", hr, result, static_cast<long>(plain.size()));
+                return false;
+            }
+        }
+        // The edit session owns the pending text now. Clearing the popup must not erase it.
         inserted_ = 0;
         written_.clear();
+        return true;
     }
 
     void refresh() {
+        if (immersive_ && context_) {
+            ComPtr<ITfContextView> view;
+            HWND host = nullptr;
+            if (SUCCEEDED(context_->GetActiveView(&view)) && view) view->GetWnd(&host);
+            if (!host) host = GetFocus();
+            popup_.set_host_window(host ? GetAncestor(host, GA_ROOT) : nullptr);
+        }
         choices_ = pinyin::candidates(code_);
-        compose(display_code());
+        if (!immersive_ && !inserted_ && (composition_ || popup_preedit_host())) {
+            edit_composition(display_code(), false);
+        } else if (inserted_ || !immersive_) {
+            compose(display_code());
+        }
         popup_.show(code_, choices_, 0, code_hint());
     }
     void clear(bool animate = false) {
+        if (composition_) {
+            edit_composition(L"", true);
+            composition_.Reset();
+            composition_lifetime_.Reset();
+            composition_text_.clear();
+        }
         if (inserted_) {
             compose(L"");
             inserted_ = 0;
@@ -524,21 +945,45 @@ private:
         }
         code_.clear();
         choices_.clear();
+        combo_code_.clear();
+        combo_text_.clear();
+        combo_parts_ = 0;
+        combo_all_single_ = true;
         popup_.hide(animate);
+        popup_.set_host_window(nullptr);
     }
     ComPtr<ITfKeystrokeMgr> keys_;
+    ComPtr<ITfTextInputProcessorEx> published_processor_;
     ComPtr<ITfSource> focus_source_;
+    ComPtr<ITfSource> open_mode_source_;
+    HWND shortcut_window_ = nullptr;
+    HHOOK shortcut_hook_ = nullptr;
+    bool shortcut_space_down_ = false;
+    DWORD open_mode_cookie_ = TF_INVALID_COOKIE;
+    ULONGLONG last_ctrl_space_ = 0;
+    bool last_ctrl_space_was_system_ = false;
     DWORD document_cookie_ = TF_INVALID_COOKIE;
     DWORD focus_cookie_ = TF_INVALID_COOKIE;
     ComPtr<ITfContext> context_;
+    ComPtr<ITfComposition> composition_;
+    ComPtr<CompositionLifetime> composition_lifetime_;
+    std::wstring composition_text_;
     // 上次自己写进文档的字符数：下一键要先把它们删掉再写新的。
     size_t inserted_ = 0;
     std::wstring written_;
     TfClientId id_{};
     std::string code_;
+    // 一次组字里逐段选出来的键位与文本，收尾时合成一条 combo 用户词。
+    std::string combo_code_;
+    std::wstring combo_text_;
+    size_t combo_parts_ = 0;
+    // 每一段是不是「就一个字」——只有每个字都是用户挨个点的，才算他亲手拼的组合。
+    bool combo_all_single_ = true;
+    bool immersive_ = false;
     bool chinese_ = true;
     bool traditional_ = false;
     bool shift_consumed_ = false;
+    bool ctrl_space_registered_ = false;
     std::vector<pinyin::Choice> choices_;
     CandidatePopup popup_;
 };
@@ -614,7 +1059,10 @@ extern "C" HRESULT WINAPI DllUnregisterServer() {
     ComPtr<ITfCategoryMgr> categories;
     if (SUCCEEDED(hr)) hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&categories));
-    if (SUCCEEDED(hr)) hr = categories->UnregisterCategory(service, GUID_TFCAT_TIP_KEYBOARD, service);
+    if (categories) {
+        categories->UnregisterCategory(service, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, service);
+        categories->UnregisterCategory(service, GUID_TFCAT_TIP_KEYBOARD, service);
+    }
     if (SUCCEEDED(hr)) hr = profiles->Unregister(service);
     // The CTF tip entry lives under HKLM and may need an elevated run to go
     // away; leaving it behind is what makes a reinstall look broken.
@@ -648,6 +1096,7 @@ extern "C" HRESULT WINAPI DllRegisterServer() {
     if (SUCCEEDED(hr)) hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&categories));
     if (SUCCEEDED(hr)) hr = categories->RegisterCategory(service, GUID_TFCAT_TIP_KEYBOARD, service);
+    if (SUCCEEDED(hr)) hr = categories->RegisterCategory(service, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, service);
     if (FAILED(hr)) DllUnregisterServer();
     return hr;
 }

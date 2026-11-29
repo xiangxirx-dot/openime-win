@@ -66,6 +66,7 @@ public:
     void set_stage_action(std::function<void(const std::string&)> action) { stage_action_ = std::move(action); }
     LRESULT stage_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void set_effects(bool enabled) { allow_effects_ = enabled; }
+    void set_host_window(HWND host) { host_window_ = host; }
     void warm_up_soon();
     void flash_text(const std::wstring& title, const std::wstring& detail, const char*);
     void flash_mode(bool chinese);
@@ -112,6 +113,7 @@ private:
     CandidateSkin skin_;
     mutable StarRenderer star_renderer_;
     HWND window_{};
+    HWND host_window_{};
     WNDPROC original_proc_{};
     HFONT font_{};
     HBITMAP image_{};

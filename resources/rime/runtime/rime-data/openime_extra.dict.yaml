@@ -1,0 +1,1437 @@
+# 由 Addons/tools/make_lexicon.py 生成，别手改；改词请改脚本里的词表。
+---
+name: openime_extra
+version: "1"
+sort: by_weight
+use_preset_vocabulary: false
+...
+上下文长度限制	shang xia wen chang du xian zhi	9000
+循环神经网络	xun huan shen jing wang luo	10000
+我这边没问题	wo zhe bian mei wen ti	10000
+需要我做什么	xu yao wo zuo shen me	10000
+上下文注入	shang xia wen zhu ru	11000
+上下文窗口	shang xia wen chuang kou	11000
+上下文长度	shang xia wen chang du	11000
+代理服务器	dai li fu wu qi	11000
+先按这个来	xian an zhe ge lai	11000
+向量数据库	xiang liang shu ju ku	11000
+大模型应用	da mo xing ying yong	11000
+大语言模型	da yu yan mo xing	11000
+履约保证金	lv yue bao zheng jin	11000
+微软输入法	wei ruan shu ru fa	11000
+我理解一下	wo li jie yi xia	11000
+我看下再说	wo kan xia zai shuo	11000
+所有者权益	suo you zhe quan yi	11000
+按计划推进	an ji hua tui jin	11000
+搜狗输入法	sou gou shu ru fa	11000
+有进展同步	you jin zhan tong bu	11000
+生成式模型	sheng cheng shi mo xing	11000
+私有化部署	si you hua bu shu	11000
+结构化输出	jie gou hua shu chu	11000
+聊天机器人	liao tian ji qi ren	11000
+自我一致性	zi wo yi zhi xing	11000
+讯飞输入法	xun fei shu ru fa	11000
+资产负债率	zi chan fu zhai lv	11000
+阿姆斯特丹	a mu si te dan	11000
+麻烦看一下	ma fan kan yi xia	11000
+一举两得	yi ju liang de	12000
+一脉相承	yi mai xiang cheng	12000
+一针见血	yi zhen jian xie	12000
+上肢力量	shang zhi li liang	12000
+下拉菜单	xia la cai dan	12000
+下肢力量	xia zhi li liang	12000
+不可抗力	bu ke kang li	12000
+不谋而合	bu mou er he	12000
+举一反三	ju yi fan san	12000
+乌鲁木齐	wu lu mu qi	12000
+事倍功半	shi bei gong ban	12000
+事半功倍	shi ban gong bei	12000
+井井有条	jing jing you tiao	12000
+人类反馈	ren lei fan kui	12000
+从容不迫	cong rong bu po	12000
+代码审查	dai ma shen cha	12000
+代码生成	dai ma sheng cheng	12000
+企业微信	qi ye wei xin	12000
+众所周知	zhong suo zhou zhi	12000
+会议纪要	hui yi ji yao	12000
+会话历史	hui hua li shi	12000
+你确认下	ni que ren xia	12000
+保密协议	bao mi xie yi	12000
+信号强度	xin hao qiang du	12000
+偏好对齐	pian hao dui qi	12000
+关节活动	guan jie huo dong	12000
+内存占用	nei cun zhan yong	12000
+内存泄漏	nei cun xie lou	12000
+函数调用	han shu diao yong	12000
+分库分表	fen ku fen biao	12000
+别出心裁	bie chu xin cai	12000
+前馈网络	qian kui wang luo	12000
+加盐调味	jia yan tiao wei	12000
+动作标准	dong zuo biao zhun	12000
+单元测试	dan yuan ce shi	12000
+单点登录	dan dian deng lu	12000
+压力测试	ya li ce shi	12000
+参数模型	can shu mo xing	12000
+参考文献	can kao wen xian	12000
+反向代理	fan xiang dai li	12000
+反向传播	fan xiang chuan bo	12000
+反序列化	fan xu lie hua	12000
+发布窗口	fa bu chuang kou	12000
+变量控制	bian liang kong zhi	12000
+可维护性	ke wei hu xing	12000
+右键菜单	you jian cai dan	12000
+各抒己见	ge shu ji jian	12000
+各行其是	ge xing qi shi	12000
+呼吸内科	hu xi nei ke	12000
+呼和浩特	hu he hao te	12000
+命名空间	ming ming kong jian	12000
+哔哩哔哩	bi li bi li	12000
+回归测试	hui gui ce shi	12000
+因地制宜	yin di zhi yi	12000
+团队建设	tuan dui jian she	12000
+固态硬盘	gu tai ying pan	12000
+图像识别	tu xiang shi bie	12000
+垂直模型	chui zhi mo xing	12000
+垃圾回收	la ji hui shou	12000
+域名解析	yu ming jie xi	12000
+基准测试	ji zhun ce shi	12000
+基础模型	ji chu mo xing	12000
+基线模型	ji xian mo xing	12000
+多轮对话	duo lun dui hua	12000
+大火收汁	da huo shou zhi	12000
+奖励模型	jiang li mo xing	12000
+季度目标	ji du mu biao	12000
+学生模型	xue sheng mo xing	12000
+定时任务	ding shi ren wu	12000
+实施细则	shi shi xi ze	12000
+实验报告	shi yan bao gao	12000
+实验结果	shi yan jie guo	12000
+审计报告	shen ji bao gao	12000
+宽带师傅	kuan dai shi fu	12000
+对症下药	dui zheng xia yao	12000
+小火慢炖	xiao huo man dun	12000
+尽快回复	jin kuai hui fu	12000
+尾款支付	wei kuan zhi fu	12000
+工作专班	gong zuo zhuan ban	12000
+工具调用	gong ju diao yong	12000
+工厂方法	gong chang fang fa	12000
+已经改好	yi jing gai hao	12000
+年度规划	nian du gui hua	12000
+开关面板	kai guan mian ban	12000
+开源模型	kai yuan mo xing	12000
+引用格式	yin yong ge shi	12000
+强制执行	qiang zhi zhi xing	12000
+强化学习	qiang hua xue xi	12000
+待办事项	dai ban shi xiang	12000
+循序渐进	xun xu jian jin	12000
+性能优化	xing neng you hua	12000
+总而言之	zong er yan zhi	12000
+恢复训练	hui fu xun lian	12000
+恰到好处	qia dao hao chu	12000
+我先看下	wo xian kan xia	12000
+我来安排	wo lai an pai	12000
+我马上到	wo ma shang dao	12000
+打不着火	da bu zhao huo	12000
+扩散模型	kuo san mo xing	12000
+技术方案	ji shu fang an	12000
+技术选型	ji shu xuan xing	12000
+折叠面板	zhe die mian ban	12000
+抱歉晚了	bao qian wan le	12000
+拒绝采样	ju jue cai yang	12000
+持之以恒	chi zhi yi heng	12000
+指令微调	zhi ling wei diao	12000
+按部就班	an bu jiu ban	12000
+损失函数	sun shi han shu	12000
+接口文档	jie kou wen dang	12000
+推理加速	tui li jia su	12000
+推理成本	tui li cheng ben	12000
+推理服务	tui li fu wu	12000
+提前解冻	ti qian jie dong	12000
+提示工程	ti shi gong cheng	12000
+提示模板	ti shi mu ban	12000
+政策解读	zheng ce jie du	12000
+教师模型	jiao shi mo xing	12000
+散热硅脂	san re gui zhi	12000
+数据分布	shu ju fen bu	12000
+数据增强	shu ju zeng qiang	12000
+数据清洗	shu ju qing xi	12000
+数据看板	shu ju kan ban	12000
+文档解析	wen dang jie xi	12000
+文生视频	wen sheng shi pin	12000
+新加坡市	xin jia po shi	12000
+方案设计	fang an she ji	12000
+无独有偶	wu du you ou	12000
+日志文件	ri zhi wen jian	12000
+时间节点	shi jian jie dian	12000
+明天给你	ming tian gei ni	12000
+显卡驱动	xian ka qu dong	12000
+显存占用	xian cun zhan yong	12000
+显而易见	xian er yi jian	12000
+智能助理	zhi neng zhu li	12000
+有条不紊	you tiao bu wen	12000
+有点意思	you dian yi si	12000
+有的放矢	you di fang shi	12000
+机器翻译	ji qi fan yi	12000
+机械硬盘	ji xie ying pan	12000
+权重文件	quan zhong wen jian	12000
+标注数据	biao zhu shu ju	12000
+核心力量	he xin li liang	12000
+核磁共振	he ci gong zhen	12000
+梯度下降	ti du xia jiang	12000
+检索增强	jian suo zeng qiang	12000
+模型压缩	mo xing ya suo	12000
+模型幻觉	mo xing huan jue	12000
+模型权重	mo xing quan zhong	12000
+模型蒸馏	mo xing zheng liu	12000
+模型量化	mo xing liang hua	12000
+段落切分	duan luo qie fen	12000
+毋庸置疑	wu yong zhi yi	12000
+民宿预订	min su yu ding	12000
+气泡提示	qi pao ti shi	12000
+水到渠成	shui dao qu cheng	12000
+汇报材料	hui bao cai liao	12000
+汇算清缴	hui suan qing jiao	12000
+泛化能力	fan hua neng li	12000
+洗净切块	xi jing qie kuai	12000
+流动比率	liu dong bi lv	12000
+流式输出	liu shi shu chu	12000
+消化内科	xiao hua nei ke	12000
+消息队列	xiao xi dui lie	12000
+消融实验	xiao rong shi yan	12000
+深度学习	shen du xue xi	12000
+混合检索	hun he jian suo	12000
+混合精度	hun he jing du	12000
+清单管理	qing dan guan li	12000
+温度参数	wen du can shu	12000
+滴滴出行	di di chu xing	12000
+澳大利亚	ao da li ya	12000
+激活函数	ji huo han shu	12000
+灰度发布	hui du fa bu	12000
+特征提取	te zheng ti qu	12000
+状态管理	zhuang tai guan li	12000
+独辟蹊径	du pi xi jing	12000
+环境变量	huan jing bian liang	12000
+现在处理	xian zai chu li	12000
+百度地图	bai du di tu	12000
+百度网盘	bai du wang pan	12000
+监督微调	jian du wei diao	12000
+目标检测	mu biao jian ce	12000
+相得益彰	xiang de yi zhang	12000
+相辅相成	xiang fu xiang cheng	12000
+知识产权	zhi shi chan quan	12000
+知识图谱	zhi shi tu pu	12000
+知识蒸馏	zhi shi zheng liu	12000
+石墨文档	shi mo wen dang	12000
+研究假设	yan jiu jia she	12000
+神经内科	shen jing nei ke	12000
+神经网络	shen jing wang luo	12000
+稍后同步	shao hou tong bu	12000
+稍等我查	shao deng wo cha	12000
+稍等片刻	shao deng pian ke	12000
+竞业限制	jing ye xian zhi	12000
+端侧推理	duan ce tui li	12000
+笔试成绩	bi shi cheng ji	12000
+系统提示	xi tong ti shi	12000
+组间休息	zu jian xiu xi	12000
+绩效考核	ji xiao kao he	12000
+缓存穿透	huan cun chuan tou	12000
+网络延迟	wang luo yan chi	12000
+网络故障	wang luo gu zhang	12000
+耳鼻喉科	er bi hou ke	12000
+联表查询	lian biao cha xun	12000
+腾讯会议	teng xun hui yi	12000
+自动补全	zi dong bu quan	12000
+自动规划	zi dong gui hua	12000
+自注意力	zi zhu yi li	12000
+落地实施	luo di shi shi	12000
+融会贯通	rong hui guan tong	12000
+血红蛋白	xue hong dan bai	12000
+补充协议	bu chong xie yi	12000
+见仁见智	jian ren jian zhi	12000
+触类旁通	chu lei pang tong	12000
+言之有理	yan zhi you li	12000
+设计模式	she ji mo shi	12000
+评测指标	ping ce zhi biao	12000
+诉讼时效	su song shi xiao	12000
+语义分割	yu yi fen ge	12000
+语义检索	yu yi jian suo	12000
+语言模型	yu yan mo xing	12000
+语音助手	yu yin zhu shou	12000
+语音合成	yu yin he cheng	12000
+语音识别	yu yin shi bie	12000
+说不上来	shuo bu shang lai	12000
+负载均衡	fu zai jun heng	12000
+责任分工	ze ren fen gong	12000
+起锅烧油	qi guo shao you	12000
+越狱提示	yue yu ti shi	12000
+运动损伤	yun dong sun shang	12000
+违约责任	wei yue ze ren	12000
+连带责任	lian dai ze ren	12000
+通用模型	tong yong mo xing	12000
+配置文件	pei zhi wen jian	12000
+采样温度	cai yang wen du	12000
+量力而行	liang li er xing	12000
+量化精度	liang hua jing du	12000
+金山文档	jin shan wen dang	12000
+长上下文	chang shang xia wen	12000
+闭源模型	bi yuan mo xing	12000
+闭环管理	bi huan guan li	12000
+集成测试	ji cheng ce shi	12000
+需求分析	xu qiu fen xi	12000
+需求评审	xu qiu ping shen	12000
+顺理成章	shun li cheng zhang	12000
+顾名思义	gu ming si yi	12000
+预算申请	yu suan shen qing	12000
+领域模型	ling yu mo xing	12000
+风险评估	feng xian ping gu	12000
+马来西亚	ma lai xi ya	12000
+高德地图	gao de di tu	12000
+麻烦你了	ma fan ni le	12000
+一对一	yi dui yi	12000
+上下文	shang xia wen	12000
+不太行	bu tai xing	12000
+中关村	zhong guan cun	12000
+书签栏	shu qian lan	12000
+二叉树	er cha shu	12000
+交强险	jiao qiang xian	12000
+交换机	jiao huan ji	12000
+以色列	yi se lie	12000
+任务栏	ren wu lan	12000
+优先级	you xian ji	12000
+优化器	you hua qi	12000
+优惠券	you hui quan	12000
+会员卡	hui yuan ka	12000
+体脂率	ti zhi lv	12000
+侧边栏	ce bian lan	12000
+俄罗斯	e luo si	12000
+信息栏	xin xi lan	12000
+信用卡	xin yong ka	12000
+候选栏	hou xuan lan	12000
+候选框	hou xuan kuang	12000
+借记卡	jie ji ka	12000
+充电桩	chong dian zhuang	12000
+免疫力	mian yi li	12000
+关键词	guan jian ci	12000
+兼容性	jian rong xing	12000
+内分泌	nei fen mi	12000
+内存条	nei cun tiao	12000
+内蒙古	nei meng gu	12000
+再说吧	zai shuo ba	12000
+冠心病	guan xin bing	12000
+准确率	zhun que lv	12000
+分数线	fen shu xian	12000
+分词器	fen ci qi	12000
+分辨率	fen bian lv	12000
+列表项	lie biao xiang	12000
+判决书	pan jue shu	12000
+刷新率	shua xin lv	12000
+刹车片	sha che pian	12000
+副作用	fu zuo yong	12000
+加拿大	jia na da	12000
+加载中	jia zai zhong	12000
+加速器	jia su qi	12000
+动态库	dong tai ku	12000
+助学金	zhu xue jin	12000
+卡路里	ka lu li	12000
+参数量	can shu liang	12000
+发动机	fa dong ji	12000
+受不了	shou bu le	12000
+变换器	bian huan qi	12000
+变速箱	bian su xiang	12000
+口腔科	kou qiang ke	12000
+召回率	zhao hui lv	12000
+可用性	ke yong xing	12000
+吞吐量	tun tu liang	12000
+周转率	zhou zhuan lv	12000
+命令行	ming ling hang	12000
+哈尔滨	ha er bin	12000
+哈希表	ha xi biao	12000
+响应式	xiang ying shi	12000
+响应码	xiang ying ma	12000
+回头说	hui tou shuo	12000
+困惑度	kun huo du	12000
+图书馆	tu shu guan	12000
+地址栏	di zhi lan	12000
+填空题	tian kong ti	12000
+增值税	zeng zhi shui	12000
+墨尔本	mo er ben	12000
+墨西哥	mo xi ge	12000
+备案表	bei an biao	12000
+复现性	fu xian xing	12000
+多伦多	duo lun duo	12000
+多模态	duo mo tai	12000
+够用了	gou yong le	12000
+大模型	da mo xing	12000
+太难了	tai nan le	12000
+奖学金	jiang xue jin	12000
+奥克兰	ao ke lan	12000
+好家伙	hao jia huo	12000
+妇产科	fu chan ke	12000
+委托书	wei tuo shu	12000
+学习率	xue xi lv	12000
+安装包	an zhuang bao	12000
+实验组	shi yan zu	12000
+对照组	dui zhao zu	12000
+对话框	dui hua kuang	12000
+对账单	dui zhang dan	12000
+导航栏	dao hang lan	12000
+小模型	xiao mo xing	12000
+小红书	xiao hong shu	12000
+少样本	shao yang ben	12000
+尿常规	niao chang gui	12000
+工具栏	gong ju lan	12000
+序列化	xu lie hua	12000
+归一化	gui yi hua	12000
+微服务	wei fu wu	12000
+微波炉	wei bo lu	12000
+心内科	xin nei ke	12000
+心电图	xin dian tu	12000
+快捷栏	kuai jie lan	12000
+思维树	si wei shu	12000
+思维链	si wei lian	12000
+悬浮窗	xuan fu chuang	12000
+意向书	yi xiang shu	12000
+意大利	yi da li	12000
+所得税	suo de shui	12000
+扩展坞	kuo zhan wu	12000
+扬声器	yang sheng qi	12000
+批处理	pi chu li	12000
+承诺书	cheng nuo shu	12000
+抗生素	kang sheng su	12000
+报销单	bao xiao dan	12000
+拼多多	pin duo duo	12000
+授权书	shou quan shu	12000
+掉落率	diao luo lv	12000
+排行榜	pai hang bang	12000
+推理链	tui li lian	12000
+提示词	ti shi ci	12000
+搜索栏	sou suo lan	12000
+搜索框	sou suo kuang	12000
+摄像头	she xiang tou	12000
+播放栏	bo fang lan	12000
+操作栏	cao zuo lan	12000
+支付宝	zhi fu bao	12000
+收纳箱	shou na xiang	12000
+收藏栏	shou cang lan	12000
+数据库	shu ju ku	12000
+数据集	shu ju ji	12000
+文生图	wen sheng tu	12000
+新加坡	xin jia po	12000
+新西兰	xin xi lan	12000
+方法论	fang fa lun	12000
+无所谓	wu suo wei	12000
+无障碍	wu zhang ai	12000
+旧金山	jiu jin shan	12000
+显示器	xian shi qi	12000
+显著性	xian zhu xing	12000
+晚点聊	wan dian liao	12000
+智能体	zhi neng ti	12000
+有点烦	you dian fan	12000
+束搜索	shu sou suo	12000
+标签栏	biao qian lan	12000
+标题栏	biao ti lan	12000
+样本量	yang ben liang	12000
+模拟考	mo ni kao	12000
+欠拟合	qian ni he	12000
+正则化	zheng ze hua	12000
+毛利率	mao li lv	12000
+水龙头	shui long tou	12000
+油烟机	you yan ji	12000
+波士顿	bo shi dun	12000
+注意力	zhu yi li	12000
+洗衣机	xi yi ji	12000
+洛杉矶	luo shan ji	12000
+测试集	ce shi ji	12000
+消息栏	xiao xi lan	12000
+温哥华	wen ge hua	12000
+热更新	re geng xin	12000
+热水器	re shui qi	12000
+状态栏	zhuang tai lan	12000
+现金流	xian jin liu	12000
+玻璃水	bo li shui	12000
+生成式	sheng cheng shi	12000
+甲状腺	jia zhuang xian	12000
+电饭锅	dian fan guo	12000
+留置针	liu zhi zhen	12000
+登录态	deng lu tai	12000
+白细胞	bai xi bao	12000
+皮肤科	pi fu ke	12000
+看情况	kan qing kuang	12000
+知识库	zhi shi ku	12000
+知识点	zhi shi dian	12000
+石家庄	shi jia zhuang	12000
+破防了	po fang le	12000
+空状态	kong zhuang tai	12000
+精神科	jing shen ke	12000
+糖尿病	tang niao bing	12000
+红细胞	hong xi bao	12000
+网易云	wang yi yun	12000
+聊天栏	liao tian lan	12000
+肝功能	gan gong neng	12000
+肾功能	shen gong neng	12000
+腾讯云	teng xun yun	12000
+自习室	zi xi shi	12000
+芝加哥	zhi jia ge	12000
+苏黎世	su li shi	12000
+菜单栏	cai dan lan	12000
+落地签	luo di qian	12000
+著作权	zhu zuo quan	12000
+葡萄牙	pu tao ya	12000
+血小板	xue xiao ban	12000
+血常规	xue chang gui	12000
+表情栏	biao qing lan	12000
+装机单	zhuang ji dan	12000
+西班牙	xi ban ya	12000
+西雅图	xi ya tu	12000
+观察者	guan cha zhe	12000
+训练集	xun lian ji	12000
+论述题	lun shu ti	12000
+评测集	ping ce ji	12000
+评论栏	ping lun lan	12000
+词向量	ci xiang liang	12000
+试用期	shi yong qi	12000
+请求头	qing qiu tou	12000
+读卡器	du ka qi	12000
+调解书	tiao jie shu	12000
+购物车	gou wu che	12000
+路由器	lu you qi	12000
+转氨酶	zhuan an mei	12000
+输入栏	shu ru lan	12000
+输入框	shu ru kuang	12000
+输入法	shu ru fa	12000
+辛苦了	xin ku le	12000
+过拟合	guo ni he	12000
+返回值	fan hui zhi	12000
+还行吧	hai xing ba	12000
+进度栏	jin du lan	12000
+适配器	shi pei qi	12000
+选择题	xuan ze ti	12000
+通知栏	tong zhi lan	12000
+里程碑	li cheng bei	12000
+重排序	chong pai xu	12000
+防火墙	fang huo qiang	12000
+阿根廷	a gen ting	12000
+阿里云	a li yun	12000
+附加税	fu jia shui	12000
+陆家嘴	lu jia zui	12000
+随便吧	sui bian ba	12000
+隔水蒸	ge shui zheng	12000
+零样本	ling yang ben	12000
+静态库	jing tai ku	12000
+顶不住	ding bu zhu	12000
+饿了么	e le me	12000
+验证集	yan zheng ji	12000
+骨架屏	gu jia ping	12000
+高血压	gao xue ya	12000
+麦克风	mai ke feng	12000
+黑龙江	hei long jiang	12000
+一审	yi shen	9600
+一诺	yi nuo	9600
+上分	shang fen	9600
+上单	shang dan	9600
+上头	shang tou	9600
+上海	shang hai	9600
+上瘾	shang yin	9600
+上线	shang xian	9600
+下单	xia dan	9600
+下路	xia lu	9600
+专利	zhuan li	9600
+东京	dong jing	9600
+东莞	dong guan	9600
+丢包	diu bao	9600
+中单	zhong dan	9600
+丹麦	dan mai	9600
+主板	zhu ban	9600
+主诉	zhu su	9600
+主键	zhu jian	9600
+主题	zhu ti	9600
+丽丽	li li	9600
+丽华	li hua	9600
+丽娜	li na	9600
+丽娟	li juan	9600
+丽萍	li ping	9600
+乏力	fa li	9600
+争议	zheng yi	9600
+事务	shi wu	9600
+二审	er shen	9600
+云南	yun nan	9600
+交互	jiao hu	9600
+交付	jiao fu	9600
+交接	jiao jie	9600
+亦庄	yi zhuang	9600
+亦菲	yi fei	9600
+京东	jing dong	9600
+代理	dai li	9600
+令牌	ling pai	9600
+仲裁	zhong cai	9600
+会诊	hui zhen	9600
+会话	hui hua	9600
+伟东	wei dong	9600
+伟华	wei hua	9600
+伟明	wei ming	9600
+伦敦	lun dun	9600
+估值	gu zhi	9600
+体检	ti jian	9600
+余额	yu e	9600
+佛山	fo shan	9600
+作业	zuo ye	9600
+佳怡	jia yi	9600
+例会	li hui	9600
+依诺	yi nuo	9600
+依赖	yi lai	9600
+侧滑	ce hua	9600
+侵权	qin quan	9600
+俊熙	jun xi	9600
+保养	bao yang	9600
+保定	bao ding	9600
+保底	bao di	9600
+保研	bao yan	9600
+候车	hou che	9600
+借贷	jie dai	9600
+债券	zhai quan	9600
+值班	zhi ban	9600
+儿科	er ke	9600
+充值	chong zhi	9600
+光纤	guang qian	9600
+免责	mian ze	9600
+入职	ru zhi	9600
+公会	gong hui	9600
+公证	gong zheng	9600
+兰州	lan zhou	9600
+关卡	guan ka	9600
+内卷	nei juan	9600
+内网	nei wang	9600
+再审	zai shen	9600
+冰箱	bing xiang	9600
+冲突	chong tu	9600
+决算	jue suan	9600
+冷却	leng que	9600
+净利	jing li	9600
+减脂	jian zhi	9600
+凤英	feng ying	9600
+凭证	ping zheng	9600
+出差	chu chai	9600
+出锅	chu guo	9600
+函数	han shu	9600
+分支	fen zhi	9600
+分期	fen qi	9600
+分栏	fen lan	9600
+分红	fen hong	9600
+分词	fen ci	9600
+分页	fen ye	9600
+切丝	qie si	9600
+切片	qie pian	9600
+列表	lie biao	9600
+判决	pan jue	9600
+利息	li xi	9600
+利润	li run	9600
+别扭	bie niu	9600
+刹车	sha che	9600
+剂量	ji liang	9600
+副本	fu ben	9600
+加密	jia mi	9600
+加油	jia you	9600
+加湿	jia shi	9600
+加班	jia ban	9600
+动画	dong hua	9600
+动脉	dong mai	9600
+动车	dong che	9600
+勾芡	gou qian	9600
+包邮	bao you	9600
+化疗	hua liao	9600
+化验	hua yan	9600
+北京	bei jing	9600
+匹配	pi pei	9600
+千兆	qian zhao	9600
+协程	xie cheng	9600
+单例	dan li	9600
+单栏	dan lan	9600
+南京	nan jing	9600
+南宁	nan ning	9600
+南昌	nan chang	9600
+南非	nan fei	9600
+博文	bo wen	9600
+博涵	bo han	9600
+卧推	wo tui	9600
+卫东	wei dong	9600
+卫华	wei hua	9600
+卫平	wei ping	9600
+印度	yin du	9600
+卷积	juan ji	9600
+厦门	xia men	9600
+参数	can shu	9600
+双栏	shuang lan	9600
+双频	shuang pin	9600
+发热	fa re	9600
+发票	fa piao	9600
+变量	bian liang	9600
+召回	zhao hui	9600
+可欣	ke xin	9600
+可馨	ke xin	9600
+台州	tai zhou	9600
+台湾	tai wan	9600
+台账	tai zhang	9600
+合同	he tong	9600
+合并	he bing	9600
+合肥	he fei	9600
+合规	he gui	9600
+吉林	ji lin	9600
+同步	tong bu	9600
+向量	xiang liang	9600
+吞吐	tun tu	9600
+告警	gao jing	9600
+周报	zhou bao	9600
+咳嗽	ke sou	9600
+咸淡	xian dan	9600
+唐山	tang shan	9600
+商标	shang biao	9600
+嘉兴	jia xing	9600
+嘉怡	jia yi	9600
+嘉豪	jia hao	9600
+四川	si chuan	9600
+回报	hui bao	9600
+回滚	hui gun	9600
+国伟	guo wei	9600
+国华	guo hua	9600
+国富	guo fu	9600
+国平	guo ping	9600
+国庆	guo qing	9600
+国强	guo qiang	9600
+国栋	guo dong	9600
+国良	guo liang	9600
+图标	tu biao	9600
+地漏	di lou	9600
+埃及	ai ji	9600
+基金	ji jin	9600
+堆栈	dui zhan	9600
+增肌	zeng ji	9600
+处方	chu fang	9600
+备案	bei an	9600
+备课	bei ke	9600
+复习	fu xi	9600
+复盘	fu pan	9600
+复诊	fu zhen	9600
+复试	fu shi	9600
+外挂	wai gua	9600
+外网	wai wang	9600
+外设	wai she	9600
+外键	wai jian	9600
+多态	duo tai	9600
+大伟	da wei	9600
+大力	da li	9600
+大连	da lian	9600
+大题	da ti	9600
+天佑	tian you	9600
+天宇	tian yu	9600
+天成	tian cheng	9600
+天河	tian he	9600
+天津	tian jin	9600
+天翔	tian xiang	9600
+天赐	tian ci	9600
+太原	tai yuan	9600
+失效	shi xiao	9600
+失眠	shi mian	9600
+头大	tou da	9600
+头晕	tou yun	9600
+委托	wei tuo	9600
+子墨	zi mo	9600
+子涵	zi han	9600
+子睿	zi rui	9600
+子航	zi hang	9600
+子豪	zi hao	9600
+子轩	zi xuan	9600
+字体	zi ti	9600
+存档	cun dang	9600
+学军	xue jun	9600
+学分	xue fen	9600
+学刚	xue gang	9600
+学文	xue wen	9600
+学良	xue liang	9600
+宁夏	ning xia	9600
+宁波	ning bo	9600
+宇泽	yu ze	9600
+宇航	yu hang	9600
+宇轩	yu xuan	9600
+宇辰	yu chen	9600
+安徽	an hui	9600
+定损	ding sun	9600
+定金	ding jin	9600
+实习	shi xi	9600
+审批	shen pi	9600
+审计	shen ji	9600
+客服	ke fu	9600
+家乐	jia le	9600
+家怡	jia yi	9600
+家明	jia ming	9600
+家豪	jia hao	9600
+容器	rong qi	9600
+宽带	kuan dai	9600
+宿舍	su she	9600
+对冲	dui chong	9600
+对账	dui zhang	9600
+对齐	dui qi	9600
+导师	dao shi	9600
+导航	dao hang	9600
+小丽	xiao li	9600
+小军	xiao jun	9600
+小刚	xiao gang	9600
+小平	xiao ping	9600
+小明	xiao ming	9600
+小燕	xiao yan	9600
+小红	xiao hong	9600
+尴尬	gan ga	9600
+尾款	wei kuan	9600
+尿酸	niao suan	9600
+履行	lv xing	9600
+山东	shan dong	9600
+山西	shan xi	9600
+峻熙	jun xi	9600
+崩溃	beng kui	9600
+嵌入	qian ru	9600
+巴西	ba xi	9600
+巴黎	ba li	9600
+布局	bu ju	9600
+带宽	dai kuan	9600
+帧率	zhen lv	9600
+常州	chang zhou	9600
+常量	chang liang	9600
+年检	nian jian	9600
+并发	bing fa	9600
+幻觉	huan jue	9600
+广东	guang dong	9600
+广州	guang zhou	9600
+广西	guang xi	9600
+床垫	chuang dian	9600
+库存	ku cun	9600
+应付	ying fu	9600
+应收	ying shou	9600
+底盘	di pan	9600
+康复	kang fu	9600
+延迟	yan chi	9600
+建军	jian jun	9600
+建华	jian hua	9600
+建国	jian guo	9600
+建平	jian ping	9600
+建强	jian qiang	9600
+建文	jian wen	9600
+开心	kai xin	9600
+开题	kai ti	9600
+开黑	kai hei	9600
+异响	yi xiang	9600
+异常	yi chang	9600
+引用	yin yong	9600
+引言	yin yan	9600
+弹窗	tan chuang	9600
+强化	qiang hua	9600
+录取	lu qu	9600
+彩超	cai chao	9600
+征信	zheng xin	9600
+律师	lv shi	9600
+徐州	xu zhou	9600
+循环	xun huan	9600
+微信	wei xin	9600
+微博	wei bo	9600
+微调	wei tiao	9600
+德国	de guo	9600
+心悸	xin ji	9600
+心率	xin lv	9600
+心累	xin lei	9600
+志刚	zhi gang	9600
+志强	zhi qiang	9600
+志明	zhi ming	9600
+志豪	zhi hao	9600
+志远	zhi yuan	9600
+志鹏	zhi peng	9600
+快手	kuai shou	9600
+快递	kuai di	9600
+思涵	si han	9600
+思琪	si qi	9600
+思远	si yuan	9600
+急诊	ji zhen	9600
+恶心	e xin	9600
+悉尼	xi ni	9600
+悬挂	xuan gua	9600
+感染	gan ran	9600
+成本	cheng ben	9600
+成都	cheng dou	9600
+战绩	zhan ji	9600
+手感	shou gan	9600
+手术	shou shu	9600
+打包	da bao	9600
+打孔	da kong	9600
+打车	da che	9600
+打野	da ye	9600
+扣分	kou fen	9600
+扭伤	niu shang	9600
+批复	pi fu	9600
+承恩	cheng en	9600
+技能	ji neng	9600
+投资	tou zi	9600
+抖动	dou dong	9600
+抖音	dou yin	9600
+折扣	zhe kou	9600
+折旧	zhe jiu	9600
+护照	hu zhao	9600
+报销	bao xiao	9600
+抹布	ma bu	9600
+抽卡	chou ka	9600
+抽象	chou xiang	9600
+拆机	chai ji	9600
+拆线	chai xian	9600
+拆解	chai jie	9600
+拉伸	la shen	9600
+拉萨	la sa	9600
+拉齐	la qi	9600
+拖把	tuo ba	9600
+招聘	zhao pin	9600
+挂号	gua hao	9600
+挂机	gua ji	9600
+指标	zhi biao	9600
+指针	zhi zhen	9600
+挪威	nuo wei	9600
+振华	zhen hua	9600
+振宇	zhen yu	9600
+换货	huan huo	9600
+授权	shou quan	9600
+掉落	diao luo	9600
+排位	pai wei	9600
+排期	pai qi	9600
+排班	pai ban	9600
+接口	jie kou	9600
+推理	tui li	9600
+提交	ti jiao	9600
+插座	cha zuo	9600
+携程	xie cheng	9600
+摆烂	bai lan	9600
+摊销	tan xiao	9600
+摘要	zhai yao	9600
+支出	zhi chu	9600
+收入	shou ru	9600
+收到	shou dao	9600
+收汁	shou zhi	9600
+攻略	gong lue	9600
+放疗	fang liao	9600
+教材	jiao cai	9600
+教案	jiao an	9600
+散热	san re	9600
+数组	shu zu	9600
+文军	wen jun	9600
+文华	wen hua	9600
+文博	wen bo	9600
+文强	wen qiang	9600
+文斌	wen bin	9600
+文明	wen ming	9600
+文杰	wen jie	9600
+文辉	wen hui	9600
+断点	duan dian	9600
+断线	duan xian	9600
+断言	duan yan	9600
+新疆	xin jiang	9600
+无氧	wu yang	9600
+无线	wu xian	9600
+无语	wu yu	9600
+无锡	wu xi	9600
+日志	ri zhi	9600
+日报	ri bao	9600
+日本	ri ben	9600
+早停	zao ting	9600
+昆明	kun ming	9600
+昌平	chang ping	9600
+明亮	ming liang	9600
+明哲	ming zhe	9600
+明浩	ming hao	9600
+明轩	ming xuan	9600
+明辉	ming hui	9600
+明远	ming yuan	9600
+星宇	xing yu	9600
+星辰	xing chen	9600
+春华	chun hua	9600
+春梅	chun mei	9600
+显卡	xian ka	9600
+显存	xian cun	9600
+晋升	jin sheng	9600
+晒单	shai dan	9600
+晓东	xiao dong	9600
+晓峰	xiao feng	9600
+晓明	xiao ming	9600
+晓燕	xiao yan	9600
+景点	jing dian	9600
+曼谷	man gu	9600
+月报	yue bao	9600
+有氧	you yang	9600
+服了	fu le	9600
+朝阳	zhao yang	9600
+期初	qi chu	9600
+期末	qi mo	9600
+期满	qi man	9600
+本金	ben jin	9600
+机油	ji you	9600
+机票	ji piao	9600
+机箱	ji xiang	9600
+权限	quan xian	9600
+杠杆	gang gan	9600
+条款	tiao kuan	9600
+杭州	hang zhou	9600
+构建	gou jian	9600
+柏林	bo lin	9600
+查房	cha fang	9600
+栅格	zha ge	9600
+校招	xiao zhao	9600
+校验	jiao yan	9600
+样式	yang shi	9600
+桂英	gui ying	9600
+梓涵	zi han	9600
+梓萱	zi xuan	9600
+梓轩	zi xuan	9600
+梦琪	meng qi	9600
+检票	jian piao	9600
+榜单	bang dan	9600
+模板	mo ban	9600
+欣怡	xin yi	9600
+武汉	wu han	9600
+死锁	si suo	9600
+毛利	mao li	9600
+民宿	min su	9600
+氪金	ke jin	9600
+永军	yong jun	9600
+永刚	yong gang	9600
+永华	yong hua	9600
+永平	yong ping	9600
+永康	yong kang	9600
+永强	yong qiang	9600
+永红	yong hong	9600
+永胜	yong sheng	9600
+汇报	hui bao	9600
+江北	jiang bei	9600
+江苏	jiang su	9600
+江西	jiang xi	9600
+沈阳	shen yang	9600
+沙发	sha fa	9600
+河北	he bei	9600
+河南	he nan	9600
+油门	you men	9600
+泉州	quan zhou	9600
+法国	fa guo	9600
+泛型	fan xing	9600
+注释	zhu shi	9600
+泰国	tai guo	9600
+洗车	xi che	9600
+洛阳	luo yang	9600
+流水	liu shui	9600
+流量	liu liang	9600
+测速	ce su	9600
+济南	ji nan	9600
+浙江	zhe jiang	9600
+浦东	pu dong	9600
+浩宇	hao yu	9600
+浩然	hao ran	9600
+浩轩	hao xuan	9600
+海南	hai nan	9600
+海口	hai kou	9600
+海峰	hai feng	9600
+海涛	hai tao	9600
+海淀	hai dian	9600
+海燕	hai yan	9600
+海龙	hai long	9600
+淑华	shu hua	9600
+淑芬	shu fen	9600
+淘宝	tao bao	9600
+深圳	shen zhen	9600
+深蹲	shen dun	9600
+温州	wen zhou	9600
+湖北	hu bei	9600
+湖南	hu nan	9600
+溃烂	kui lan	9600
+满减	man jian	9600
+漏水	lou shui	9600
+潍坊	wei fang	9600
+澳门	ao men	9600
+火候	huo hou	9600
+灰度	hui du	9600
+炎症	yan zheng	9600
+烟台	yan tai	9600
+烦躁	fan zao	9600
+热点	re dian	9600
+热身	re shen	9600
+焦虑	jiao lv	9600
+焯水	chao shui	9600
+熄火	xi huo	9600
+熔断	rong duan	9600
+爆香	bao xiang	9600
+版本	ban ben	9600
+物流	wu liu	9600
+玉兰	yu lan	9600
+玉华	yu hua	9600
+玉梅	yu mei	9600
+玉珍	yu zhen	9600
+珠海	zhu hai	9600
+理财	li cai	9600
+瑞典	rui dian	9600
+瑞士	rui shi	9600
+瑞泽	rui ze	9600
+甘肃	gan su	9600
+生效	sheng xiao	9600
+甲醛	jia quan	9600
+电源	dian yuan	9600
+电瓶	dian ping	9600
+疫苗	yi miao	9600
+病历	bing li	9600
+病理	bing li	9600
+症状	zheng zhuang	9600
+登机	deng ji	9600
+皮肤	pi fu	9600
+监控	jian kong	9600
+盖章	gai zhang	9600
+眼科	yan ke	9600
+督导	du dao	9600
+睿泽	rui ze	9600
+知乎	zhi hu	9600
+砂锅	sha guo	9600
+破防	po fang	9600
+硬拉	ying la	9600
+社招	she zhao	9600
+福州	fu zhou	9600
+福建	fu jian	9600
+离合	li he	9600
+离职	li zhi	9600
+离谱	li pu	9600
+秀兰	xiu lan	9600
+秀华	xiu hua	9600
+秀珍	xiu zhen	9600
+秀芳	xiu fang	9600
+秀英	xiu ying	9600
+科目	ke mu	9600
+秒杀	miao sha	9600
+积分	ji fen	9600
+税号	shui hao	9600
+空调	kong tiao	9600
+窗帘	chuang lian	9600
+立伟	li wei	9600
+立新	li xin	9600
+立项	li xiang	9600
+站会	zhan hui	9600
+端口	duan kou	9600
+笔记	bi ji	9600
+笔试	bi shi	9600
+答辩	da bian	9600
+签名	qian ming	9600
+签收	qian shou	9600
+签署	qian shu	9600
+签证	qian zheng	9600
+简历	jian li	9600
+管辖	guan xia	9600
+索引	suo yin	9600
+红兵	hong bing	9600
+红卫	hong wei	9600
+红旗	hong qi	9600
+红梅	hong mei	9600
+红霞	hong xia	9600
+纪要	ji yao	9600
+纽约	niu yue	9600
+线程	xian cheng	9600
+组件	zu jian	9600
+组队	zu dui	9600
+终端	zhong duan	9600
+绍兴	shao xing	9600
+经开	jing kai	9600
+结算	jie suan	9600
+结项	jie xiang	9600
+绝了	jue le	9600
+继承	ji cheng	9600
+绩点	ji dian	9600
+续签	xu qian	9600
+续航	xu hang	9600
+综述	zong shu	9600
+缓存	huan cun	9600
+编译	bian yi	9600
+缝合	feng he	9600
+缺货	que huo	9600
+网线	wang xian	9600
+罗马	luo ma	9600
+美团	mei tuan	9600
+美国	mei guo	9600
+美满	mei man	9600
+美玲	mei ling	9600
+翻炒	fan chao	9600
+老化	lao hua	9600
+考核	kao he	9600
+考研	kao yan	9600
+考试	kao shi	9600
+肌酐	ji gan	9600
+股息	gu xi	9600
+股票	gu piao	9600
+肿瘤	zhong liu	9600
+背调	bei diao	9600
+胎压	tai ya	9600
+脑梗	nao geng	9600
+脚本	jiao ben	9600
+腌制	yan zhi	9600
+腹痛	fu tong	9600
+自驾	zi jia	9600
+舒坦	shu tan	9600
+节点	jie dian	9600
+芬兰	fen lan	9600
+苏州	su zhou	9600
+若彤	ruo tong	9600
+若曦	ruo xi	9600
+英国	ying guo	9600
+荷兰	he lan	9600
+落地	luo di	9600
+蒸锅	zheng guo	9600
+蒸馏	zheng liu	9600
+蓝牙	lan ya	9600
+融资	rong zi	9600
+血压	xue ya	9600
+血条	xue tiao	9600
+血糖	xue tang	9600
+血脂	xue zhi	9600
+行李	xing li	9600
+行程	xing cheng	9600
+衣柜	yi gui	9600
+补漆	bu qi	9600
+补货	bu huo	9600
+表单	biao dan	9600
+裁定	cai ding	9600
+装备	zhuang bei	9600
+装机	zhuang ji	9600
+西宁	xi ning	9600
+西安	xi an	9600
+西湖	xi hu	9600
+西藏	xi zang	9600
+解密	jie mi	9600
+解除	jie chu	9600
+计提	ji ti	9600
+讨论	tao lun	9600
+记账	ji zhang	9600
+论文	lun wen	9600
+证书	zheng shu	9600
+证人	zheng ren	9600
+证据	zheng ju	9600
+评价	ping jia	9600
+评测	ping ce	9600
+诉讼	su song	9600
+词表	ci biao	9600
+试点	shi dian	9600
+诗涵	shi han	9600
+诗琪	shi qi	9600
+语料	yu liao	9600
+请假	qing jia	9600
+请示	qing shi	9600
+课件	ke jian	9600
+课堂	ke tang	9600
+调休	tiao xiu	9600
+调剂	tiao ji	9600
+调味	tiao wei	9600
+调试	tiao shi	9600
+豆瓣	dou ban	9600
+负债	fu zhai	9600
+财报	cai bao	9600
+责任	ze ren	9600
+贵州	gui zhou	9600
+贵阳	gui yang	9600
+资产	zi chan	9600
+赔偿	pei chang	9600
+走位	zou wei	9600
+起诉	qi su	9600
+越南	yue nan	9600
+跑分	pao fen	9600
+跨域	kua yu	9600
+路由	lu you	9600
+跳闸	tiao zha	9600
+踏实	ta shi	9600
+躺平	tang ping	9600
+转机	zhuan ji	9600
+转正	zhuan zheng	9600
+转诊	zhuan zhen	9600
+轮胎	lun tai	9600
+辅助	fu zhu	9600
+输液	shu ye	9600
+辽宁	liao ning	9600
+过敏	guo min	9600
+返潮	fan chao	9600
+还款	huan kuan	9600
+进程	jin cheng	9600
+违章	wei zhang	9600
+违约	wei yue	9600
+连招	lian zhao	9600
+迪拜	di bai	9600
+退款	tui kuan	9600
+退货	tui huo	9600
+递归	di gui	9600
+通关	tong guan	9600
+通州	tong zhou	9600
+通报	tong bao	9600
+通风	tong feng	9600
+逾期	yu qi	9600
+郁闷	yu men	9600
+郑州	zheng zhou	9600
+部署	bu shu	9600
+都行	dou xing	9600
+配料	pei liao	9600
+配速	pei su	9600
+酒店	jiu dian	9600
+采光	cai guang	9600
+里程	li cheng	9600
+重庆	chong qing	9600
+重构	chong gou	9600
+重连	zhong lian	9600
+金凤	jin feng	9600
+金华	jin hua	9600
+金花	jin hua	9600
+钉钉	ding ding	9600
+银川	yin chuan	9600
+链接	lian jie	9600
+链表	lian biao	9600
+错题	cuo ti	9600
+键鼠	jian shu	9600
+镜像	jing xiang	9600
+长春	chang chun	9600
+长沙	chang sha	9600
+门票	men piao	9600
+门诊	men zhen	9600
+闭环	bi huan	9600
+间距	jian ju	9600
+队列	dui lie	9600
+降频	jiang pin	9600
+限流	xian liu	9600
+陕西	shan xi	9600
+除湿	chu shi	9600
+隔音	ge yin	9600
+雄安	xiong an	9600
+雅婷	ya ting	9600
+雅琪	ya qi	9600
+雅静	ya jing	9600
+集群	ji qun	9600
+雨刮	yu gua	9600
+雨桐	yu tong	9600
+雨欣	yu xin	9600
+雨涵	yu han	9600
+雨萱	yu xuan	9600
+青岛	qing dao	9600
+青海	qing hai	9600
+静怡	jing yi	9600
+静脉	jing mai	9600
+静雯	jing wen	9600
+靠谱	kao pu	9600
+面试	mian shi	9600
+鞋柜	xie gui	9600
+韩国	han guo	9600
+顺义	shun yi	9600
+预习	yu xi	9600
+预付	yu fu	9600
+预售	yu shou	9600
+预算	yu suan	9600
+风扇	feng shan	9600
+风险	feng xian	9600
+飞书	fei shu	9600
+食堂	shi tang	9600
+首尔	shou er	9600
+香港	xiang gang	9600
+验收	yan shou	9600
+骨折	gu zhe	9600
+骨科	gu ke	9600
+高新	gao xin	9600
+高铁	gao tie	9600
+麻了	ma le	9600
+麻醉	ma zui	9600
+鼓楼	gu lou	9600
+丁	ding	9000
+万	mo	9000
+严	yan	9000
+于	yu	9000
+付	fu	9000
+任	ren	9000
+何	he	9000
+余	yu	9000
+侯	hou	9000
+冯	feng	9000
+刘	liu	9000
+卢	lu	9000
+史	shi	9000
+叶	xie	9000
+向	xiang	9000
+吕	lv	9000
+吴	wu	9000
+周	zhou	9000
+唐	tang	9000
+夏	xia	9000
+姚	yao	9000
+姜	jiang	9000
+孔	kong	9000
+孙	sun	9000
+孟	meng	9000
+宋	song	9000
+尹	yin	9000
+崔	cui	9000
+廖	liao	9000
+张	zhang	9000
+彭	peng	9000
+徐	xu	9000
+戴	dai	9000
+方	fang	9000
+曹	cao	9000
+曾	zeng	9000
+朱	zhu	9000
+李	li	9000
+杜	du	9000
+杨	yang	9000
+林	lin	9000
+梁	liang	9000
+武	wu	9000
+段	duan	9000
+毛	mao	9000
+江	jiang	9000
+汤	tang	9000
+汪	wang	9000
+沈	chen	9000
+潘	pan	9000
+熊	xiong	9000
+王	wang	9000
+田	tian	9000
+白	bai	9000
+石	dan	9000
+秦	qin	9000
+程	cheng	9000
+罗	luo	9000
+肖	xiao	9000
+胡	hu	9000
+苏	su	9000
+范	fan	9000
+莫	mo	9000
+董	dong	9000
+蒋	jiang	9000
+蔡	cai	9000
+薛	xue	9000
+袁	yuan	9000
+覃	tan	9000
+许	hu	9000
+谢	xie	9000
+谭	tan	9000
+贺	he	9000
+贾	gu	9000
+赵	zhao	9000
+邓	deng	9000
+邱	qiu	9000
+邵	shao	9000
+邹	zou	9000
+郑	zheng	9000
+郝	hao	9000
+郭	guo	9000
+金	jin	9000
+钟	zhong	9000
+钱	qian	9000
+闫	yan	9000
+陆	liu	9000
+陈	chen	9000
+陶	tao	9000
+雷	lei	9000
+韦	wei	9000
+韩	han	9000
+顾	gu	9000
+马	ma	9000
+高	gao	9000
+魏	wei	9000
+黄	huang	9000
+黎	li	9000
+龙	long	9000
+龚	gong	9000

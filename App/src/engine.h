@@ -9,10 +9,23 @@ namespace pinyin {
 std::string pinyin_split(const std::string& code);
 
 std::vector<Choice> candidates(const std::string& code, bool personalized = true);
+// 上屏后记一次上文搭配（词级 bigram），供下一次候选排序用。
+void note_commit(const std::wstring& word);
+std::wstring last_word();
+size_t context_pairs();
+// 上文搭配次数：prev 后面接 word 的次数。
+int context_count(const std::wstring& prev, const std::wstring& word);
+// 上文打分：见过三元用三元（x8），否则二元次数，都没有给 0。
+int context_score(const std::wstring& prev2, const std::wstring& prev1, const std::wstring& word);
+size_t context_trigrams();
 // What a row actually commits: segment rows leave the rest of the input
 // pending, and the caller feeds that remainder straight back in.
 Resolution commit(const std::string& code, const Choice& choice);
 bool learn(const std::wstring& word);
+// 上屏时连同键位一起记：只记词的话，下次同码的候选里拼不出它。
+bool learn(const std::string& code, const std::wstring& word);
+// 用户一段一段自己拼出来的组合（张+祈+雪）：记成 combo，下次直接给第一位。
+bool learn(const std::string& code, const std::wstring& word, bool combo);
 // 双拼 is a front end to the same rime dictionary: keys are expanded to full
 // pinyin before the engine sees them, so candidates and commits stay in sync.
 bool shuangpin_enabled();

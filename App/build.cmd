@@ -10,12 +10,22 @@ where cl >nul 2>&1 || exit /b 1
 if not exist build mkdir build
 pushd build
 cl /nologo /std:c++20 /utf-8 /W4 /EHsc /O2 /MT /DNOMINMAX /DUNICODE /D_UNICODE /I"..\..\resources\rime\include" /DPINYIN_TEST ..\src\engine.cpp ..\src\split.cpp ..\src\shuangpin.cpp ..\src\rime_backend.cpp ..\src\smoke.cpp /Fe:smoke.exe advapi32.lib ole32.lib shell32.lib uuid.lib || exit /b 1
-cl /nologo /std:c++20 /utf-8 /W4 /EHsc /O2 /MT /DNOMINMAX /DUNICODE /D_UNICODE /I"..\..\resources\rime\include" /LD ..\src\engine.cpp ..\src\split.cpp ..\src\shuangpin.cpp ..\src\rime_backend.cpp ..\src\tsf.cpp ..\src\candidate_popup.cpp ..\src\candidate_skin.cpp ..\src\ink_scene.cpp /Fe:LocalPinyin.dll advapi32.lib user32.lib gdi32.lib msimg32.lib d2d1.lib windowscodecs.lib crypt32.lib ole32.lib shell32.lib uuid.lib /link /DEF:..\src\tsf.def || exit /b 1
+rc /nologo /fo OpenIME.res ..\src\openime.rc || exit /b 1
+cl /nologo /std:c++20 /utf-8 /W4 /EHsc /O2 /MT /DNOMINMAX /DUNICODE /D_UNICODE /I"..\..\resources\rime\include" /LD ..\src\engine.cpp ..\src\split.cpp ..\src\shuangpin.cpp ..\src\rime_backend.cpp ..\src\tsf.cpp ..\src\candidate_popup.cpp ..\src\candidate_skin.cpp ..\src\ink_scene.cpp OpenIME.res /Fe:LocalPinyin.dll advapi32.lib user32.lib gdi32.lib msimg32.lib d2d1.lib windowscodecs.lib crypt32.lib ole32.lib shell32.lib uuid.lib /link /DEF:..\src\tsf.def || exit /b 1
 
 if not exist "..\..\resources\rime\runtime\rime.dll" exit /b 1
 robocopy "..\..\resources\rime\runtime" "." /E /NFL /NDL /NJH /NJS /NC /NS >nul
 if errorlevel 8 exit /b 1
+rem smoke test writes real commits; keep it away from the user phrase file
+set "OPENIME_PHRASES=%TEMP%\openime_smoke_phrases.txt"
+if exist "%OPENIME_PHRASES%" del /q "%OPENIME_PHRASES%"
 smoke.exe --tsf || exit /b 1
 smoke.exe --rime || exit /b 1
 popd
+if /I "%~1"=="--reload" goto publish_reload
 call "%~dp0..\settings\settings.cmd" || exit /b 1
+exit /b 0
+
+:publish_reload
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0publish-reload.ps1"
+exit /b %errorlevel%

@@ -58,8 +58,12 @@ public:
         if (!fs::is_regular_file(data / L"local_pinyin.schema.yaml", error)) return;
         PWSTR local = nullptr;
         if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) return;
-        const fs::path user = fs::path(local) / L"XiangLocalPinyin" / L"Rime";
+        fs::path user = fs::path(local) / L"XiangLocalPinyin" / L"Rime";
         CoTaskMemFree(local);
+        // 测试用：装机后 Rime 把编译产物锁在用户目录里，想试新词典就得换一个用户目录。
+        // 设了 OPENIME_RIME_USER 就走它，生产环境没人设这个变量。
+        if (const wchar_t* override_dir = _wgetenv(L"OPENIME_RIME_USER"))
+            if (*override_dir) user = fs::path(override_dir);
         fs::create_directories(user, error);
         if (error) return;
         HMODULE library = LoadLibraryExW((directory / L"rime.dll").c_str(), nullptr,
@@ -81,7 +85,9 @@ public:
         RIME_STRUCT_INIT(RimeTraits, traits);
         traits.shared_data_dir = shared.c_str();
         traits.prebuilt_data_dir = compiled.c_str();
-        traits.staging_dir = compiled.c_str();
+        // Program Files is read-only for normal typing sessions.
+        const std::string staging = utf8(user / L"build");
+        traits.staging_dir = staging.c_str();
         traits.user_data_dir = user_path.c_str();
         traits.app_name = "rime.xiang-local-pinyin";
         traits.min_log_level = 3;

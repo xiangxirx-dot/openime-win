@@ -4,7 +4,9 @@
 
 Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通过 TSF（Text Services Framework）接收输入。
 
-> **下载即用**：[Release v0.1.0](https://github.com/xiangxirx-dot/openime-win/releases/latest) 提供已打包好的 `LocalPinyin.dll` + `rime.dll` + 词库 + 设置面板 + 皮肤，解压后 `regsvr32` 注册即可，不必自行编译。
+**Windows x64 安装版**：双击 `OpenIME-Setup-x64.exe`，允许 Windows 的管理员权限提示。安装完成后按 **Win + 空格** 选择「OpenIME 拼音」。开始菜单里的「OpenIME 设置」可以切换皮肤和导入词表。在「设置 → 应用 → 已安装的应用」中卸载，个人词表和自行添加的皮肤会保留。
+
+旧版手动安装包见 [v0.1.0](https://github.com/xiangxirx-dot/openime-win/releases/tag/v0.1.0)。从源码制作安装版，先运行 `App/build.cmd`，再用 Inno Setup 6 编译 `installer/OpenIME.iss`，成品在 `App/build/installer/`。
 
 - 全拼 / 简拼 / 纠错 / 整句，模糊音、简繁切换、三套双拼（小鹤 / 自然码 / 微软）
 - 自带 Direct2D 候选框：星云粒子、逐格描边揭示、出场粒子解体，可换皮肤
@@ -126,7 +128,7 @@ Direct2D 的设备在切到输入法时于空闲消息上预热（`CandidatePopu
 | 繁体输出 | 同上的 `traditional` |
 | 皮肤 | 选中的文件复制成 `%LOCALAPPDATA%\OpenIME\active.openime-skin`，并记下 `skin` |
 | 清空词频 | 删除 `HKCU\Software\XiangLocalPinyin\WordFrequency` |
-| 打开皮肤目录 / 导入自造词 | 打开 `skins\`；把选中的词表追加进 `%LOCALAPPDATA%\OpenIME\phrases.txt` |
+| 打开皮肤目录 / 导入自造词 | 打开 `%LOCALAPPDATA%\OpenIME\skins\`；把选中的词表追加进 `%LOCALAPPDATA%\OpenIME\phrases.txt` |
 
 改动不需要重启系统，但**正在运行的应用不会热加载**：关掉再打开那个应用（或重新激活它）才会用新设置。
 

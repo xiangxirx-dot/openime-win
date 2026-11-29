@@ -683,7 +683,9 @@ void act(Ui& ui, int id, HWND hwnd) {
         CreateDirectoryW(app_dir().c_str(), nullptr);
         ShellExecuteW(nullptr, L"open", app_dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (id == kOpenSkins) {
-        const std::wstring folder = exe_dir() + L"\\..\\skins";
+        CreateDirectoryW(app_dir().c_str(), nullptr);
+        const std::wstring folder = app_dir() + L"\\skins";
+        CreateDirectoryW(folder.c_str(), nullptr);
         ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (id == kImportWords) {
         CreateDirectoryW(app_dir().c_str(), nullptr);
@@ -849,7 +851,18 @@ bool render_shot(const std::wstring& path, int press) {
     return ok;
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
+    if (wcscmp(command, L"--enable-profile") == 0 || wcscmp(command, L"--disable-profile") == 0) {
+        HMODULE input = LoadLibraryExW(L"input.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!input) return 1;
+        using LayoutAction = BOOL (WINAPI*)(LPCWSTR, DWORD);
+        auto action = reinterpret_cast<LayoutAction>(GetProcAddress(input, "InstallLayoutOrTip"));
+        constexpr wchar_t profile[] = L"0x0804:{D82DB557-F1DE-4FAD-9EB9-EC300FFC059A}"
+                                      L"{9CC05222-FB72-425E-9002-AE6ACDAF94F6}";
+        const bool ok = action && action(profile, wcscmp(command, L"--disable-profile") == 0 ? 1 : 0);
+        FreeLibrary(input);
+        return ok ? 0 : 1;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &g_d2d);
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),

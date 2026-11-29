@@ -87,6 +87,8 @@ void test_tsf() {
         require(factory_for(service, IID_PPV_ARGS(&factory)) == S_OK, "COM class factory");
         ComPtr<ITfTextInputProcessor> processor;
         require(factory->CreateInstance(nullptr, IID_PPV_ARGS(&processor)) == S_OK, "TSF text processor");
+        ComPtr<ITfTextInputProcessorEx> extended;
+        require(processor.As(&extended) == S_OK, "extended TSF activation interface");
         ComPtr<ITfKeyEventSink> sink;
         require(processor.As(&sink) == S_OK && unload() == S_FALSE, "TSF key event sink");
         BOOL eaten = TRUE;

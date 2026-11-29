@@ -1252,7 +1252,7 @@ namespace {
 constexpr double exit_duration_ms = 470;
 thread_local CandidatePopup* warm_owner = nullptr;
 
-HWND create_candidate_window(DWORD style, int x, int y, int width, int height) {
+HWND create_candidate_window(DWORD style, int x, int y, int width, int height, HWND owner = nullptr) {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     static const bool registered = [instance]() {
         WNDCLASSW info{};
@@ -1263,7 +1263,7 @@ HWND create_candidate_window(DWORD style, int x, int y, int width, int height) {
     }();
     if (!registered) return nullptr;
     return CreateWindowExW(style, L"OpenIMECandidateSurface", L"", WS_POPUP,
-        x, y, width, height, nullptr, nullptr, instance, nullptr);
+        x, y, width, height, owner, nullptr, instance, nullptr);
 }
 
 void exit_particles(HDC dc, RECT panel, int dpi, double elapsed, unsigned seed, StarRenderer& renderer) {
@@ -1444,13 +1444,18 @@ bool CandidatePopup::run_stage_action(const std::string& action) {
     if (action == "settings") {
         // 面板和 DLL 的相对位置会随部署方式变，按常见层级逐个试。
         wchar_t path[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        HMODULE owner = nullptr;
+        static const char anchor = 0;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&anchor), &owner)) return false;
+        if (!GetModuleFileNameW(owner, path, MAX_PATH)) return false;
         std::wstring base{path};
         const auto cut = base.find_last_of(L"\\/");
         if (cut != std::wstring::npos) base.erase(cut + 1);
-        const wchar_t* const suffixes[] = {L"..\\..\\..\\settings\\OpenIMESettings.exe",
-            L"..\\..\\settings\\OpenIMESettings.exe", L"..\\settings\\OpenIMESettings.exe",
-            L"settings\\OpenIMESettings.exe"};
+        const wchar_t* const suffixes[] = {L"settings\\OpenIMESettings.exe",
+            L"..\\settings\\OpenIMESettings.exe", L"..\\..\\settings\\OpenIMESettings.exe",
+            L"..\\..\\..\\settings\\OpenIMESettings.exe"};
         for (const wchar_t* suffix : suffixes) {
             const std::wstring candidate = base + suffix;
             if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
@@ -1629,7 +1634,7 @@ void CandidatePopup::start_resize_echo() {
         | WS_EX_LAYERED | WS_EX_TRANSPARENT;
     const int width = layout_width_ + 2 * effect_margin_;
     const int height = layout_height_ + 2 * effect_margin_;
-    echo.window_ = create_candidate_window(style, old.left, old.top, width, height);
+    echo.window_ = create_candidate_window(style, old.left, old.top, width, height, host_window_);
     if (!echo.window_) return;
     SetWindowLongPtrW(echo.window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&echo));
     echo.original_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(echo.window_, GWLP_WNDPROC,
@@ -1681,6 +1686,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     GetGUIThreadInfo(GetCurrentThreadId(), &info);
     POINT point{};
     HWND anchor = info.hwndCaret ? info.hwndCaret : info.hwndFocus;
+    if (!anchor) anchor = host_window_;
     if (info.hwndCaret) {
         point = {info.rcCaret.left, info.rcCaret.bottom};
         ClientToScreen(info.hwndCaret, &point);
@@ -1698,7 +1704,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         refresh_skin();
         if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
         window_ = create_candidate_window(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
-            point.x, point.y, 0, 0);
+            point.x, point.y, 0, 0, host_window_);
         if (!window_) {
             hide();
             return;
