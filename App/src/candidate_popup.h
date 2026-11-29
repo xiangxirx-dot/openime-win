@@ -67,6 +67,15 @@ public:
     LRESULT stage_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void set_effects(bool enabled) { allow_effects_ = enabled; }
     void set_host_window(HWND host) { host_window_ = host; }
+    void set_caret_position(POINT position, HWND view) {
+        caret_position_ = position;
+        view_window_ = view;
+        has_caret_position_ = true;
+    }
+    void reset_caret_position() {
+        has_caret_position_ = false;
+        view_window_ = nullptr;
+    }
     void warm_up_soon();
     void flash_text(const std::wstring& title, const std::wstring& detail, const char*);
     void flash_mode(bool chinese);
@@ -114,6 +123,9 @@ private:
     mutable StarRenderer star_renderer_;
     HWND window_{};
     HWND host_window_{};
+    HWND view_window_{};
+    POINT caret_position_{};
+    bool has_caret_position_ = false;
     WNDPROC original_proc_{};
     HFONT font_{};
     HBITMAP image_{};

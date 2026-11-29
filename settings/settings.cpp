@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../src/shuangpin.h"
+#include "skin_history.h"
 
 namespace {
 constexpr wchar_t kSettings[] = L"Software\\XiangLocalPinyinSettings";
@@ -670,11 +671,9 @@ void act(Ui& ui, int id, HWND hwnd) {
         write_bool(L"traditional", ui.traditional);
     } else if (id >= kSkinBase && id < kSkinBase + static_cast<int>(ui.skins.size())) {
         const Skin& skin = ui.skins[static_cast<size_t>(id - kSkinBase)];
-        CreateDirectoryW(app_dir().c_str(), nullptr);
         const std::wstring target = app_dir() + L"\\" + kActiveSkin;
-        if (CopyFileW(skin.path.c_str(), target.c_str(), FALSE)) {
+        if (openime::skins::apply({skin.path, skin.label}, target)) {
             ui.skin = skin.label;
-            write_string(L"skin", skin.label);
         }
     } else if (id == kClearWords) {
         RegDeleteTreeW(HKEY_CURRENT_USER, kWordFrequency);

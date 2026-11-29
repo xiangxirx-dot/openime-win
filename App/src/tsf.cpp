@@ -1,9 +1,12 @@
 #include "engine.h"
 #include "candidate_popup.h"
 #include "rime_backend.h"
+#include "skin_history.h"
 #include <windows.h>
 #include <msctf.h>
 #include <ctffunc.h>
+#include <oleauto.h>
+#include <olectl.h>
 #include <wrl/client.h>
 #include <atomic>
 #include <new>
@@ -205,6 +208,44 @@ private:
     void (*note_)(const char*, long, long, long);
 };
 
+class ReadCaret final : public Counted<ITfEditSession> {
+public:
+    explicit ReadCaret(ITfContext* context) : context_(context) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
+        *out = static_cast<ITfEditSession*>(this);
+        AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
+        ComPtr<ITfContextView> view;
+        HRESULT hr = context_->GetActiveView(&view);
+        if (FAILED(hr) || !view) return FAILED(hr) ? hr : S_FALSE;
+        view->GetWnd(&window);
+        TF_SELECTION selection{};
+        ULONG count = 0;
+        hr = context_->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count);
+        ComPtr<ITfRange> range;
+        range.Attach(selection.range);
+        if (FAILED(hr) || count != 1 || !range) return FAILED(hr) ? hr : S_FALSE;
+        hr = range->Collapse(cookie, selection.style.ase == TF_AE_START ? TF_ANCHOR_START : TF_ANCHOR_END);
+        if (FAILED(hr)) return hr;
+        RECT bounds{};
+        BOOL clipped = FALSE;
+        hr = view->GetTextExt(cookie, range.Get(), &bounds, &clipped);
+        if (FAILED(hr)) return hr;
+        if (clipped || bounds.bottom <= bounds.top) return S_FALSE;
+        position = {bounds.left, bounds.bottom};
+        return S_OK;
+    }
+
+    POINT position{};
+    HWND window{};
+private:
+    ComPtr<ITfContext> context_;
+};
+
 class CompositionLifetime final : public Counted<ITfCompositionSink> {
 public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
@@ -305,11 +346,212 @@ private:
     long phase_ = 0;
 };
 
+struct NewSkinMenuRow {
+    const std::wstring& label;
+    HFONT font;
+    UINT dpi;
+    int scale(int pixels) const { return MulDiv(pixels, dpi, 96); }
+};
+
+LRESULT CALLBACK draw_mode_menu(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_MEASUREITEM) {
+        auto& measure = *reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+        if (measure.CtlType == ODT_MENU && measure.itemData) {
+            const auto& row = *reinterpret_cast<const NewSkinMenuRow*>(measure.itemData);
+            HDC dc = GetDC(window);
+            SIZE text{};
+            if (dc) {
+                const auto old = SelectObject(dc, row.font);
+                GetTextExtentPoint32W(dc, row.label.c_str(), static_cast<int>(row.label.size()), &text);
+                SelectObject(dc, old);
+                ReleaseDC(window, dc);
+            }
+            measure.itemWidth = text.cx + row.scale(63);
+            measure.itemHeight = std::max(static_cast<int>(text.cy) + row.scale(6), row.scale(25));
+            return TRUE;
+        }
+    } else if (message == WM_DRAWITEM) {
+        const auto& draw = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
+        if (draw.CtlType == ODT_MENU && draw.itemData) {
+            const auto& row = *reinterpret_cast<const NewSkinMenuRow*>(draw.itemData);
+            const bool selected = (draw.itemState & ODS_SELECTED) != 0;
+            FillRect(draw.hDC, &draw.rcItem, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_MENU));
+            const int state = SaveDC(draw.hDC);
+            SelectObject(draw.hDC, row.font);
+            SetBkMode(draw.hDC, TRANSPARENT);
+            SetTextColor(draw.hDC, GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_MENUTEXT));
+            RECT badge = draw.rcItem;
+            badge.right -= row.scale(10);
+            badge.left = badge.right - row.scale(24);
+            badge.top += (badge.bottom - badge.top - row.scale(17)) / 2;
+            badge.bottom = badge.top + row.scale(17);
+            RECT title = draw.rcItem;
+            title.left += row.scale(8);
+            title.right = badge.left - row.scale(8);
+            DrawTextW(draw.hDC, row.label.c_str(), -1, &title, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            if (const HBRUSH green = CreateSolidBrush(RGB(22, 121, 67))) {
+                FillRect(draw.hDC, &badge, green);
+                DeleteObject(green);
+            }
+            SetTextColor(draw.hDC, RGB(255, 255, 255));
+            DrawTextW(draw.hDC, L"新", 1, &badge, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+            if (state) RestoreDC(draw.hDC, state);
+            return TRUE;
+        }
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+class ModeMenu final : public Counted<ITfLangBarItemButton>, public ITfSource {
+public:
+    explicit ModeMenu(std::function<void()> toggle) : toggle_(std::move(toggle)) {}
+    ULONG STDMETHODCALLTYPE AddRef() override { return Counted::AddRef(); }
+    ULONG STDMETHODCALLTYPE Release() override { return Counted::Release(); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        *out = nullptr;
+        if (iid == IID_IUnknown || iid == IID_ITfLangBarItem || iid == IID_ITfLangBarItemButton)
+            *out = static_cast<ITfLangBarItemButton*>(this);
+        else if (iid == IID_ITfSource) *out = static_cast<ITfSource*>(this);
+        else return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetInfo(TF_LANGBARITEMINFO* info) override {
+        *info = {};
+        info->clsidService = service;
+        info->guidItem = GUID_LBI_INPUTMODE;
+        info->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY | TF_LBI_STYLE_TEXTCOLORICON;
+        wcscpy_s(info->szDescription, L"OpenIME 菜单");
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetStatus(DWORD* status) override {
+        *status = hidden_ ? TF_LBI_STATUS_HIDDEN : 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Show(BOOL visible) override {
+        hidden_ = !visible;
+        if (sink_) sink_->OnUpdate(TF_LBI_STATUS);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTooltipString(BSTR* tip) override {
+        *tip = SysAllocString(L"OpenIME 菜单");
+        return *tip ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE GetText(BSTR* text) override {
+        *text = SysAllocString(chinese_ ? L"中" : L"英");
+        return *text ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE GetIcon(HICON* icon) override {
+        *icon = static_cast<HICON>(LoadImageW(module, MAKEINTRESOURCEW(chinese_ ? 102 : 103),
+            IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+        return *icon ? S_OK : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE InitMenu(ITfMenu* menu) override {
+        if (!menu) return E_INVALIDARG;
+        refresh_entries();
+        for (UINT id = 1; id <= 1 + openime::skins::history_limit; ++id) {
+            const auto label = menu_label(id) + (id == 2 && has_new_skin_ ? L"\t新" : L"");
+            const DWORD flags = id > 1 && id - 2 >= entries_.size() ? TF_LBMENUF_GRAYED : 0;
+            const HRESULT hr = menu->AddMenuItem(id, flags, nullptr, nullptr, label.c_str(),
+                static_cast<ULONG>(label.size()), nullptr);
+            if (FAILED(hr)) return hr;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnMenuSelect(UINT id) override {
+        if (!toggle_) return S_FALSE;
+        if (id == 1) toggle_();
+        else if (id >= 2 && id - 2 < entries_.size()) {
+            if (!openime::skins::apply(entries_[id - 2], candidate_skin_file())) return E_FAIL;
+        } else return S_FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnClick(TfLBIClick, POINT point, const RECT*) override {
+        if (!toggle_) return S_FALSE;
+        HWND host = GetFocus();
+        if (!host) host = GetForegroundWindow();
+        if (!host) return S_FALSE;
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return E_FAIL;
+        refresh_entries();
+        HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
+            point.x, point.y, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        if (owner && !SetWindowLongPtrW(owner, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(draw_mode_menu))) {
+            DestroyWindow(owner);
+            owner = nullptr;
+        }
+        const UINT dpi = GetDpiForWindow(host);
+        NONCLIENTMETRICSW metrics{sizeof(metrics)};
+        HFONT font = nullptr;
+        if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi ? dpi : 96))
+            font = CreateFontIndirectW(&metrics.lfMenuFont);
+        const std::wstring newest = menu_label(2);
+        const NewSkinMenuRow row{newest, font ? font : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT)), dpi ? dpi : 96};
+        for (UINT id = 1; id <= 1 + openime::skins::history_limit; ++id) {
+            const bool is_new = id == 2 && has_new_skin_;
+            if (is_new && owner) {
+                MENUITEMINFOW item{sizeof(item)};
+                item.fMask = MIIM_FTYPE | MIIM_ID | MIIM_DATA | MIIM_STRING;
+                item.fType = MFT_OWNERDRAW;
+                item.wID = id;
+                item.dwItemData = reinterpret_cast<ULONG_PTR>(&row);
+                item.dwTypeData = const_cast<wchar_t*>(newest.c_str());
+                if (InsertMenuItemW(menu, id - 1, TRUE, &item)) continue;
+            }
+            const auto label = menu_label(id) + (is_new ? L"\t新" : L"");
+            const UINT flags = id > 1 && id - 2 >= entries_.size() ? MF_GRAYED : MF_ENABLED;
+            AppendMenuW(menu, MF_STRING | flags, id, label.c_str());
+        }
+        const UINT chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN,
+            point.x, point.y, 0, owner ? owner : host, nullptr);
+        DestroyMenu(menu);
+        if (owner) DestroyWindow(owner);
+        if (font) DeleteObject(font);
+        return chosen ? OnMenuSelect(chosen) : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AdviseSink(REFIID iid, IUnknown* source, DWORD* cookie) override {
+        if (iid != IID_ITfLangBarItemSink || !source || !cookie) return E_INVALIDARG;
+        if (sink_) return CONNECT_E_ADVISELIMIT;
+        const HRESULT hr = source->QueryInterface(IID_PPV_ARGS(&sink_));
+        if (SUCCEEDED(hr)) *cookie = 1;
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE UnadviseSink(DWORD cookie) override {
+        if (cookie != 1 || !sink_) return CONNECT_E_NOCONNECTION;
+        sink_.Reset();
+        return S_OK;
+    }
+    void update_mode(bool chinese) {
+        chinese_ = chinese;
+        if (sink_) sink_->OnUpdate(TF_LBI_ICON | TF_LBI_TEXT);
+    }
+    void disconnect() { toggle_ = {}; }
+private:
+    void refresh_entries() {
+        entries_ = openime::skins::recent();
+        auto next = openime::skins::next_new(candidate_skin_file(), entries_);
+        has_new_skin_ = !next.path.empty();
+        if (has_new_skin_) entries_.insert(entries_.begin(), std::move(next));
+        if (entries_.size() > openime::skins::history_limit) entries_.resize(openime::skins::history_limit);
+    }
+    std::wstring menu_label(UINT id) const {
+        if (id == 1) return chinese_ ? L"中英切换 · 切到英文" : L"中英切换 · 切到中文";
+        return id - 2 < entries_.size() ? entries_[id - 2].label : L"暂无最近使用的皮肤";
+    }
+    std::function<void()> toggle_;
+    ComPtr<ITfLangBarItemSink> sink_;
+    std::vector<openime::skins::Entry> entries_;
+    bool has_new_skin_ = false;
+    bool chinese_ = true;
+    bool hidden_ = false;
+};
+
 class Input final : public Counted<ITfTextInputProcessorEx>, public ITfKeyEventSink,
     public ITfThreadMgrEventSink, public ITfThreadFocusSink, public ITfCompartmentEventSink {
 public:
     Input() : popup_(select_with_mouse, this, dismiss_popup) {}
     ~Input() override {
+        if (mode_menu_) mode_menu_->disconnect();
         stop_shortcut_hook();
         clear();
     }
@@ -361,6 +603,7 @@ public:
         popup_.set_stage_action([this](const std::string& action) {
             if (action == "toggle") {
                 chinese_ = !chinese_;
+                if (mode_menu_) mode_menu_->update_mode(chinese_);
                 popup_.flash_text(chinese_ ? L"\u4e2d\u6587\u8f93\u5165" : L"\u82f1\u6587\u8f93\u5165",
                     chinese_ ? L"\u4e2d" : L"\u82f1", chinese_ ? "cn" : "en");
             } else if (action == "traditional") {
@@ -379,6 +622,14 @@ public:
         else {
             advise_open_mode(manager);
             if (!immersive_) start_shortcut_hook();
+            if (SUCCEEDED(manager->QueryInterface(IID_PPV_ARGS(&langbar_)))) {
+                mode_menu_.Attach(new ModeMenu([this] { toggle_language(); }));
+                mode_menu_->update_mode(chinese_);
+                if (FAILED(langbar_->AddItem(mode_menu_.Get()))) {
+                    mode_menu_.Reset();
+                    langbar_.Reset();
+                }
+            }
         }
         return hr;
     }
@@ -388,6 +639,12 @@ public:
             return published->Deactivate();
         }
         stop_shortcut_hook();
+        if (mode_menu_) {
+            mode_menu_->disconnect();
+            langbar_->RemoveItem(mode_menu_.Get());
+            mode_menu_.Reset();
+            langbar_.Reset();
+        }
         if (open_mode_source_) {
             open_mode_source_->UnadviseSink(std::exchange(open_mode_cookie_, TF_INVALID_COOKIE));
             open_mode_source_.Reset();
@@ -543,6 +800,7 @@ public:
             } else if (const int delta = page_delta(key)) {
                 const size_t current = popup_.page();
                 const size_t target = delta < 0 ? (current ? current - 1 : 0) : current + 1;
+                update_popup_caret();
                 popup_.show(code_, choices_, target, code_hint());
             } else {
                 const size_t number = candidate_number(key);
@@ -848,6 +1106,7 @@ private:
     void toggle_language() {
         if (chinese_ && !release_letters()) return;
         chinese_ = !chinese_;
+        if (mode_menu_) mode_menu_->update_mode(chinese_);
         note("shortcut-mode", chinese_);
         clear();
         popup_.flash_mode(chinese_);
@@ -915,6 +1174,15 @@ private:
         return true;
     }
 
+    void update_popup_caret() {
+        if (!context_ || !id_) return;
+        ComPtr<ReadCaret> caret;
+        caret.Attach(new ReadCaret(context_.Get()));
+        HRESULT result = E_FAIL;
+        const HRESULT requested = context_->RequestEditSession(id_, caret.Get(), TF_ES_SYNC | TF_ES_READ, &result);
+        if (SUCCEEDED(requested) && result == S_OK) popup_.set_caret_position(caret->position, caret->window);
+    }
+
     void refresh() {
         if (immersive_ && context_) {
             ComPtr<ITfContextView> view;
@@ -929,6 +1197,7 @@ private:
         } else if (inserted_ || !immersive_) {
             compose(display_code());
         }
+        update_popup_caret();
         popup_.show(code_, choices_, 0, code_hint());
     }
     void clear(bool animate = false) {
@@ -951,8 +1220,11 @@ private:
         combo_all_single_ = true;
         popup_.hide(animate);
         popup_.set_host_window(nullptr);
+        popup_.reset_caret_position();
     }
     ComPtr<ITfKeystrokeMgr> keys_;
+    ComPtr<ITfLangBarItemMgr> langbar_;
+    ComPtr<ModeMenu> mode_menu_;
     ComPtr<ITfTextInputProcessorEx> published_processor_;
     ComPtr<ITfSource> focus_source_;
     ComPtr<ITfSource> open_mode_source_;

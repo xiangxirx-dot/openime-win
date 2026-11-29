@@ -1683,15 +1683,19 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (stage_idle_) stage_idle_ = false;
     if (exit_started_ || flashing_ || sonar_closing_ || (ink_ && ink_->closing())) hide();
     GUITHREADINFO info{sizeof(info)};
-    GetGUIThreadInfo(GetCurrentThreadId(), &info);
+    GetGUIThreadInfo(view_window_ ? GetWindowThreadProcessId(view_window_, nullptr) : GetCurrentThreadId(), &info);
     POINT point{};
     HWND anchor = info.hwndCaret ? info.hwndCaret : info.hwndFocus;
-    if (!anchor) anchor = host_window_;
-    if (info.hwndCaret) {
+    if (!anchor) anchor = view_window_ ? view_window_ : host_window_;
+    if (!anchor) anchor = GetForegroundWindow();
+    if (has_caret_position_) {
+        point = caret_position_;
+    } else if (info.hwndCaret) {
         point = {info.rcCaret.left, info.rcCaret.bottom};
         ClientToScreen(info.hwndCaret, &point);
-    } else {
-        GetCursorPos(&point);
+    } else if (anchor) {
+        point = {8, 24};
+        ClientToScreen(anchor, &point);
     }
     MONITORINFO monitor{sizeof(monitor)};
     const bool have_monitor = GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &monitor);
