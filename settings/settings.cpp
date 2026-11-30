@@ -277,6 +277,7 @@ int count_phrases();
 
 // 发布里挂着的皮肤（名 -> 地址），reload() 用它算出“还没装”的那几个。
 std::vector<std::pair<std::wstring, std::wstring>> g_remote_skins;
+std::wstring asset_name(const std::wstring& url);
 
 struct Ui {
     ID2D1HwndRenderTarget* hwnd{};
@@ -350,8 +351,18 @@ void reload(Ui& ui) {
     ui.words = word_count();
     ui.remote_skins.clear();
     for (const auto& entry : g_remote_skins) {
+        const std::wstring stem = asset_name(entry.second);
         bool installed = false;
-        for (const Skin& skin : ui.skins) installed = installed || skin.label == entry.first;
+        for (const Skin& skin : ui.skins) {
+            if (skin.label == entry.first) installed = true;
+            // 中文名对上、或本地文件名就是那个资产名，都算已装；
+            // 否则同一张皮肤会同时出现在“已装”和“待下载”里。
+            const size_t slash = skin.path.find_last_of(L"\\");
+            std::wstring file = slash == std::wstring::npos ? skin.path : skin.path.substr(slash + 1);
+            const size_t dot = file.rfind(L'.');
+            if (dot != std::wstring::npos) file.erase(dot);
+            if (file == stem) installed = true;
+        }
         if (!installed) ui.remote_skins.push_back(entry);
     }
     g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size()).height;
@@ -656,6 +667,56 @@ std::wstring asset_name(const std::wstring& url) {
     return name;
 }
 
+// 把一条发布里的资产认一遍：主体包、皮肤、皮肤清单。
+void scan_release(const std::string& body) {
+    g_update_tag = extract_between(body, "\"tag_name\"");
+    if (g_update_tag.empty()) g_update_tag = extract_between(body, "\"name\"");
+    g_update_url.clear();
+    g_core_url.clear();
+    g_manifest_url.clear();
+    g_remote_skins.clear();
+    const std::string key = "\"browser_download_url\"";
+    std::wstring fallback;
+    for (size_t at = body.find(key); at != std::string::npos; at = body.find(key, at + 1)) {
+        const std::wstring url = extract_between(body.substr(at), key);
+        if (url.empty()) continue;
+        std::wstring lower = url;
+        for (wchar_t& c : lower) c = static_cast<wchar_t>(towlower(c));
+        const auto ends = [&](const wchar_t* suffix) {
+            const size_t n = wcslen(suffix);
+            return lower.size() > n && lower.compare(lower.size() - n, n, suffix) == 0;
+        };
+        if (ends(L".openime-skin")) {
+            g_remote_skins.push_back({asset_name(url), url});
+        } else if (ends(L"skins.json")) {
+            g_manifest_url = url;
+        } else if (ends(L".zip")) {
+            if (lower.find(L"core") != std::wstring::npos) g_core_url = url;
+            else if (fallback.empty()) fallback = url;
+        }
+    }
+    g_update_url = g_core_url.empty() ? fallback : g_core_url;
+
+    // GitHub 的资产名不收非 ASCII，所以皮肤用拼音文件名 + 清单里的中文名。
+    if (!g_manifest_url.empty()) {
+        std::string manifest;
+        if (http_request(g_manifest_url, nullptr, nullptr, &manifest)) {
+            std::vector<std::pair<std::wstring, std::wstring>> renamed;
+            for (size_t at = manifest.find("\"file\""); at != std::string::npos;
+                 at = manifest.find("\"file\"", at + 1)) {
+                const std::wstring file = extract_between(manifest.substr(at), "\"file\"");
+                const std::wstring label = extract_between(manifest.substr(at), "\"name\"");
+                if (file.empty()) continue;
+                for (const auto& entry : g_remote_skins) {
+                    if (asset_name(entry.second) + L".openime-skin" == file && !label.empty())
+                        renamed.push_back({label, entry.second});
+                }
+            }
+            if (!renamed.empty()) g_remote_skins = renamed;
+        }
+    }
+}
+
 void start_check(HWND hwnd, Ui& ui) {
     ui.update = 1;
     ui.update_note = L"\u6b63\u5728\u67e5\u8be2 GitHub \u4e0a\u7684\u6700\u65b0\u7248\u672c";
@@ -664,62 +725,8 @@ void start_check(HWND hwnd, Ui& ui) {
     const std::wstring endpoint = update_endpoint();
     std::thread([hwnd, endpoint] {
         std::string body;
-        g_update_tag.clear();
-        g_update_url.clear();
-        g_remote_skins.clear();
-        g_core_url.clear();
-        if (http_request(endpoint, nullptr, nullptr, &body)) {
-            g_update_tag = extract_between(body, "\"tag_name\"");
-            g_update_url = extract_between(body, "\"browser_download_url\"");
-            if (g_update_tag.empty()) g_update_tag = extract_between(body, "\"name\"");
-            // 一条发布里可能挂多个资产：主体包、皮肤、附加组件。这里逐个认。
-            const std::string key = "\"browser_download_url\"";
-            std::wstring fallback;
-            size_t at = 0;
-            while ((at = body.find(key, at)) != std::string::npos) {
-                const size_t begin = body.find('"', at + key.size());
-                if (begin == std::string::npos) break;
-                const size_t end = body.find('"', begin + 1);
-                if (end == std::string::npos) break;
-                const std::wstring url = widen_utf8(body.substr(begin + 1, end - begin - 1));
-                at = end;
-                std::wstring lower = url;
-                for (wchar_t& c : lower) c = static_cast<wchar_t>(towlower(c));
-                if (lower.size() > 13 && lower.compare(lower.size() - 13, 13, L".openime-skin") == 0) {
-                    g_remote_skins.push_back({asset_name(url), url});
-                } else if (lower.size() >= 11 && lower.compare(lower.size() - 11, 11, L"skins.json") == 0) {
-                    g_manifest_url = url;
-                } else if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, L".zip") == 0) {
-                    if (lower.find(L"core") != std::wstring::npos) {
-                        g_core_url = url;      // 只含主体的包，优先用这个
-                    } else if (fallback.empty()) {
-                        fallback = url;        // 老发布只有整包，退一步用它
-                    }
-                }
-            }
-            g_update_url = g_core_url.empty() ? fallback : g_core_url;
-            // GitHub 的资产名不收非 ASCII，所以皮肤用英文文件名 + 清单里的中文名。
-            if (!g_manifest_url.empty()) {
-                std::string manifest;
-                if (http_request(g_manifest_url, nullptr, nullptr, &manifest)) {
-                    std::vector<std::pair<std::wstring, std::wstring>> renamed;
-                    size_t at = 0;
-                    while (true) {
-                        const size_t file_at = manifest.find("\"file\"", at);
-                        if (file_at == std::string::npos) break;
-                        const std::wstring file = extract_between(manifest.substr(file_at), "\"file\"");
-                        const std::wstring label = extract_between(manifest.substr(file_at), "\"name\"");
-                        at = file_at + 6;
-                        if (file.empty()) continue;
-                        for (const auto& entry : g_remote_skins) {
-                            const std::wstring tail = asset_name(entry.second) + L".openime-skin";
-                            if (tail == file && !label.empty()) renamed.push_back({label, entry.second});
-                        }
-                    }
-                    if (!renamed.empty()) g_remote_skins = renamed;
-                }
-            }
-        }
+        if (http_request(endpoint, nullptr, nullptr, &body)) scan_release(body);
+        else { g_update_tag.clear(); g_remote_skins.clear(); }
         PostMessageW(hwnd, kUpdateChecked, 0, 0);
     }).detach();
 }
@@ -1416,39 +1423,30 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         std::wstring line = std::wstring(L"local ") + OPENIME_VERSION + L" remote " + (tag.empty() ? L"?" : tag)
             + (remote > local ? L" -> newer" : L" -> up to date") + L"\n";
         if (ok) {
-            // 顺带把这条发布的资产分个类：主体包有没有、皮肤有几张。
-            bool has_core = false;
-            int skin_assets = 0;
-            const std::string skin_suffix = ".openime-skin";
-            for (size_t at = body.find("\"browser_download_url\""); at != std::string::npos;
-                 at = body.find("\"browser_download_url\"", at + 1)) {
-                const std::wstring url = extract_between(body.substr(at), "\"browser_download_url\"");
-                std::wstring lower = url;
-                for (wchar_t& c : lower) c = static_cast<wchar_t>(towlower(c));
-                if (lower.find(L"core") != std::wstring::npos) has_core = true;
-                if (lower.size() > skin_suffix.size()
-                    && lower.compare(lower.size() - skin_suffix.size(), skin_suffix.size(), L".openime-skin") == 0)
-                    ++skin_assets;
-            }
-            line += std::wstring(L"assets: core=") + (has_core ? L"yes" : L"no") + L" skins="
-                + std::to_wstring(skin_assets) + L"\n";
-            const std::wstring manifest = extract_between(body, "skins.json");
-            if (!manifest.empty() || body.find("skins.json") != std::string::npos) {
-                std::string text;
-                // 清单地址就是那个以 skins.json 结尾的资产
-                for (size_t at = body.find("\"browser_download_url\""); at != std::string::npos;
-                     at = body.find("\"browser_download_url\"", at + 1)) {
-                    const std::wstring url = extract_between(body.substr(at), "\"browser_download_url\"");
-                    if (url.size() > 10 && url.compare(url.size() - 10, 10, L"skins.json") == 0) {
-                        http_request(url, nullptr, nullptr, &text);
-                        break;
-                    }
+            scan_release(body);
+            line += std::wstring(L"assets: core=") + (g_core_url.empty() ? L"no" : L"yes")
+                + L" skins=" + std::to_wstring(g_remote_skins.size()) + L"\n";
+            line += L"names:";
+            for (const auto& entry : g_remote_skins) line += L" " + entry.first;
+            line += L"\n";
+            // 本地面板会显示成“需下载”的那几个：名字和文件名都没对上才算。
+            const std::vector<Skin> local = find_skins();
+            line += L"pending:";
+            for (const auto& entry : g_remote_skins) {
+                const std::wstring stem = asset_name(entry.second);
+                bool installed = false;
+                for (const Skin& skin : local) {
+                    if (skin.label == entry.first) installed = true;
+                    std::wstring file = skin.path;
+                    const size_t slash = file.find_last_of(L"\\");
+                    if (slash != std::wstring::npos) file.erase(0, slash + 1);
+                    const size_t dot = file.rfind(L'.');
+                    if (dot != std::wstring::npos) file.erase(dot);
+                    if (file == stem) installed = true;
                 }
-                int names = 0;
-                for (size_t at = text.find("\"name\""); at != std::string::npos; at = text.find("\"name\"", at + 1))
-                    ++names;
-                line += std::wstring(L"manifest skins=") + std::to_wstring(names) + L"\n";
+                if (!installed) line += L" " + entry.first;
             }
+            line += L"\n";
         }
         // GUI 子系统没有控制台，结果落文件（默认 %TEMP%\openime-update-check.txt）。
         std::wstring out = arg_count >= 3 ? std::wstring(arguments[2]) : std::wstring();
