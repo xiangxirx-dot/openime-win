@@ -1154,6 +1154,38 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         if (g_d2d) g_d2d->Release();
         return ok ? 0 : 1;
     }
+    // --check：不开窗口，直接把更新检查的结果打出来，给脚本和排查用。
+    if (arg_count >= 2 && std::wstring(arguments[1]) == L"--check") {
+        std::string body;
+        const bool ok = http_request(update_endpoint(), nullptr, nullptr, &body);
+        const std::wstring tag = ok ? extract_between(body, "\"tag_name\"") : std::wstring();
+        const int local = version_code(OPENIME_VERSION);
+        const int remote = version_code(tag);
+        std::wstring line = std::wstring(L"local ") + OPENIME_VERSION + L" remote " + (tag.empty() ? L"?" : tag)
+            + (remote > local ? L" -> newer" : L" -> up to date") + L"\n";
+        // GUI 子系统没有控制台，结果落文件（默认 %TEMP%\openime-update-check.txt）。
+        std::wstring out = arg_count >= 3 ? std::wstring(arguments[2]) : std::wstring();
+        if (out.empty()) {
+            wchar_t temp[MAX_PATH]{};
+            GetTempPathW(MAX_PATH, temp);
+            out = std::wstring(temp) + L"openime-update-check.txt";
+        }
+        if (HANDLE file = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL, nullptr)) {
+            const int bytes = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()),
+                nullptr, 0, nullptr, nullptr);
+            std::string utf8(static_cast<size_t>(bytes), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), utf8.data(), bytes,
+                nullptr, nullptr);
+            DWORD written = 0;
+            WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+            CloseHandle(file);
+        }
+        LocalFree(arguments);
+        if (g_text) g_text->Release();
+        if (g_d2d) g_d2d->Release();
+        return ok ? 0 : 1;
+    }
     if (arguments) LocalFree(arguments);
 
     Ui ui;

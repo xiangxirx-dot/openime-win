@@ -27,3 +27,5 @@ Addons/skin-sdk/dist/
 # Author backups and machine-local shortcuts
 *.bak-*
 home.lnk
+settings/update-*.png
+settings/update-check.txt
