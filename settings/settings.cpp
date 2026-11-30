@@ -57,7 +57,8 @@ enum Id {
     kOpenSkins = 32,
     kImportWords = 33,
     kCheckUpdate = 34,
-    kReregister = 32,
+    kReregister = 36,
+    kRemoteSkinBase = 60,
 };
 
 std::wstring settings_string(const wchar_t* name) {
@@ -235,7 +236,47 @@ int word_count() {
     return static_cast<int>(values);
 }
 
+constexpr float kPanelWidth = 880.0f;
+constexpr float kPanelHeight = 900.0f;
+
+// 面板高度取决于皮肤数量（皮肤越多，网格越多行），所以运行时可变。
+float g_panel_height = kPanelHeight;
+
+struct Metrics {
+    float skins_top{240.0f};
+    float skins_h{260.0f};
+    float words_y{508.0f};
+    float maintain_y{600.0f};
+    float update_y{740.0f};
+    float footer_y{872.0f};
+    float height{900.0f};
+    int columns{4};
+};
+
+int skin_columns(size_t count) {
+    if (count > 16) return 6;
+    if (count > 12) return 5;
+    return 4;
+}
+
+Metrics metrics_for(size_t count) {
+    Metrics m;
+    m.columns = skin_columns(count);
+    const int rows = std::max(1, static_cast<int>((count + m.columns - 1) / m.columns));
+    // 标签在 +90、网格从 +114 起，每行 46：卡片必须把最后一行整块装下。
+    m.skins_h = 120.0f + rows * 46.0f;
+    m.words_y = m.skins_top + m.skins_h + 10.0f;
+    m.maintain_y = m.words_y + 94.0f;
+    m.update_y = m.maintain_y + 142.0f;
+    m.footer_y = m.update_y + 136.0f;
+    m.height = m.footer_y + 28.0f;
+    return m;
+}
+
 int count_phrases();
+
+// 发布里挂着的皮肤（名 -> 地址），reload() 用它算出“还没装”的那几个。
+std::vector<std::pair<std::wstring, std::wstring>> g_remote_skins;
 
 struct Ui {
     ID2D1HwndRenderTarget* hwnd{};
@@ -260,6 +301,10 @@ struct Ui {
     bool traditional{};
     std::wstring skin;
     std::vector<Skin> skins;
+    // 发布里存在、但本地还没装的皮肤：显示成“需下载”，点一下才拉。
+    std::vector<std::pair<std::wstring, std::wstring>> remote_skins;
+    std::wstring skin_busy;   // 正在下载的皮肤名
+    int skin_percent{};
     int words{};
     int phrases{};            // 自造词条数（phrases.txt）
     std::wstring status;      // 最近一次操作的反馈
@@ -303,6 +348,13 @@ void reload(Ui& ui) {
     std::sort(ui.skins.begin(), ui.skins.end(),
         [](const Skin& a, const Skin& b) { return a.label < b.label; });
     ui.words = word_count();
+    ui.remote_skins.clear();
+    for (const auto& entry : g_remote_skins) {
+        bool installed = false;
+        for (const Skin& skin : ui.skins) installed = installed || skin.label == entry.first;
+        if (!installed) ui.remote_skins.push_back(entry);
+    }
+    g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size()).height;
 }
 }
 
@@ -434,9 +486,6 @@ int hit_test(const Ui& ui, float x, float y) {
 
 // One place for the design size: the window, the offline renderer and the
 // layout all read these, so the panel can never be laid out taller than it is.
-constexpr float kPanelWidth = 880.0f;
-constexpr float kPanelHeight = 900.0f;
-
 // Device pixels per design unit. The design box has to fit the work area too,
 // otherwise a 200% monitor clips the bottom cards no matter what the DPI says.
 float layout_scale(UINT dpi) {
@@ -446,7 +495,7 @@ float layout_scale(UINT dpi) {
     const float work_w = static_cast<float>(work.right - work.left);
     const float work_h = static_cast<float>(work.bottom - work.top);
     const float fit = std::min({1.0f, (work_w - 48.0f) / (kPanelWidth * dpi_scale),
-        (work_h - 48.0f) / (kPanelHeight * dpi_scale)});
+        (work_h - 48.0f) / (g_panel_height * dpi_scale)});
     return dpi_scale * fit;
 }
 
@@ -568,7 +617,44 @@ std::wstring extract_between(const std::string& text, const std::string& key) {
 
 std::atomic<int> g_update_percent{};
 std::wstring g_update_tag;
-std::wstring g_update_url;
+std::wstring g_update_url;          // 完整包（老发布兜底）
+std::wstring g_core_url;            // 只含主体的包
+std::wstring g_manifest_url;        // skins.json：资产名 -> 显示名
+
+std::string percent_decode(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '%' && i + 2 < text.size()) {
+            const auto digit = [](char c) {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = digit(text[i + 1]);
+            const int lo = digit(text[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>(hi * 16 + lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(text[i] == '+' ? ' ' : text[i]);
+    }
+    return out;
+}
+
+// .../skins/%E6%9A%AE%E8%89%B2.openime-skin -> 暮色
+std::wstring asset_name(const std::wstring& url) {
+    const size_t slash = url.find_last_of(L"/");
+    std::wstring tail = slash == std::wstring::npos ? url : url.substr(slash + 1);
+    std::string bytes;
+    for (wchar_t c : tail) bytes.push_back(static_cast<char>(c));
+    std::wstring name = widen_utf8(percent_decode(bytes));
+    const size_t dot = name.rfind(L'.');
+    if (dot != std::wstring::npos) name.erase(dot);
+    return name;
+}
 
 void start_check(HWND hwnd, Ui& ui) {
     ui.update = 1;
@@ -580,14 +666,79 @@ void start_check(HWND hwnd, Ui& ui) {
         std::string body;
         g_update_tag.clear();
         g_update_url.clear();
+        g_remote_skins.clear();
+        g_core_url.clear();
         if (http_request(endpoint, nullptr, nullptr, &body)) {
             g_update_tag = extract_between(body, "\"tag_name\"");
             g_update_url = extract_between(body, "\"browser_download_url\"");
             if (g_update_tag.empty()) g_update_tag = extract_between(body, "\"name\"");
+            // 一条发布里可能挂多个资产：主体包、皮肤、附加组件。这里逐个认。
+            const std::string key = "\"browser_download_url\"";
+            std::wstring fallback;
+            size_t at = 0;
+            while ((at = body.find(key, at)) != std::string::npos) {
+                const size_t begin = body.find('"', at + key.size());
+                if (begin == std::string::npos) break;
+                const size_t end = body.find('"', begin + 1);
+                if (end == std::string::npos) break;
+                const std::wstring url = widen_utf8(body.substr(begin + 1, end - begin - 1));
+                at = end;
+                std::wstring lower = url;
+                for (wchar_t& c : lower) c = static_cast<wchar_t>(towlower(c));
+                if (lower.size() > 13 && lower.compare(lower.size() - 13, 13, L".openime-skin") == 0) {
+                    g_remote_skins.push_back({asset_name(url), url});
+                } else if (lower.size() >= 11 && lower.compare(lower.size() - 11, 11, L"skins.json") == 0) {
+                    g_manifest_url = url;
+                } else if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, L".zip") == 0) {
+                    if (lower.find(L"core") != std::wstring::npos) {
+                        g_core_url = url;      // 只含主体的包，优先用这个
+                    } else if (fallback.empty()) {
+                        fallback = url;        // 老发布只有整包，退一步用它
+                    }
+                }
+            }
+            g_update_url = g_core_url.empty() ? fallback : g_core_url;
+            // GitHub 的资产名不收非 ASCII，所以皮肤用英文文件名 + 清单里的中文名。
+            if (!g_manifest_url.empty()) {
+                std::string manifest;
+                if (http_request(g_manifest_url, nullptr, nullptr, &manifest)) {
+                    std::vector<std::pair<std::wstring, std::wstring>> renamed;
+                    size_t at = 0;
+                    while (true) {
+                        const size_t file_at = manifest.find("\"file\"", at);
+                        if (file_at == std::string::npos) break;
+                        const std::wstring file = extract_between(manifest.substr(file_at), "\"file\"");
+                        const std::wstring label = extract_between(manifest.substr(file_at), "\"name\"");
+                        at = file_at + 6;
+                        if (file.empty()) continue;
+                        for (const auto& entry : g_remote_skins) {
+                            const std::wstring tail = asset_name(entry.second) + L".openime-skin";
+                            if (tail == file && !label.empty()) renamed.push_back({label, entry.second});
+                        }
+                    }
+                    if (!renamed.empty()) g_remote_skins = renamed;
+                }
+            }
         }
         PostMessageW(hwnd, kUpdateChecked, 0, 0);
     }).detach();
 }
+
+bool ensure_device(Ui& ui, HWND hwnd);
+
+void resize_panel(HWND hwnd, Ui& ui) {
+    g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size()).height;
+    const UINT dpi = GetDpiForWindow(hwnd);
+    ui.scale = layout_scale(dpi);
+    RECT frame{0, 0, static_cast<LONG>(kPanelWidth * ui.scale),
+        static_cast<LONG>(g_panel_height * ui.scale)};
+    AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE)), FALSE, 0, dpi);
+    SetWindowPos(hwnd, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    ensure_device(ui, hwnd);
+}
+
+void start_skin_download(HWND hwnd, Ui& ui, size_t index);
 
 void start_download(HWND hwnd, Ui& ui) {
     // 只有远端确实更新才下：同版本、旧版本一律不动硬盘。
@@ -608,6 +759,7 @@ void start_download(HWND hwnd, Ui& ui) {
         return;
     }
     std::wstring url = asset_override();
+    if (url.empty()) url = g_core_url;
     if (url.empty()) url = g_update_url;
     if (url.empty()) {
         ui.update = 5;
@@ -631,6 +783,28 @@ void start_download(HWND hwnd, Ui& ui) {
     }).detach();
 }
 
+void start_skin_download(HWND hwnd, Ui& ui, size_t index) {
+    if (index >= ui.remote_skins.size()) return;
+    const std::wstring name = ui.remote_skins[index].first;
+    const std::wstring url = ui.remote_skins[index].second;
+    const std::wstring folder = app_dir() + L"\\skins";
+    CreateDirectoryW(app_dir().c_str(), nullptr);
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const std::wstring target = folder + L"\\" + name + L".openime-skin";
+    ui.skin_busy = name;
+    ui.skin_percent = 0;
+    ui.status = L"\u6b63\u5728\u4e0b\u8f7d\u76ae\u80a4 " + name;
+    SetTimer(hwnd, 1, 30, nullptr);
+    std::thread([hwnd, url, target] {
+        HANDLE file = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        bool ok = file != INVALID_HANDLE_VALUE && http_request(url, file, &g_update_percent, nullptr);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        if (!ok) DeleteFileW(target.c_str());
+        PostMessageW(hwnd, kUpdateFinished, ok ? 2 : 0, 0);
+    }).detach();
+}
+
 void paint(Ui& ui) {
     ui.hits.clear();
     ui.hover = kNone;
@@ -642,7 +816,9 @@ void paint(Ui& ui) {
     rt->BeginDraw();
     // The render target already carries the window dpi, so drawing coordinates
     // are DIPs; scaling again here would double the layout on a HiDPI screen.
-    rt->FillRectangle(D2D1::RectF(0, 0, kPanelWidth, kPanelHeight), brushes.background);
+    const Metrics metrics = metrics_for(ui.skins.size() + ui.remote_skins.size());
+    g_panel_height = metrics.height;
+    rt->FillRectangle(D2D1::RectF(0, 0, kPanelWidth, metrics.height), brushes.background);
 
     label(ui, brushes.text, L"OpenIME \u8bbe\u7f6e", D2D1::RectF(32, 18, 600, 54), ui.title);
     label(ui, brushes.muted, L"\u62fc\u97f3\u8f93\u5165\u6cd5 \u00b7 \u8f93\u5165\u6a21\u5f0f\u3001\u5019\u9009\u4e0e\u5916\u89c2",
@@ -671,14 +847,19 @@ void paint(Ui& ui) {
     }
 
     // ---- \u5019\u9009\u4e0e\u5916\u89c2
-    card(ui, brushes, 24, 240, 832, 260, L"\u5019\u9009\u4e0e\u5916\u89c2");
-    toggle(ui, brushes, kAnimations, 48, 286, L"\u52a8\u6548", ui.animations);
-    toggle(ui, brushes, kTraditional, 300, 286, L"\u7e41\u4f53\u8f93\u51fa", ui.traditional);
-    label(ui, brushes.muted, L"\u76ae\u80a4", D2D1::RectF(48, 330, 200, 350), ui.caption);
-    for (size_t i = 0; i < ui.skins.size() && i < 12; ++i) {
-        const float column = 48.0f + (i % 4) * 190.0f;
-        const float row = 354.0f + (i / 4) * 46.0f;
-        const D2D1_RECT_F box = D2D1::RectF(column, row, column + 180, row + 40);
+    card(ui, brushes, 24, metrics.skins_top, 832, metrics.skins_h, L"\u5019\u9009\u4e0e\u5916\u89c2");
+    toggle(ui, brushes, kAnimations, 48, metrics.skins_top + 46.0f, L"\u52a8\u6548", ui.animations);
+    toggle(ui, brushes, kTraditional, 300, metrics.skins_top + 46.0f, L"\u7e41\u4f53\u8f93\u51fa", ui.traditional);
+    label(ui, brushes.muted, L"\u76ae\u80a4",
+        D2D1::RectF(48, metrics.skins_top + 90.0f, 200, metrics.skins_top + 110.0f), ui.caption);
+    {
+    const float gap = 10.0f;
+    const float chip_w = (760.0f - gap * (metrics.columns - 1)) / metrics.columns;
+    const size_t total = ui.skins.size();
+    for (size_t i = 0; i < total; ++i) {
+        const float column = 48.0f + (i % metrics.columns) * (chip_w + gap);
+        const float row = metrics.skins_top + 114.0f + (i / metrics.columns) * 46.0f;
+        const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 40);
         ui.hit(box, kSkinBase + static_cast<int>(i));
         const bool chosen = ui.skin == ui.skins[i].label;
         const D2D1_ROUNDED_RECT shape{box, 10, 10};
@@ -689,35 +870,64 @@ void paint(Ui& ui) {
         label(ui, chosen ? brushes.text : brushes.muted, ui.skins[i].label,
             D2D1::RectF(box.left + 14, box.top + 11, box.right - 14, box.bottom - 6), ui.body);
     }
-    if (ui.skins.empty())
-        label(ui, brushes.muted, L"\u6ca1\u6709\u627e\u5230\u76ae\u80a4\u6587\u4ef6", D2D1::RectF(48, 354, 800, 380), ui.body);
+    for (size_t i = 0; i < ui.remote_skins.size(); ++i) {
+        const size_t index = total + i;
+        const float column = 48.0f + (index % metrics.columns) * (chip_w + gap);
+        const float row = metrics.skins_top + 114.0f + (index / metrics.columns) * 46.0f;
+        const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 40);
+        ui.hit(box, kRemoteSkinBase + static_cast<int>(i));
+        const D2D1_ROUNDED_RECT shape{box, 10, 10};
+        const bool busy = ui.skin_busy == ui.remote_skins[i].first;
+        ui.target->FillRoundedRectangle(shape, brushes.pill);
+        ui.target->DrawRoundedRectangle(shape, ui.hover == kRemoteSkinBase + static_cast<int>(i)
+                ? brushes.accent : brushes.edge, 1.0f);
+        std::wstring text = ui.remote_skins[i].first;
+        if (busy) text += L"  " + std::to_wstring(ui.skin_percent) + L"%";
+        else text += L"  \u2193";
+        label(ui, busy ? brushes.accent : brushes.muted, text,
+            D2D1::RectF(box.left + 14, box.top + 11, box.right - 14, box.bottom - 6), ui.body);
+    }
+    if (ui.skins.empty() && ui.remote_skins.empty())
+        label(ui, brushes.muted, L"\u6ca1\u6709\u627e\u5230\u76ae\u80a4\u6587\u4ef6",
+            D2D1::RectF(48, metrics.skins_top + 114.0f, 800, metrics.skins_top + 140.0f), ui.body);
+    }
 
-    // ---- \u8bcd\u9891
-    card(ui, brushes, 24, 508, 832, 84, L"\u8bcd\u9891\u5b66\u4e60");
+    // ---- 词\u9891
+    card(ui, brushes, 24, metrics.words_y, 832, 84, L"\u8bcd\u9891\u5b66\u4e60");
+
     label(ui, brushes.text,
         L"\u5df2\u5b66\u4e60 " + std::to_wstring(ui.words) + L" \u4e2a\u8bcd\u6761 \u00b7 \u81ea\u9020\u8bcd "
             + std::to_wstring(ui.phrases) + L" \u6761",
-        D2D1::RectF(48, 550, 620, 576), ui.body);
-    button(ui, brushes, kClearWords, D2D1::RectF(660, 542, 800, 578), L"\u6e05\u7a7a\u8bcd\u9891", false);
+        D2D1::RectF(48, metrics.words_y + 42.0f, 620, metrics.words_y + 68.0f), ui.body);
+    button(ui, brushes, kClearWords,
+        D2D1::RectF(660, metrics.words_y + 34.0f, 800, metrics.words_y + 70.0f),
+        L"\u6e05\u7a7a\u8bcd\u9891", false);
 
     // ---- \u7ef4\u62a4
-    card(ui, brushes, 24, 600, 832, 132, L"\u7ef4\u62a4");
-    button(ui, brushes, kOpenDir, D2D1::RectF(48, 630, 208, 666), L"\u6253\u5f00\u6570\u636e\u76ee\u5f55", false);
-    button(ui, brushes, kOpenSkins, D2D1::RectF(48, 674, 208, 710), L"\u6253\u5f00\u76ae\u80a4\u76ee\u5f55", false);
-    button(ui, brushes, kImportWords, D2D1::RectF(224, 674, 384, 710), L"\u5bfc\u5165\u81ea\u9020\u8bcd", false);
+    card(ui, brushes, 24, metrics.maintain_y, 832, 132, L"\u7ef4\u62a4");
+    button(ui, brushes, kOpenDir,
+        D2D1::RectF(48, metrics.maintain_y + 30.0f, 208, metrics.maintain_y + 66.0f),
+        L"\u6253\u5f00\u6570\u636e\u76ee\u5f55", false);
+    button(ui, brushes, kOpenSkins,
+        D2D1::RectF(48, metrics.maintain_y + 74.0f, 208, metrics.maintain_y + 110.0f),
+        L"\u6253\u5f00\u76ae\u80a4\u76ee\u5f55", false);
+    button(ui, brushes, kImportWords,
+        D2D1::RectF(224, metrics.maintain_y + 74.0f, 384, metrics.maintain_y + 110.0f),
+        L"\u5bfc\u5165\u81ea\u9020\u8bcd", false);
     label(ui, brushes.muted, L"\u76ae\u80a4\u3001\u65e5\u5fd7\u3001\u5b57\u5178\u90fd\u5728\u6570\u636e\u76ee\u5f55\u91cc",
-        D2D1::RectF(224, 636, 700, 662), ui.caption);
+        D2D1::RectF(224, metrics.maintain_y + 36.0f, 700, metrics.maintain_y + 62.0f), ui.caption);
     // ---- \u66f4\u65b0
-    card(ui, brushes, 24, 740, 832, 126, L"\u66f4\u65b0");
+    card(ui, brushes, 24, metrics.update_y, 832, 126, L"\u66f4\u65b0");
     {
         label(ui, brushes.text, std::wstring(L"\u5f53\u524d\u7248\u672c v") + OPENIME_VERSION,
-            D2D1::RectF(48, 778, 420, 802), ui.body);
+            D2D1::RectF(48, metrics.update_y + 38.0f, 420, metrics.update_y + 62.0f), ui.body);
         std::wstring note = ui.update_note;
         if (ui.update == 0 && ui.update_note.empty()) note = L"\u6253\u5f00\u9762\u677f\u65f6\u4f1a\u81ea\u52a8\u67e5\u4e00\u6b21 GitHub \u4e0a\u7684\u6700\u65b0\u7248\u672c";
         if (ui.update == 2) note = L"\u53d1\u73b0\u65b0\u7248\u672c " + ui.update_tag + L"\uff0c\u53ef\u4ee5\u76f4\u63a5\u4e0b\u8f7d";
         if (ui.update == 3) note = L"\u6b63\u5728\u4e0b\u8f7d " + std::to_wstring(ui.update_percent) + L"%";
         if (ui.update == 4) note = L"\u5df2\u4e0b\u8f7d\u5230 updates \u76ee\u5f55";
-        label(ui, brushes.muted, note, D2D1::RectF(48, 804, 640, 828), ui.caption);
+        label(ui, brushes.muted, note,
+            D2D1::RectF(48, metrics.update_y + 62.0f, 640, metrics.update_y + 86.0f), ui.caption);
 
         if (ui.update == 1 || ui.update == 3) {
             for (int i = 0; i < 3; ++i) {
@@ -727,16 +937,20 @@ void paint(Ui& ui) {
                                           : static_cast<ID2D1Brush*>(brushes.muted);
                 const float previous = dot->GetOpacity();
                 dot->SetOpacity(lit == 0 ? 1.0f : alpha);
-                ui.target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(236.0f + i * 14.0f, 840.0f), 4.0f, 4.0f), dot);
+                ui.target->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(236.0f + i * 14.0f, metrics.update_y + 96.0f), 4.0f, 4.0f), dot);
                 dot->SetOpacity(previous);
             }
         }
         if (ui.update == 3) {
-            const D2D1_ROUNDED_RECT bar{D2D1::RectF(48, 832, 620, 844), 6, 6};
+            const D2D1_ROUNDED_RECT bar{
+                D2D1::RectF(48, metrics.update_y + 88.0f, 620, metrics.update_y + 100.0f), 6, 6};
             ui.target->FillRoundedRectangle(bar, brushes.pill);
             const float filled = 48.0f + (620.0f - 48.0f) * (ui.update_percent / 100.0f);
             if (filled > 49.0f)
-                ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{D2D1::RectF(48, 832, filled, 844), 6, 6},
+                ui.target->FillRoundedRectangle(
+                    D2D1_ROUNDED_RECT{
+                        D2D1::RectF(48, metrics.update_y + 88.0f, filled, metrics.update_y + 100.0f), 6, 6},
                     brushes.accent);
         }
 
@@ -745,16 +959,18 @@ void paint(Ui& ui) {
             : ui.update == 4 ? L"\u6253\u5f00\u76ee\u5f55"
             : ui.update == 5 ? L"\u91cd\u8bd5"
                              : L"\u68c0\u67e5\u66f4\u65b0";
-        button(ui, brushes, kCheckUpdate, D2D1::RectF(660, 778, 800, 814), caption,
+        button(ui, brushes, kCheckUpdate,
+            D2D1::RectF(660, metrics.update_y + 38.0f, 800, metrics.update_y + 74.0f), caption,
             ui.update == 1 || ui.update == 3);
     }
 
     if (!ui.status.empty())
-        label(ui, brushes.accent, ui.status, D2D1::RectF(400, 590, 832, 616), ui.caption);
+        label(ui, brushes.accent, ui.status,
+            D2D1::RectF(48, metrics.update_y + 104.0f, 640, metrics.update_y + 124.0f), ui.caption);
 
     label(ui, brushes.muted,
         L"\u6539\u52a8\u5728\u4e0b\u4e00\u4e2a\u65b0\u6fc0\u6d3b\u7684\u5e94\u7528\u4e2d\u751f\u6548 \u00b7 Ctrl+Shift+D \u5207\u6362\u5168\u62fc/\u53cc\u62fc \u00b7 Ctrl+Shift+S \u8f6e\u6362\u65b9\u6848",
-        D2D1::RectF(24, 872, 856, 894), ui.caption);
+        D2D1::RectF(24, metrics.footer_y, 856, metrics.footer_y + 22.0f), ui.caption);
 
     const HRESULT hr = rt->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET && ui.hwnd) {
@@ -914,6 +1130,8 @@ void act(Ui& ui, int id, HWND hwnd) {
         if (openime::skins::apply({skin.path, skin.label}, target)) {
             ui.skin = skin.label;
         }
+    } else if (id >= kRemoteSkinBase && id < kRemoteSkinBase + static_cast<int>(ui.remote_skins.size())) {
+        start_skin_download(hwnd, ui, static_cast<size_t>(id - kRemoteSkinBase));
     } else if (id == kClearWords) {
         RegDeleteTreeW(HKEY_CURRENT_USER, kWordFrequency);
         ui.words = 0;
@@ -955,7 +1173,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         const UINT dpi = GetDpiForWindow(hwnd);
         g_ui->scale = layout_scale(dpi);
         RECT frame{0, 0, static_cast<LONG>(kPanelWidth * g_ui->scale),
-            static_cast<LONG>(kPanelHeight * g_ui->scale)};
+            static_cast<LONG>(g_panel_height * g_ui->scale)};
         AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE)), FALSE, 0, dpi);
         SetWindowPos(hwnd, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -968,7 +1186,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_TIMER:
         if (wparam == 1) {
-            if (ui->update == 1 || ui->update == 3) {
+            if (!ui->skin_busy.empty()) {
+                ++ui->spin;
+                ui->skin_percent = g_update_percent.load();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (ui->update == 1 || ui->update == 3) {
                 ++ui->spin;
                 if (ui->update == 3) ui->update_percent = g_update_percent.load();
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -979,6 +1201,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 0;
     case kUpdateChecked: {
         KillTimer(hwnd, 1);
+        reload(*ui);
+        if (!ui->remote_skins.empty()) resize_panel(hwnd, *ui);
         if (g_update_tag.empty()) {
             ui->update = 5;
             ui->update_note = L"\u67e5\u4e0d\u5230\u6700\u65b0\u7248\u672c\uff08\u7f51\u7edc\u4e0d\u901a\u6216\u8fd8\u6ca1\u6709\u53d1\u5e03\uff09";
@@ -996,6 +1220,19 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case kUpdateFinished: {
         KillTimer(hwnd, 1);
+        if (wparam == 2) {
+            // 单张皮肤下完：装进本地目录后重新扫一遍，列表里就变成可选项。
+            const std::wstring done = ui->skin_busy;
+            ui->skin_busy.clear();
+            ui->skin_percent = 0;
+            g_update_percent = 0;
+            reload(*ui);
+            resize_panel(hwnd, *ui);
+            ui->status = done.empty() ? L"\u76ae\u80a4\u5df2\u4e0b\u8f7d"
+                                      : L"\u76ae\u80a4 " + done + L" \u5df2\u4e0b\u8f7d\uff0c\u53ef\u4ee5\u76f4\u63a5\u9009";
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (wparam) {
             ui->update = 4;
             ui->update_percent = 100;
@@ -1081,7 +1318,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
 // without fighting whatever window happens to be on top of the screen.
 bool render_shot(const std::wstring& path, int press) {
     const int width = 880;
-    const int height = static_cast<int>(kPanelHeight);
+    const int height = static_cast<int>(g_panel_height);
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = width;
@@ -1178,6 +1415,41 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         const int remote = version_code(tag);
         std::wstring line = std::wstring(L"local ") + OPENIME_VERSION + L" remote " + (tag.empty() ? L"?" : tag)
             + (remote > local ? L" -> newer" : L" -> up to date") + L"\n";
+        if (ok) {
+            // 顺带把这条发布的资产分个类：主体包有没有、皮肤有几张。
+            bool has_core = false;
+            int skin_assets = 0;
+            const std::string skin_suffix = ".openime-skin";
+            for (size_t at = body.find("\"browser_download_url\""); at != std::string::npos;
+                 at = body.find("\"browser_download_url\"", at + 1)) {
+                const std::wstring url = extract_between(body.substr(at), "\"browser_download_url\"");
+                std::wstring lower = url;
+                for (wchar_t& c : lower) c = static_cast<wchar_t>(towlower(c));
+                if (lower.find(L"core") != std::wstring::npos) has_core = true;
+                if (lower.size() > skin_suffix.size()
+                    && lower.compare(lower.size() - skin_suffix.size(), skin_suffix.size(), L".openime-skin") == 0)
+                    ++skin_assets;
+            }
+            line += std::wstring(L"assets: core=") + (has_core ? L"yes" : L"no") + L" skins="
+                + std::to_wstring(skin_assets) + L"\n";
+            const std::wstring manifest = extract_between(body, "skins.json");
+            if (!manifest.empty() || body.find("skins.json") != std::string::npos) {
+                std::string text;
+                // 清单地址就是那个以 skins.json 结尾的资产
+                for (size_t at = body.find("\"browser_download_url\""); at != std::string::npos;
+                     at = body.find("\"browser_download_url\"", at + 1)) {
+                    const std::wstring url = extract_between(body.substr(at), "\"browser_download_url\"");
+                    if (url.size() > 10 && url.compare(url.size() - 10, 10, L"skins.json") == 0) {
+                        http_request(url, nullptr, nullptr, &text);
+                        break;
+                    }
+                }
+                int names = 0;
+                for (size_t at = text.find("\"name\""); at != std::string::npos; at = text.find("\"name\"", at + 1))
+                    ++names;
+                line += std::wstring(L"manifest skins=") + std::to_wstring(names) + L"\n";
+            }
+        }
         // GUI 子系统没有控制台，结果落文件（默认 %TEMP%\openime-update-check.txt）。
         std::wstring out = arg_count >= 3 ? std::wstring(arguments[2]) : std::wstring();
         if (out.empty()) {
@@ -1219,7 +1491,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     // once the task bar is subtracted; layout_scale shrinks the panel instead of
     // letting the window manager clip the bottom cards.
     const float ui_scale = layout_scale(dpi);
-    RECT frame{0, 0, static_cast<LONG>(kPanelWidth * ui_scale), static_cast<LONG>(kPanelHeight * ui_scale)};
+    RECT frame{0, 0, static_cast<LONG>(kPanelWidth * ui_scale), static_cast<LONG>(g_panel_height * ui_scale)};
     AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME, FALSE, 0, dpi);
     const int frame_w = frame.right - frame.left;
     const int frame_h = frame.bottom - frame.top;

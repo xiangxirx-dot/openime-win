@@ -260,6 +260,21 @@ License: MIT for this project. Third-party notices in [THIRD-PARTY-NOTICES.md](T
 发现更新的版本会**直接开始下载**（`%LOCALAPPDATA%\OpenIME\updates\<tag>.zip`），
 下载过程中显示进度条与转圈，完成后按钮变成「打开目录」，解压替换即可。
 
+### 只下主体，皮肤按需取
+
+一条发布里可以挂多种资产，面板会自动分类：
+
+| 资产名 | 用途 |
+|---|---|
+| 名字里带 `core` 的 `.zip` | **主体包**（程序本体 + 设置面板 + `rime.dll`），更新只下这个 |
+| `*.openime-skin` | 单张皮肤，本地没有时显示成「皮肤名 ↓」的待下载项 |
+| `skins.json` | 皮肤清单（`{"skins":[{"file":"moyun.openime-skin","name":"墨韵"}]}`），用来给英文资产名配中文显示名 |
+
+更新**不会**把 `skins/`、`Addons/` 一起拖下来：包里有主体就替换主体，皮肤和附件分别走各自的下载。
+GitHub 的资产名不接受非 ASCII，所以皮肤文件名用拼音，中文名写在 `skins.json` 里。
+
+面板里的皮肤网格会随数量自己换列（4/5/6 列）并让卡片长高，装不下时整块面板按工作区等比缩小。
+
 版本号只有一处定义：[App/src/version.h](App/src/version.h)。改它，面板显示、
 自检输出、更新比较的基准一起变。
 
