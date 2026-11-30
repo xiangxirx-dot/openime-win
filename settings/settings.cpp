@@ -590,6 +590,23 @@ void start_check(HWND hwnd, Ui& ui) {
 }
 
 void start_download(HWND hwnd, Ui& ui) {
+    // 只有远端确实更新才下：同版本、旧版本一律不动硬盘。
+    if (version_code(g_update_tag) <= version_code(OPENIME_VERSION)) {
+        ui.update = 0;
+        ui.update_note = g_update_tag.empty() ? L"\u5df2\u662f\u6700\u65b0\u7248\u672c"
+                                             : L"\u5df2\u662f\u6700\u65b0\u7248\u672c\uff08" + g_update_tag + L"\uff09";
+        return;
+    }
+    // 同一个包已经下过就不重复下，免得每次开面板都占带宽。
+    const std::wstring folder = app_dir() + L"\\updates";
+    const std::wstring existing = folder + L"\\" + g_update_tag + L".zip";
+    if (GetFileAttributesW(existing.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        ui.update = 4;
+        ui.update_tag = g_update_tag;
+        ui.update_file = existing;
+        ui.update_note = L"\u5df2\u4e0b\u8f7d " + g_update_tag + L"\uff0c\u89e3\u538b\u540e\u66ff\u6362\u5373\u53ef";
+        return;
+    }
     std::wstring url = asset_override();
     if (url.empty()) url = g_update_url;
     if (url.empty()) {
@@ -597,10 +614,8 @@ void start_download(HWND hwnd, Ui& ui) {
         ui.update_note = L"\u8fd9\u4e2a\u53d1\u5e03\u91cc\u6ca1\u6709\u627e\u5230\u53ef\u4e0b\u8f7d\u7684\u5305";
         return;
     }
-    const std::wstring folder = app_dir() + L"\\updates";
     CreateDirectoryW(folder.c_str(), nullptr);
-    std::wstring name = g_update_tag.empty() ? L"latest" : g_update_tag;
-    const std::wstring target = folder + L"\\" + name + L".zip";
+    const std::wstring target = existing;
     ui.update = 3;
     ui.update_percent = 0;
     ui.update_file = target;
@@ -698,7 +713,7 @@ void paint(Ui& ui) {
         label(ui, brushes.text, std::wstring(L"\u5f53\u524d\u7248\u672c v") + OPENIME_VERSION,
             D2D1::RectF(48, 778, 420, 802), ui.body);
         std::wstring note = ui.update_note;
-        if (ui.update == 0) note = L"\u6253\u5f00\u9762\u677f\u65f6\u4f1a\u81ea\u52a8\u67e5\u4e00\u6b21 GitHub \u4e0a\u7684\u6700\u65b0\u7248\u672c";
+        if (ui.update == 0 && ui.update_note.empty()) note = L"\u6253\u5f00\u9762\u677f\u65f6\u4f1a\u81ea\u52a8\u67e5\u4e00\u6b21 GitHub \u4e0a\u7684\u6700\u65b0\u7248\u672c";
         if (ui.update == 2) note = L"\u53d1\u73b0\u65b0\u7248\u672c " + ui.update_tag + L"\uff0c\u53ef\u4ee5\u76f4\u63a5\u4e0b\u8f7d";
         if (ui.update == 3) note = L"\u6b63\u5728\u4e0b\u8f7d " + std::to_wstring(ui.update_percent) + L"%";
         if (ui.update == 4) note = L"\u5df2\u4e0b\u8f7d\u5230 updates \u76ee\u5f55";
