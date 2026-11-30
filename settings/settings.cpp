@@ -14,9 +14,14 @@
 #include <dwrite.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <winhttp.h>
+
+#pragma comment(lib, "winhttp.lib")
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
+#include <thread>
 #include <fstream>
 #include <cstring>
 #include <string>
@@ -24,6 +29,7 @@
 
 #include "../src/shuangpin.h"
 #include "skin_history.h"
+#include "../App/src/version.h"
 
 namespace {
 constexpr wchar_t kSettings[] = L"Software\\XiangLocalPinyinSettings";
@@ -50,6 +56,7 @@ enum Id {
     kOpenDir = 31,
     kOpenSkins = 32,
     kImportWords = 33,
+    kCheckUpdate = 34,
     kReregister = 32,
 };
 
@@ -257,6 +264,14 @@ struct Ui {
     int phrases{};            // 自造词条数（phrases.txt）
     std::wstring status;      // 最近一次操作的反馈
 
+    // 更新检查：0 未查 / 1 检查中 / 2 有新版本 / 3 下载中 / 4 已下载 / 5 失败
+    int update{};
+    int update_percent{};
+    int spin{};               // 转圈动画的相位
+    std::wstring update_tag;  // 远端版本
+    std::wstring update_file; // 下载落的压缩包
+    std::wstring update_note; // 一句话说明
+
     bool inside(const D2D1_RECT_F& r) const {
         return mouse_x >= r.left && mouse_x <= r.right && mouse_y >= r.top && mouse_y <= r.bottom;
     }
@@ -420,7 +435,7 @@ int hit_test(const Ui& ui, float x, float y) {
 // One place for the design size: the window, the offline renderer and the
 // layout all read these, so the panel can never be laid out taller than it is.
 constexpr float kPanelWidth = 880.0f;
-constexpr float kPanelHeight = 678.0f;
+constexpr float kPanelHeight = 900.0f;
 
 // Device pixels per design unit. The design box has to fit the work area too,
 // otherwise a 200% monitor clips the bottom cards no matter what the DPI says.
@@ -433,6 +448,172 @@ float layout_scale(UINT dpi) {
     const float fit = std::min({1.0f, (work_w - 48.0f) / (kPanelWidth * dpi_scale),
         (work_h - 48.0f) / (kPanelHeight * dpi_scale)});
     return dpi_scale * fit;
+}
+
+
+// ---------------------------------------------------------------- 更新
+// 查一次版本不值得为它拖进 libcurl，所以直接用 WinHTTP；请求跑在后台线程，
+// 结果 PostMessage 回窗口线程，界面靠 WM_TIMER 转圈。
+constexpr UINT kUpdateChecked = WM_APP + 11;
+constexpr UINT kUpdateProgress = WM_APP + 12;
+constexpr UINT kUpdateFinished = WM_APP + 13;
+
+std::wstring widen_utf8(const std::string& text) {
+    if (text.empty()) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(static_cast<size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), size);
+    return out;
+}
+
+std::wstring update_endpoint() {
+    wchar_t buffer[1024]{};
+    if (GetEnvironmentVariableW(L"OPENIME_UPDATE_URL", buffer, 1024)) return buffer;
+    return std::wstring(L"https://api.github.com/repos/") + OPENIME_REPO + L"/releases/latest";
+}
+
+std::wstring asset_override() {
+    wchar_t buffer[1024]{};
+    if (GetEnvironmentVariableW(L"OPENIME_UPDATE_ZIP", buffer, 1024)) return buffer;
+    return {};
+}
+
+// file 为空表示只要内容；percent 非空表示顺带报进度。
+bool http_request(const std::wstring& url, HANDLE file, std::atomic<int>* percent, std::string* body) {
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof(parts);
+    wchar_t host[256]{};
+    wchar_t path[2048]{};
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = 256;
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) return false;
+
+    HINTERNET session = WinHttpOpen(L"OpenIME-Updater/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) return false;
+    HINTERNET connect = WinHttpConnect(session, host, parts.nPort, 0);
+    HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES, parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                : nullptr;
+    bool ok = request != nullptr;
+    if (ok) {
+        // GitHub 的接口要求带 User-Agent，否则直接 403。
+        const wchar_t* headers = L"User-Agent: OpenIME\r\nAccept: application/vnd.github+json\r\n";
+        ok = WinHttpSendRequest(request, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(request, nullptr);
+    }
+    DWORD status = 0;
+    DWORD size = sizeof(status);
+    if (ok)
+        ok = WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
+            status >= 200 && status < 300;
+    DWORD total = 0;
+    size = sizeof(total);
+    if (ok)
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &total, &size, WINHTTP_NO_HEADER_INDEX);
+    DWORD received = 0;
+    while (ok) {
+        char chunk[16384];
+        DWORD read = 0;
+        if (!WinHttpReadData(request, chunk, sizeof(chunk), &read) || !read) break;
+        received += read;
+        if (file) {
+            DWORD written = 0;
+            if (!WriteFile(file, chunk, read, &written, nullptr)) {
+                ok = false;
+                break;
+            }
+        } else if (body) {
+            body->append(chunk, read);
+        }
+        if (percent && total) *percent = static_cast<int>(std::min<DWORD>(100, received * 100 / total));
+    }
+    if (ok && percent) *percent = 100;
+    if (request) WinHttpCloseHandle(request);
+    if (connect) WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    return ok;
+}
+
+// "v0.1.2" -> 102，用来比大小；解析不出来就当 0。
+int version_code(const std::wstring& tag) {
+    int parts[3]{};
+    int index = 0;
+    const wchar_t* cursor = tag.c_str();
+    while (*cursor && (*cursor < L'0' || *cursor > L'9')) ++cursor;
+    while (*cursor && index < 3) {
+        int value = 0;
+        while (*cursor >= L'0' && *cursor <= L'9') value = value * 10 + (*cursor++ - L'0');
+        parts[index++] = value;
+        if (*cursor != L'.') break;
+        ++cursor;
+    }
+    return parts[0] * 10000 + parts[1] * 100 + parts[2];
+}
+
+std::wstring extract_between(const std::string& text, const std::string& key) {
+    const size_t at = text.find(key);
+    if (at == std::string::npos) return {};
+    size_t begin = text.find('"', at + key.size());
+    if (begin == std::string::npos) return {};
+    ++begin;
+    const size_t end = text.find('"', begin);
+    if (end == std::string::npos) return {};
+    return widen_utf8(text.substr(begin, end - begin));
+}
+
+std::atomic<int> g_update_percent{};
+std::wstring g_update_tag;
+std::wstring g_update_url;
+
+void start_check(HWND hwnd, Ui& ui) {
+    ui.update = 1;
+    ui.update_note = L"\u6b63\u5728\u67e5\u8be2 GitHub \u4e0a\u7684\u6700\u65b0\u7248\u672c";
+    SetTimer(hwnd, 1, 30, nullptr);
+    PostMessageW(hwnd, WM_PAINT, 0, 0);
+    const std::wstring endpoint = update_endpoint();
+    std::thread([hwnd, endpoint] {
+        std::string body;
+        g_update_tag.clear();
+        g_update_url.clear();
+        if (http_request(endpoint, nullptr, nullptr, &body)) {
+            g_update_tag = extract_between(body, "\"tag_name\"");
+            g_update_url = extract_between(body, "\"browser_download_url\"");
+            if (g_update_tag.empty()) g_update_tag = extract_between(body, "\"name\"");
+        }
+        PostMessageW(hwnd, kUpdateChecked, 0, 0);
+    }).detach();
+}
+
+void start_download(HWND hwnd, Ui& ui) {
+    std::wstring url = asset_override();
+    if (url.empty()) url = g_update_url;
+    if (url.empty()) {
+        ui.update = 5;
+        ui.update_note = L"\u8fd9\u4e2a\u53d1\u5e03\u91cc\u6ca1\u6709\u627e\u5230\u53ef\u4e0b\u8f7d\u7684\u5305";
+        return;
+    }
+    const std::wstring folder = app_dir() + L"\\updates";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    std::wstring name = g_update_tag.empty() ? L"latest" : g_update_tag;
+    const std::wstring target = folder + L"\\" + name + L".zip";
+    ui.update = 3;
+    ui.update_percent = 0;
+    ui.update_file = target;
+    g_update_percent = 0;
+    SetTimer(hwnd, 1, 30, nullptr);
+    std::thread([hwnd, url, target] {
+        HANDLE file = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        bool ok = file != INVALID_HANDLE_VALUE &&
+            http_request(url, file, &g_update_percent, nullptr);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        PostMessageW(hwnd, kUpdateFinished, ok ? 1 : 0, 0);
+    }).detach();
 }
 
 void paint(Ui& ui) {
@@ -453,6 +634,7 @@ void paint(Ui& ui) {
         D2D1::RectF(32, 54, 700, 74), ui.caption);
     label(ui, brushes.muted, L"\u6240\u6709\u8bbe\u7f6e\u5b58\u5728\u6ce8\u518c\u8868\uff0c\u4e0d\u4f1a\u4e22\u5931",
         D2D1::RectF(556, 30, 848, 50), ui.caption);
+    label(ui, brushes.accent, std::wstring(L"v") + OPENIME_VERSION, D2D1::RectF(556, 50, 848, 68), ui.caption);
 
     // ---- \u8f93\u5165\u6a21\u5f0f
     card(ui, brushes, 24, 80, 832, 150, L"\u8f93\u5165\u6a21\u5f0f");
@@ -474,7 +656,7 @@ void paint(Ui& ui) {
     }
 
     // ---- \u5019\u9009\u4e0e\u5916\u89c2
-    card(ui, brushes, 24, 240, 832, 170, L"\u5019\u9009\u4e0e\u5916\u89c2");
+    card(ui, brushes, 24, 240, 832, 260, L"\u5019\u9009\u4e0e\u5916\u89c2");
     toggle(ui, brushes, kAnimations, 48, 286, L"\u52a8\u6548", ui.animations);
     toggle(ui, brushes, kTraditional, 300, 286, L"\u7e41\u4f53\u8f93\u51fa", ui.traditional);
     label(ui, brushes.muted, L"\u76ae\u80a4", D2D1::RectF(48, 330, 200, 350), ui.caption);
@@ -496,26 +678,68 @@ void paint(Ui& ui) {
         label(ui, brushes.muted, L"\u6ca1\u6709\u627e\u5230\u76ae\u80a4\u6587\u4ef6", D2D1::RectF(48, 354, 800, 380), ui.body);
 
     // ---- \u8bcd\u9891
-    card(ui, brushes, 24, 418, 832, 84, L"\u8bcd\u9891\u5b66\u4e60");
+    card(ui, brushes, 24, 508, 832, 84, L"\u8bcd\u9891\u5b66\u4e60");
     label(ui, brushes.text,
         L"\u5df2\u5b66\u4e60 " + std::to_wstring(ui.words) + L" \u4e2a\u8bcd\u6761 \u00b7 \u81ea\u9020\u8bcd "
             + std::to_wstring(ui.phrases) + L" \u6761",
-        D2D1::RectF(48, 460, 620, 486), ui.body);
-    button(ui, brushes, kClearWords, D2D1::RectF(660, 452, 800, 488), L"\u6e05\u7a7a\u8bcd\u9891", false);
+        D2D1::RectF(48, 550, 620, 576), ui.body);
+    button(ui, brushes, kClearWords, D2D1::RectF(660, 542, 800, 578), L"\u6e05\u7a7a\u8bcd\u9891", false);
 
     // ---- \u7ef4\u62a4
-    card(ui, brushes, 24, 510, 832, 132, L"\u7ef4\u62a4");
-    button(ui, brushes, kOpenDir, D2D1::RectF(48, 540, 208, 576), L"\u6253\u5f00\u6570\u636e\u76ee\u5f55", false);
-    button(ui, brushes, kOpenSkins, D2D1::RectF(48, 584, 208, 620), L"\u6253\u5f00\u76ae\u80a4\u76ee\u5f55", false);
-    button(ui, brushes, kImportWords, D2D1::RectF(224, 584, 384, 620), L"\u5bfc\u5165\u81ea\u9020\u8bcd", false);
+    card(ui, brushes, 24, 600, 832, 132, L"\u7ef4\u62a4");
+    button(ui, brushes, kOpenDir, D2D1::RectF(48, 630, 208, 666), L"\u6253\u5f00\u6570\u636e\u76ee\u5f55", false);
+    button(ui, brushes, kOpenSkins, D2D1::RectF(48, 674, 208, 710), L"\u6253\u5f00\u76ae\u80a4\u76ee\u5f55", false);
+    button(ui, brushes, kImportWords, D2D1::RectF(224, 674, 384, 710), L"\u5bfc\u5165\u81ea\u9020\u8bcd", false);
     label(ui, brushes.muted, L"\u76ae\u80a4\u3001\u65e5\u5fd7\u3001\u5b57\u5178\u90fd\u5728\u6570\u636e\u76ee\u5f55\u91cc",
-        D2D1::RectF(224, 546, 700, 572), ui.caption);
+        D2D1::RectF(224, 636, 700, 662), ui.caption);
+    // ---- \u66f4\u65b0
+    card(ui, brushes, 24, 740, 832, 126, L"\u66f4\u65b0");
+    {
+        label(ui, brushes.text, std::wstring(L"\u5f53\u524d\u7248\u672c v") + OPENIME_VERSION,
+            D2D1::RectF(48, 778, 420, 802), ui.body);
+        std::wstring note = ui.update_note;
+        if (ui.update == 0) note = L"\u6253\u5f00\u9762\u677f\u65f6\u4f1a\u81ea\u52a8\u67e5\u4e00\u6b21 GitHub \u4e0a\u7684\u6700\u65b0\u7248\u672c";
+        if (ui.update == 2) note = L"\u53d1\u73b0\u65b0\u7248\u672c " + ui.update_tag + L"\uff0c\u53ef\u4ee5\u76f4\u63a5\u4e0b\u8f7d";
+        if (ui.update == 3) note = L"\u6b63\u5728\u4e0b\u8f7d " + std::to_wstring(ui.update_percent) + L"%";
+        if (ui.update == 4) note = L"\u5df2\u4e0b\u8f7d\u5230 updates \u76ee\u5f55";
+        label(ui, brushes.muted, note, D2D1::RectF(48, 804, 640, 828), ui.caption);
+
+        if (ui.update == 1 || ui.update == 3) {
+            for (int i = 0; i < 3; ++i) {
+                const int lit = (ui.spin / 4 + i) % 3;
+                const float alpha = lit == 0 ? 0.95f : (lit == 1 ? 0.45f : 0.18f);
+                ID2D1Brush* dot = lit == 0 ? static_cast<ID2D1Brush*>(brushes.accent)
+                                          : static_cast<ID2D1Brush*>(brushes.muted);
+                const float previous = dot->GetOpacity();
+                dot->SetOpacity(lit == 0 ? 1.0f : alpha);
+                ui.target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(236.0f + i * 14.0f, 840.0f), 4.0f, 4.0f), dot);
+                dot->SetOpacity(previous);
+            }
+        }
+        if (ui.update == 3) {
+            const D2D1_ROUNDED_RECT bar{D2D1::RectF(48, 832, 620, 844), 6, 6};
+            ui.target->FillRoundedRectangle(bar, brushes.pill);
+            const float filled = 48.0f + (620.0f - 48.0f) * (ui.update_percent / 100.0f);
+            if (filled > 49.0f)
+                ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{D2D1::RectF(48, 832, filled, 844), 6, 6},
+                    brushes.accent);
+        }
+
+        const wchar_t* caption = ui.update == 2 ? L"\u4e0b\u8f7d\u66f4\u65b0"
+            : ui.update == 3 ? L"\u4e0b\u8f7d\u4e2d"
+            : ui.update == 4 ? L"\u6253\u5f00\u76ee\u5f55"
+            : ui.update == 5 ? L"\u91cd\u8bd5"
+                             : L"\u68c0\u67e5\u66f4\u65b0";
+        button(ui, brushes, kCheckUpdate, D2D1::RectF(660, 778, 800, 814), caption,
+            ui.update == 1 || ui.update == 3);
+    }
+
     if (!ui.status.empty())
         label(ui, brushes.accent, ui.status, D2D1::RectF(400, 590, 832, 616), ui.caption);
 
     label(ui, brushes.muted,
         L"\u6539\u52a8\u5728\u4e0b\u4e00\u4e2a\u65b0\u6fc0\u6d3b\u7684\u5e94\u7528\u4e2d\u751f\u6548 \u00b7 Ctrl+Shift+D \u5207\u6362\u5168\u62fc/\u53cc\u62fc \u00b7 Ctrl+Shift+S \u8f6e\u6362\u65b9\u6848",
-        D2D1::RectF(24, 650, 856, 672), ui.caption);
+        D2D1::RectF(24, 872, 856, 894), ui.caption);
 
     const HRESULT hr = rt->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET && ui.hwnd) {
@@ -694,6 +918,14 @@ void act(Ui& ui, int id, HWND hwnd) {
             ui.phrases = count_phrases();
             ui.status = message;
         }
+    } else if (id == kCheckUpdate) {
+        if (ui.update == 2) {
+            start_download(hwnd, ui);
+        } else if (ui.update == 4) {
+            ShellExecuteW(nullptr, L"open", (app_dir() + L"\\updates").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (ui.update != 1 && ui.update != 3) {
+            start_check(hwnd, ui);
+        }
     }
     InvalidateRect(hwnd, nullptr, FALSE);
 }
@@ -715,6 +947,50 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         create_formats(*g_ui);
         reload(*g_ui);
         ensure_device(*g_ui, hwnd);
+        // \u8fdb\u9762\u677f\u5c31\u67e5\u4e00\u6b21\uff1a\u4e0d\u5360\u4e3b\u7ebf\u7a0b\uff0c\u754c\u9762\u5148\u51fa\u6765\u3002
+        start_check(hwnd, *g_ui);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wparam == 1) {
+            if (ui->update == 1 || ui->update == 3) {
+                ++ui->spin;
+                if (ui->update == 3) ui->update_percent = g_update_percent.load();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else {
+                KillTimer(hwnd, 1);
+            }
+        }
+        return 0;
+    case kUpdateChecked: {
+        KillTimer(hwnd, 1);
+        if (g_update_tag.empty()) {
+            ui->update = 5;
+            ui->update_note = L"\u67e5\u4e0d\u5230\u6700\u65b0\u7248\u672c\uff08\u7f51\u7edc\u4e0d\u901a\u6216\u8fd8\u6ca1\u6709\u53d1\u5e03\uff09";
+        } else if (version_code(g_update_tag) > version_code(OPENIME_VERSION)) {
+            // \u8fdb\u6765\u5c31\u81ea\u52a8\u4e0b\uff0c\u4e0d\u8ba9\u4eba\u518d\u70b9\u4e00\u6b21
+            ui->update = 2;
+            ui->update_tag = g_update_tag;
+            start_download(hwnd, *ui);
+        } else {
+            ui->update = 0;
+            ui->update_note = L"\u5df2\u662f\u6700\u65b0\u7248\u672c\uff08" + g_update_tag + L"\uff09";
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case kUpdateFinished: {
+        KillTimer(hwnd, 1);
+        if (wparam) {
+            ui->update = 4;
+            ui->update_percent = 100;
+            // 不自动弹资源管理器：下载完只是把包放在那里，点按钮才去看。
+            ui->update_note = L"\u5df2\u4e0b\u8f7d " + g_update_tag + L"\uff0c\u89e3\u538b\u540e\u66ff\u6362\u5373\u53ef";
+        } else {
+            ui->update = 5;
+            ui->update_note = L"\u4e0b\u8f7d\u5931\u8d25\uff0c\u53ef\u4ee5\u91cd\u8bd5";
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
     case WM_PAINT: {
@@ -790,7 +1066,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
 // without fighting whatever window happens to be on top of the screen.
 bool render_shot(const std::wstring& path, int press) {
     const int width = 880;
-    const int height = 678;
+    const int height = static_cast<int>(kPanelHeight);
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = width;

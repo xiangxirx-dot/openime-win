@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include "shuangpin.h"
+#include "version.h"
 #include "rime_backend.h"
 #include <windows.h>
 #include <msctf.h>

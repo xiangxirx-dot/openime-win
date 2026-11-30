@@ -253,3 +253,19 @@ License: MIT for this project. Third-party notices in [THIRD-PARTY-NOTICES.md](T
 - 只有简体拼音方案；拼音码上限 32 字符。
 - 没有云候选、emoji 面板、图形化造词。
 - 候选右侧的拼音注释（`Choice::hint`）链路已通，但 librime 1.18 的 `script_translator` 对本方案不吐 `comment`，目前恒为空。
+
+## 版本与更新
+
+面板右上角显示当前版本，打开面板时会自动向 GitHub Releases 查一次最新版本；
+发现更新的版本会**直接开始下载**（`%LOCALAPPDATA%\OpenIME\updates\<tag>.zip`），
+下载过程中显示进度条与转圈，完成后按钮变成「打开目录」，解压替换即可。
+
+版本号只有一处定义：[App/src/version.h](App/src/version.h)。改它，面板显示、
+自检输出、更新比较的基准一起变。
+
+调试时可以用环境变量指向别处，不必真的发版：
+
+```
+set OPENIME_UPDATE_URL=http://127.0.0.1:8731/latest.json
+set OPENIME_UPDATE_ZIP=http://127.0.0.1:8731/fake.zip
+```
