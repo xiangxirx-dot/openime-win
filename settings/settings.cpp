@@ -14,9 +14,13 @@
 #include <dwrite.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <objbase.h>
 #include <winhttp.h>
+#include <wincodec.h>
+#include <map>
 
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -177,7 +181,7 @@ std::wstring skin_name(const std::wstring& path) {
     return out;
 }
 
-struct Skin { std::wstring path; std::wstring label; };
+struct Skin { std::wstring path; std::wstring label; std::wstring thumb; };
 
 std::wstring exe_dir() {
     wchar_t path[MAX_PATH]{};
@@ -191,7 +195,12 @@ std::vector<Skin> find_skins() {
     std::vector<Skin> skins;
     const std::wstring bundled = exe_dir() + L"\\skins\\dusk-starlight.openime-skin";
     const std::wstring bundled_label = skin_name(bundled);
-    if (!bundled_label.empty()) skins.push_back({bundled, bundled_label});
+    if (!bundled_label.empty()) {
+        std::wstring thumb = bundled;
+        thumb.replace(thumb.size() - std::wstring(L".openime-skin").size(),
+            std::wstring(L".openime-skin").size(), L".png");
+        skins.push_back({bundled, bundled_label, thumb});
+    }
     // Resolved from the executable, not the working directory, otherwise the
     // bundled examples vanish when the panel is launched from elsewhere.
     // Root layout: skins\ next to settings\; keep the older spots as fallbacks.
@@ -220,7 +229,10 @@ std::vector<Skin> find_skins() {
                 taken = false;
                 for (const Skin& existing : skins) taken = taken || existing.label == label;
             }
-            if (!taken) skins.push_back({path, label});
+            std::wstring thumb = path;
+            thumb.replace(thumb.size() - std::wstring(L".openime-skin").size(),
+                std::wstring(L".openime-skin").size(), L".png");
+            if (!taken) skins.push_back({path, label, thumb});
         } while (FindNextFileW(find, &data));
         FindClose(find);
     }
@@ -263,8 +275,8 @@ Metrics metrics_for(size_t count) {
     Metrics m;
     m.columns = skin_columns(count);
     const int rows = std::max(1, static_cast<int>((count + m.columns - 1) / m.columns));
-    // 标签在 +90、网格从 +114 起，每行 46：卡片必须把最后一行整块装下。
-    m.skins_h = 120.0f + rows * 46.0f;
+    // 标签在 +90、网格从 +114 起，每行 108（缩略图 96 + 间距 12）。
+    m.skins_h = 130.0f + rows * 108.0f;
     m.words_y = m.skins_top + m.skins_h + 10.0f;
     m.maintain_y = m.words_y + 94.0f;
     m.update_y = m.maintain_y + 142.0f;
@@ -292,6 +304,7 @@ struct Ui {
     IDWriteTextFormat* body_center{};
     float scale{1.0f};
     std::vector<std::pair<D2D1_RECT_F, int>> hits;
+    std::map<std::wstring, ID2D1Bitmap*> thumbs;
     float mouse_x{-1}, mouse_y{-1};
     int hover{kNone};
 
@@ -812,6 +825,35 @@ void start_skin_download(HWND hwnd, Ui& ui, size_t index) {
     }).detach();
 }
 
+// 皮肤缩略图：<皮肤同名>.png，第一次用到时解码并缓存。
+ID2D1Bitmap* load_thumb(Ui& ui, const std::wstring& path) {
+    const auto cached = ui.thumbs.find(path);
+    if (cached != ui.thumbs.end()) return cached->second;
+    ID2D1Bitmap* bitmap = nullptr;
+    if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && ui.target) {
+        IWICImagingFactory* factory = nullptr;
+        IWICBitmapDecoder* decoder = nullptr;
+        IWICBitmapFrameDecode* frame = nullptr;
+        IWICFormatConverter* converter = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand, &decoder)) &&
+            SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+            SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+            SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+            ui.target->CreateBitmapFromWicBitmap(converter, nullptr, &bitmap);
+        }
+        if (converter) converter->Release();
+        if (frame) frame->Release();
+        if (decoder) decoder->Release();
+        if (factory) factory->Release();
+    }
+    ui.thumbs[path] = bitmap;
+    return bitmap;
+}
+
 void paint(Ui& ui) {
     ui.hits.clear();
     ui.hover = kNone;
@@ -865,8 +907,8 @@ void paint(Ui& ui) {
     const size_t total = ui.skins.size();
     for (size_t i = 0; i < total; ++i) {
         const float column = 48.0f + (i % metrics.columns) * (chip_w + gap);
-        const float row = metrics.skins_top + 114.0f + (i / metrics.columns) * 46.0f;
-        const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 40);
+        const float row = metrics.skins_top + 114.0f + (i / metrics.columns) * 108.0f;
+        const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 96);
         ui.hit(box, kSkinBase + static_cast<int>(i));
         const bool chosen = ui.skin == ui.skins[i].label;
         const D2D1_ROUNDED_RECT shape{box, 10, 10};
@@ -874,25 +916,47 @@ void paint(Ui& ui) {
         if (chosen) ui.target->DrawRoundedRectangle(shape, brushes.accent, 1.4f);
         else if (ui.hover == kSkinBase + static_cast<int>(i))
             ui.target->DrawRoundedRectangle(shape, brushes.edge, 1.0f);
+        const D2D1_RECT_F slot = D2D1::RectF(box.left + 8, box.top + 6, box.right - 8, box.top + 64);
+        if (ID2D1Bitmap* art = load_thumb(ui, ui.skins[i].thumb); art) {
+            // 预览图等比塞进上方的槽位，不拉伸变形。
+            const D2D1_SIZE_F size = art->GetSize();
+            if (size.width > 0 && size.height > 0) {
+                const float fit = std::min((slot.right - slot.left) / size.width,
+                    (slot.bottom - slot.top) / size.height);
+                const float w = size.width * fit, h = size.height * fit;
+                const float cx = (slot.left + slot.right) * 0.5f, cy = (slot.top + slot.bottom) * 0.5f;
+                ui.target->DrawBitmap(art,
+                    D2D1::RectF(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f));
+            }
+        } else {
+            ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{slot, 8, 8}, brushes.pill);
+            label(ui, brushes.edge, L"\u9884\u89c8\u56fe",
+                D2D1::RectF(slot.left, slot.top + 16, slot.right, slot.top + 40), ui.caption);
+        }
         label(ui, chosen ? brushes.text : brushes.muted, ui.skins[i].label,
-            D2D1::RectF(box.left + 14, box.top + 11, box.right - 14, box.bottom - 6), ui.body);
+            D2D1::RectF(box.left + 12, box.top + 68, box.right - 12, box.bottom - 4), ui.body);
     }
     for (size_t i = 0; i < ui.remote_skins.size(); ++i) {
         const size_t index = total + i;
         const float column = 48.0f + (index % metrics.columns) * (chip_w + gap);
-        const float row = metrics.skins_top + 114.0f + (index / metrics.columns) * 46.0f;
-        const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 40);
+        const float row = metrics.skins_top + 114.0f + (index / metrics.columns) * 108.0f;
+        const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 96);
         ui.hit(box, kRemoteSkinBase + static_cast<int>(i));
         const D2D1_ROUNDED_RECT shape{box, 10, 10};
         const bool busy = ui.skin_busy == ui.remote_skins[i].first;
         ui.target->FillRoundedRectangle(shape, brushes.pill);
         ui.target->DrawRoundedRectangle(shape, ui.hover == kRemoteSkinBase + static_cast<int>(i)
                 ? brushes.accent : brushes.edge, 1.0f);
+        const D2D1_RECT_F slot = D2D1::RectF(box.left + 8, box.top + 6, box.right - 8, box.top + 64);
+        ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{slot, 8, 8}, brushes.pill);
+        label(ui, busy ? brushes.accent : brushes.muted,
+            busy ? L"\u4e0b\u8f7d\u4e2d " + std::to_wstring(ui.skin_percent) + L"%"
+                 : std::wstring(L"\u70b9\u51fb\u4e0b\u8f7d"),
+            D2D1::RectF(slot.left, slot.top + 16, slot.right, slot.top + 40), ui.caption);
         std::wstring text = ui.remote_skins[i].first;
-        if (busy) text += L"  " + std::to_wstring(ui.skin_percent) + L"%";
-        else text += L"  \u2193";
+        if (!busy) text += L"  \u2193";
         label(ui, busy ? brushes.accent : brushes.muted, text,
-            D2D1::RectF(box.left + 14, box.top + 11, box.right - 14, box.bottom - 6), ui.body);
+            D2D1::RectF(box.left + 12, box.top + 68, box.right - 12, box.bottom - 4), ui.body);
     }
     if (ui.skins.empty() && ui.remote_skins.empty())
         label(ui, brushes.muted, L"\u6ca1\u6709\u627e\u5230\u76ae\u80a4\u6587\u4ef6",
@@ -1398,6 +1462,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         return ok ? 0 : 1;
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // WIC 解码皮肤缩略图要走 COM；显式初始化，别指望 OLE 自动起来。
+    (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &g_d2d);
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
         reinterpret_cast<IUnknown**>(&g_text));
@@ -1430,12 +1496,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
             for (const auto& entry : g_remote_skins) line += L" " + entry.first;
             line += L"\n";
             // 本地面板会显示成“需下载”的那几个：名字和文件名都没对上才算。
-            const std::vector<Skin> local = find_skins();
+            const std::vector<Skin> installed_skins = find_skins();
             line += L"pending:";
             for (const auto& entry : g_remote_skins) {
                 const std::wstring stem = asset_name(entry.second);
                 bool installed = false;
-                for (const Skin& skin : local) {
+                for (const Skin& skin : installed_skins) {
                     if (skin.label == entry.first) installed = true;
                     std::wstring file = skin.path;
                     const size_t slash = file.find_last_of(L"\\");

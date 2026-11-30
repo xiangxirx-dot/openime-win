@@ -29,7 +29,7 @@ Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通�
 | `settings/` | 独立设置面板 `OpenIMESettings.exe` 及其源码 |
 | `docs/` | 截图 |
 | `resources/` | `rime/include`（头文件，随仓库）、`rime/runtime`（librime 运行时与词库，需下载，见下） |
-| `skins/` | `*.openime-skin` 皮肤文件，设置面板直接读取。当前 5 套：OpenIME、暮色星云（星云粒子 + 出场动画，主推）、简约女巫、薄荷、舞台示例（自由摆位与常驻装饰） |
+| `skins/` | `*.openime-skin` 皮肤文件 + 同名 `.png` 预览图，设置面板直接读取。当前 8 套：OpenIME、墨韵、暮色星云（星云粒子 + 出场动画，主推）、潮汐测绘、简约女巫、薄荷、通电、铸字局 |
 | `Addons/` | `tools/`（离线预览、性能基准、截图脚本）、`skin-sdk/`（Python 皮肤打包工具）、`skins-archive/`（本地留档，不入库） |
 
 运行时要求 `LocalPinyin.dll`、`rime.dll`、`rime-data` 三者相邻，所以这三样都在 `App/build` 里；注册表指向 `App/build/large-candidates/LocalPinyin.dll`。
@@ -177,6 +177,26 @@ settings\OpenIMESettings.exe --shot settings\panel.bmp --press 12
 - 没写的字段用默认值，写错的字段被夹到合法范围（`corner_radius: 999` 会变成 48），不会整份失效。
 - 不认识的键只记一条日志，不影响加载——可以给自己的皮肤写 `"my_note": "..."` 当注释。
 - 只有 JSON 语法错误才算失败，这时候继续用上一套皮肤。
+
+### 皮肤预览图
+
+面板里每个皮肤格子上面那张图，就是同目录下**同名的 `.png`**：
+
+```
+skins/
+  墨韵.openime-skin
+  墨韵.png          ← 面板读到就画在格子上
+```
+
+没有 `.png` 就显示「预览图」占位，不影响选择和使用。想换图直接覆盖同名文件即可，面板下次打开就生效。
+
+生成预览图的现成办法（自己做了新皮肤时）：
+
+```bat
+Addons\tools\out\preview.exe nihao
+```
+
+它会把候选框渲染出来并截一张 `panel-screen.bmp`，再裁成 176 像素宽存成同名 `.png` 就是预览图。截图前工具会自动铺一层深色底板，所以半透明皮肤不会把桌面壁纸一起抓进去。
 - 加载结果写在 `%LOCALAPPDATA%\OpenIME\skin.log`，例如 `ok | unknown key: my_note`。
 - `image_png` 是整张底图（base64），配合 `layer_N` 摆位置；`mist_motion` 需要同时开 `orbit` 且有 `image_png`，否则自动降级为 0。
 
@@ -267,7 +287,7 @@ License: MIT for this project. Third-party notices in [THIRD-PARTY-NOTICES.md](T
 | 资产名 | 用途 |
 |---|---|
 | 名字里带 `core` 的 `.zip` | **主体包**（程序本体 + 设置面板 + `rime.dll`），更新只下这个 |
-| `*.openime-skin` | 单张皮肤，本地没有时显示成「皮肤名 ↓」的待下载项 |
+| `*.openime-skin` | 单张皮肤，本地没有时显示成「皮肤名 ↓」的待下载项（格子上显示「点击下载」，点了才转圈） |
 | `skins.json` | 皮肤清单（`{"skins":[{"file":"moyun.openime-skin","name":"墨韵"}]}`），用来给英文资产名配中文显示名 |
 
 更新**不会**把 `skins/`、`Addons/` 一起拖下来：包里有主体就替换主体，皮肤和附件分别走各自的下载。

@@ -49,6 +49,28 @@ void log(const char* text) {
     if (fopen_s(&file, "preview.log", "a") == 0 && file) { std::fprintf(file, "%s\n", text); std::fclose(file); }
 }
 
+// 截图前在候选框后面铺一块纯色板：皮肤大多是半透明的，直接抓屏会把桌面
+// 壁纸一起吃进来，预览图就显得很吵。
+HWND backdrop_show(RECT area) {
+    static const wchar_t* cls = L"OpenIMEBackdrop";
+    static bool registered = false;
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    if (!registered) {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = instance;
+        wc.hbrBackground = CreateSolidBrush(RGB(18, 15, 24));
+        wc.lpszClassName = cls;
+        RegisterClassW(&wc);
+        registered = true;
+    }
+    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, cls, L"", WS_POPUP,
+        area.left, area.top, area.right - area.left, area.bottom - area.top,
+        nullptr, nullptr, instance, nullptr);
+    if (window) ShowWindow(window, SW_SHOWNOACTIVATE);
+    return window;
+}
+
 bool save_screen_rect(RECT rect, const char* path) {
     const int width = rect.right - rect.left, height = rect.bottom - rect.top;
     if (width <= 0 || height <= 0) return false;
@@ -238,11 +260,18 @@ int main(int argc, char** argv) {
 
     RECT rect{};
     GetWindowRect(capture.window, &rect);
+    RECT backdrop = rect;
+    InflateRect(&backdrop, 48, 48);
+    HWND plate = backdrop_show(backdrop);
+    // 底板是后建的，会盖住候选框，把候选框重新提到最前。
+    SetWindowPos(capture.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    pump(160);
     // 这台机器上可能同时跑着别人的 preview（同一个 out 目录），所以截图文件名
     // 允许用 OPENIME_SHOT_PATH 指定，免得两边互相覆盖同一张 panel-screen.bmp。
     char shot_path[MAX_PATH]{};
     const DWORD shot_length = GetEnvironmentVariableA("OPENIME_SHOT_PATH", shot_path, MAX_PATH);
     save_screen_rect(rect, shot_length && shot_length < MAX_PATH ? shot_path : "panel-screen.bmp");
+    if (plate) DestroyWindow(plate);
     if (mode == "--exit") {
         // hide(true) must keep the window alive for the close animation, then
         // destroy it. Measure the window lifetime and grab WM_PRINTCLIENT frames
