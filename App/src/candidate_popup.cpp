@@ -1538,7 +1538,7 @@ CandidatePopup::~CandidatePopup() {
 }
 
 void CandidatePopup::confirm_sonar(size_t index, bool closing) {
-    if (skin_.ink) {
+    if (skin_.on("ink")) {
         // 墨韵的上屏：朱砂印砸在选中的词上。
         if (ink_ && effects_enabled_ && window_ && index >= first_index_ && index - first_index_ < candidates_.size()) {
             const auto& choice = candidates_[index - first_index_];
@@ -1548,7 +1548,7 @@ void CandidatePopup::confirm_sonar(size_t index, bool closing) {
         }
         return;
     }
-    if (!skin_.sonar || !effects_enabled_ || !window_ || index < first_index_ ||
+    if (!skin_.on("sonar") || !effects_enabled_ || !window_ || index < first_index_ ||
         index - first_index_ >= candidates_.size() || !SetTimer(window_, 6, 24, nullptr)) return;
     const RECT box = candidates_[index - first_index_].bounds;
     sonar_echo_x_ = (box.left + box.right) / 2;
@@ -1564,7 +1564,7 @@ void CandidatePopup::confirm_sonar(size_t index, bool closing) {
 
 void CandidatePopup::hide(bool animate) {
     if (animate && sonar_closing_) return;
-    if (skin_.ink && ink_) {
+    if (skin_.on("ink") && ink_) {
         if (animate && ink_->closing()) return;
         if (animate && window_ && effects_enabled_ && !flashing_ && !candidates_.empty()) {
             // 收卷：窗口改为鼠标穿透，动画放完由定时器 7 真正销毁。
@@ -1580,7 +1580,7 @@ void CandidatePopup::hide(bool animate) {
     sonar_code_length_ = 0;
     sonar_closing_ = false;
     flow_start_ = flow_until_ = press_start_ = press_until_ = 0;
-    if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && skin_.orbit
+    if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && skin_.on("orbit")
         && skin_.border_reveal_ms && !candidates_.empty() && SetTimer(window_, 4, 16, nullptr)) {
         exit_started_ = GetTickCount64();
         KillTimer(window_, 2);
@@ -1724,7 +1724,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (dpi_ != dpi) {
         NONCLIENTMETRICSW metrics{sizeof(metrics)};
         if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
-            if (skin_.ink) {
+            if (skin_.on("ink")) {
                 // 墨韵用楷体，字号放大一半：排版量宽和 DirectWrite 绘制用同一款字。
                 metrics.lfMessageFont.lfHeight = metrics.lfMessageFont.lfHeight * 3 / 2;
                 metrics.lfMessageFont.lfWidth = 0;
@@ -1794,7 +1794,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     ReleaseDC(window_, dc);
 
     const int width = std::min(maximum, std::max(scale(200, dpi), right + padding));
-    const int height = bottom + padding + (skin_.sonar ? scale(12, dpi) : 0);
+    const int height = bottom + padding + (skin_.on("sonar") ? scale(12, dpi) : 0);
     if (image_slot) {
         const int side = std::min(scale(24, dpi), static_cast<int>(code_bounds_.bottom - code_bounds_.top));
         const int longest = std::max(image_size_.cx, image_size_.cy);
@@ -1807,10 +1807,10 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (opening) {
         original_foreground_ = dismiss_ ? GetForegroundWindow() : nullptr;
         if (original_foreground_) SetTimer(window_, 3, 50, nullptr);
-        if (!(skin_.border_reveal_ms && skin_.sparkles) && !skin_.ink) start_fade();
+        if (!(skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)) && !skin_.on("ink")) start_fade();
     }
     update_effects(opening, code_changed);
-    if (skin_.sonar && effects_enabled_ && !code.empty() &&
+    if (skin_.on("sonar") && effects_enabled_ && !code.empty() &&
         (opening || code_changed || page_ != previous_page)) {
         const auto now = GetTickCount64();
         const int direction = page_ != previous_page && !code_changed
@@ -1821,9 +1821,9 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         sonar_code_length_ = code.size();
         if (SetTimer(window_, 6, 24, nullptr)) sonar_scan_until_ = now + 264;
     }
-    const bool particle_panel = skin_.border_reveal_ms && skin_.sparkles;
+    const bool particle_panel = skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles);
     const bool candidate_row_disappeared = had_candidates && candidates_.empty() && height < layout_height_;
-    if (!opening && effects_enabled_ && particle_panel && skin_.orbit && candidate_row_disappeared)
+    if (!opening && effects_enabled_ && particle_panel && skin_.on("orbit") && candidate_row_disappeared)
         start_resize_echo();
     if (!opening && effects_enabled_ && particle_panel && layout_width_ && layout_width_ != width) {
         const auto now = GetTickCount64();
@@ -1840,7 +1840,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     const int panel_width = resize_started_ ? std::min(maximum, std::max(width, resize_from_)) : width;
     effect_margin_ = particle_panel && effects_enabled_ ? scale(49, dpi) : 0;
     // 墨韵：卷轴的轴头、溅出的墨点和收卷的墨烟都画在面板外，留一圈边。
-    if (skin_.ink) effect_margin_ = scale(34, dpi);
+    if (skin_.on("ink")) effect_margin_ = scale(34, dpi);
     // stage 皮肤把窗口铺满虚拟屏幕：图层坐标就是屏幕坐标，面板自己决定落在哪。
     int window_x = point.x;
     int window_y = point.y;
@@ -1863,7 +1863,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     margin_right_ = std::max(0, window_width - margin_left_ - panel_width);
     margin_bottom_ = std::max(0, window_height - margin_top_ - height);
     const int radius = scale(2 * skin_.radius, dpi);
-    if (!particle_panel && !skin_.ink) {
+    if (!particle_panel && !skin_.on("ink")) {
         if (HRGN shape = radius > 0 ? CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
                                    : CreateRectRgn(0, 0, width, height)) {
             if (!SetWindowRgn(window_, shape, FALSE)) DeleteObject(shape);
@@ -1921,20 +1921,20 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
         star_seed_ = fresh_seed();
         if (skin_.border_reveal_ms && effects_enabled_) {
             border_start_ = GetTickCount64();
-            if (skin_.sparkles) make_star_field();
+            if (skin_.amount("stars", skin_.sparkles)) make_star_field();
         }
     }
     if (!effects_enabled_) return;
     const auto now = GetTickCount64();
-    if (skin_.sparkles && (opening || changed)) stars_until_ = now + 2300;
-    if (skin_.embers && changed) embers_until_ = now + 6000;
-    if (skin_.patrol && changed) { patrol_start_ = now; patrol_until_ = now + 1200; }
-    if (skin_.seal && changed) { seal_start_ = now; seal_until_ = now + 640; }
-    if (skin_.seam_flow && changed && now >= flow_until_) {
+    if (skin_.amount("stars", skin_.sparkles) && (opening || changed)) stars_until_ = now + 2300;
+    if (skin_.on("embers") && changed) embers_until_ = now + 6000;
+    if (skin_.on("patrol") && changed) { patrol_start_ = now; patrol_until_ = now + 1200; }
+    if (skin_.on("seal") && changed) { seal_start_ = now; seal_until_ = now + 640; }
+    if (skin_.on("seam") && changed && now >= flow_until_) {
         flow_start_ = now;
         flow_until_ = now + 1500;
     }
-    if (skin_.press && changed && now >= press_until_) {
+    if (skin_.on("press") && changed && now >= press_until_) {
         press_start_ = now;
         press_until_ = now + pour_duration_ms;
     }
@@ -1946,7 +1946,7 @@ void CandidatePopup::make_star_field() {
     unsigned random = star_seed_;
     const double duration = skin_.border_reveal_ms;
     constexpr int columns = 17;
-    const int per_column = std::max(3, skin_.sparkles * 2 / columns);
+    const int per_column = std::max(3, skin_.amount("stars", skin_.sparkles) * 2 / columns);
     arrivals_.clear();
     flights_.clear();
 
@@ -2159,7 +2159,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     fill(dc, bounds, reveal ? colors.surface : colors.border);
     InflateRect(&bounds, -1, -1);
     round_box(dc, bounds, scale(2 * skin_.radius, dpi_), colors.surface);
-    if (decorative && (!skin_.layers.empty() || skin_.sparkles)) {
+    if (decorative && (!skin_.layers.empty() || skin_.amount("stars", skin_.sparkles))) {
         const int state = SaveDC(dc);
         if (state) {
             const int radius = scale(2 * skin_.radius, dpi_);
@@ -2168,9 +2168,9 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             if (clip) {
                 apply_clip(dc, clip);
                 DeleteObject(clip);
-                const double mist_seconds = skin_.mist_motion && effects_enabled_ && border_start_
+                const double mist_seconds = skin_.on("mist") && effects_enabled_ && border_start_
                     ? double(now - border_start_) / 1000 : -1;
-                const int survey_clip = skin_.sonar && effects_enabled_ ? SaveDC(dc) : 0;
+                const int survey_clip = skin_.on("sonar") && effects_enabled_ ? SaveDC(dc) : 0;
                 if (survey_clip) {
                     const double extent = survey_extent(sonar_code_length_, sonar_scan_until_, now);
                     const int frontier = bounds.right - static_cast<int>((bounds.right - bounds.left) * extent);
@@ -2178,15 +2178,15 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
                 }
                 paint_layers(dc, bounds, skin_.layers, image_, image_size_, mist_seconds, effect_space_, effect_offset_);
                 if (survey_clip) RestoreDC(dc, survey_clip);
-                if (skin_.sparkles && (!skin_.orbit || !effects_enabled_))
-                    stars(dc, bounds, skin_.sparkles, dpi_, now, now < stars_until_, star_seed_, skin_.glow);
+                if (skin_.amount("stars", skin_.sparkles) && (!skin_.on("orbit") || !effects_enabled_))
+                    stars(dc, bounds, skin_.amount("stars", skin_.sparkles), dpi_, now, now < stars_until_, star_seed_, skin_.glow);
                 double pour_t = -1;
-                if (skin_.press && effects_enabled_ && now < press_until_)
+                if (skin_.on("press") && effects_enabled_ && now < press_until_)
                     pour_t = double(now - press_start_) / pour_duration_ms;
                 if (const char* freeze = std::getenv("OPENIME_POUR_FREEZE"))  // 调试：定格浇铸的某一刻
                     pour_t = std::atof(freeze);
                 if (pour_t >= 0) pour(dc, bounds, dpi_, pour_t, skin_.glow);
-                if (skin_.embers && effects_enabled_)
+                if (skin_.on("embers") && effects_enabled_)
                     embers(dc, bounds, dpi_, now, embers_until_, star_seed_ ^ 0x5ea1u, skin_.glow);
             }
             RestoreDC(dc, state);
@@ -2200,8 +2200,8 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             const double time = border_start_ ? double(now - border_start_) : 0;
             particle_reveal(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border,
                 time, skin_.border_reveal_ms, !effects_enabled_ || !border_start_, reveal_start(), flights_, arrivals_,
-                star_renderer_, !skin_.orbit || !effects_enabled_, skin_.glow);
-            if (skin_.orbit && effects_enabled_ && border_start_) {
+                star_renderer_, !skin_.on("orbit") || !effects_enabled_, skin_.glow);
+            if (skin_.on("orbit") && effects_enabled_ && border_start_) {
                 const double resize = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
                 const double eased = resize * resize * (3 - 2 * resize);
                 const float right = static_cast<float>(resize < 1 ? std::lerp(effect_right_from_, double(frame.right), eased)
@@ -2211,11 +2211,11 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             }
         } else {
             reveal_border(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border, phase,
-                effects_enabled_ ? skin_.sparkles : 0, skin_.glow);
+                effects_enabled_ ? skin_.amount("stars", skin_.sparkles) : 0, skin_.glow);
         }
     }
     const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
-    if (skin_.sonar && decorative && background) paint_sonar(dc, bounds, now);
+    if (skin_.on("sonar") && decorative && background) paint_sonar(dc, bounds, now);
     if (sonar_closing_) {
         SelectObject(dc, old_font);
         return;
@@ -2237,7 +2237,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         draw(dc, page_label_.c_str(), {right - scale(32, dpi_), code_bounds_.top, right, code_bounds_.bottom},
             colors.muted, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
     }
-    const bool split = skin_.orbit && effects_enabled_ && border_start_;
+    const bool split = skin_.on("orbit") && effects_enabled_ && border_start_;
     if (background && !candidates_.empty() && !split) {
         const int rule_y = code_bounds_.bottom + scale(skin_.gap, dpi_);
         fill(dc, {scale(skin_.padding, dpi_), rule_y, bounds.right + 1 - scale(skin_.padding, dpi_), rule_y + 1}, colors.border);
@@ -2247,21 +2247,21 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             1, static_cast<int>(frame.bottom - 2));
         draw_cut(dc, frame, seam, dpi_, double(now - border_start_), skin_.border_reveal_ms,
             scale(skin_.radius, dpi_), star_seed_ ^ 0xb12eaul, star_renderer_, skin_.glow);
-        if (skin_.seam_flow && effects_enabled_ && flow_until_ > now) {
+        if (skin_.on("seam") && effects_enabled_ && flow_until_ > now) {
             const double strength = std::min({1.0, double(now - flow_start_) / 160.0,
                 double(flow_until_ - now) / 250.0});
             seam_flow(dc, frame, seam, dpi_, double(now - flow_start_) / 1000.0,
                 strength, colors.border, skin_.glow);
         }
         double patrol_t = -1;
-        if (skin_.patrol && effects_enabled_ && now < patrol_until_)
+        if (skin_.on("patrol") && effects_enabled_ && now < patrol_until_)
             patrol_t = double(now - patrol_start_) / 1200.0;
         if (const char* freeze = std::getenv("OPENIME_PATROL_FREEZE"))  // 调试：定格巡边
             patrol_t = std::atof(freeze);
         if (patrol_t >= 0) runner(dc, frame, scale(skin_.radius, dpi_), dpi_, patrol_t, skin_.glow);
     }
     double seal_t = -1;
-    if (skin_.seal && effects_enabled_ && now < seal_until_)
+    if (skin_.on("seal") && effects_enabled_ && now < seal_until_)
         seal_t = double(now - seal_start_) / 640.0;
     if (const char* freeze = std::getenv("OPENIME_SEAL_FREEZE"))  // 调试：定格落款
         seal_t = std::atof(freeze);
@@ -2288,7 +2288,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         if (background && first) round_box(dc, box, scale(12, dpi_), colors.selected);
         const char* press_freeze = std::getenv("OPENIME_PRESS_FREEZE");  // 调试：定格压印的某一刻
         const bool pressing = press_freeze ? true
-            : (glow && first && skin_.press && press_start_ && now >= press_start_ && now < press_start_ + 320);
+            : (glow && first && skin_.on("press") && press_start_ && now >= press_start_ && now < press_start_ + 320);
         if (pressing && glow && first) {
             // 压印：一枚刚砸下去的印章，边缘还烫着，往外扩一圈就散掉。
             const double progress = press_freeze
@@ -2428,8 +2428,9 @@ bool CandidatePopup::present(const RECT* frame) {
     if (!base.ensure(w, h) || !ink.ensure(w, h)) return false;
     std::fill_n(ink.pixels, static_cast<size_t>(w) * h, DWORD{});
     const bool full = !effects_enabled_ || !border_start_;
-    const bool split = skin_.orbit && !full;
-    const double panel_opacity = high_contrast() ? 1.0 : (skin_.orbit ? 0.91 : 0.68);
+    const bool split = skin_.on("orbit") && !full;
+    const double panel_opacity = high_contrast() ? 1.0
+        : (skin_.opacity >= 0 ? skin_.opacity / 100.0 : (skin_.on("orbit") ? 0.91 : 0.68));
     const auto frame_time = GetTickCount64();
     const double time = border_start_ ? double(frame_time - border_start_) : 0;
     const int left = margin_left_, top = margin_top_;
@@ -2669,7 +2670,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
                 && now >= self->stars_until_ && now >= self->flow_until_ && now >= self->press_until_
-                && !self->resize_started_ && !self->skin_.orbit) KillTimer(window, 2);
+                && !self->resize_started_ && !self->skin_.on("orbit")) KillTimer(window, 2);
             return 0;
         }
         if (wparam == 1) {
@@ -2690,12 +2691,12 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
-        if (self->skin_.ink && !self->exit_started_) {
+        if (self->skin_.on("ink") && !self->exit_started_) {
             EndPaint(window, &ps);
             self->present_ink();
             return 0;
         }
-        if (self->exit_started_ || (self->skin_.border_reveal_ms && self->skin_.sparkles)) {
+        if (self->exit_started_ || (self->skin_.border_reveal_ms && self->skin_.amount("stars", self->skin_.sparkles))) {
             EndPaint(window, &ps);
             self->present();
             return 0;

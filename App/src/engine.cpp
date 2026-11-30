@@ -164,7 +164,10 @@ void refresh_phrases() {
     std::error_code error;
     const auto stamp = std::filesystem::last_write_time(file, error);
     if (error) {
-        if (g_phrases_loaded) { g_phrases.clear(); g_phrases_loaded = false; }
+        // 文件被删掉也要把内存里的词清干净：以前只在"加载过"时才清，
+        // 结果是 reload 之后旧词还在（删掉词表等于没删）。
+        g_phrases.clear();
+        g_phrases_loaded = false;
         return;
     }
     if (g_phrases_loaded && stamp == g_phrases_stamp) return;
@@ -1499,14 +1502,17 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
         std::vector<std::pair<double, const Phrase*>> hits;
         for (const auto& phrase : g_phrases) {
             if (phrase.code != code) continue;
-            if (coverage_of(phrase.word, syllables) < 0.999) continue;
-            if (!phrase_ok(spelling, code, phrase.word, phrase.combo)) continue;
+            // 编码完全对上的自造词不再拿字数去卡：用户自己写的词表里，
+            // 「测试词表 / niceshi」这种词和拼音音节数本来就对不齐。
             hits.emplace_back(-phrase.weight, &phrase);
         }
         std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        // 自造词吃满了整串就排在最前：用户亲手加的词比模型的整句猜测可靠。
+        size_t slot = 0;
         for (const auto& hit : hits) {
             if (present(hit.second->word)) continue;
-            result.push_back({hit.second->word, {}, -1});
+            result.insert(result.begin() + static_cast<long>(slot++),
+                {hit.second->word, {}, -100 - static_cast<int>(slot)});
             if (result.size() == 90) break;
         }
         // 5) 只吃掉一半拼音的候选：按契合度从高到低，最后才是它们。
@@ -1534,23 +1540,65 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
             completions.emplace_back(-(entry.frequency + 22.0 * std::log1p(frequency(key, entry.word))), entry.word);
         }
         std::sort(completions.begin(), completions.end());
+        // 补全要比 rime 的整句猜测更靠前：打 niha 时用户要的是「你好」，
+        // 不是把 ni+ha 硬拼成一句「你哈」。所以这一段插在开头而不是追加。
+        std::vector<Choice> head;
         for (const auto& completion : completions) {
-            if (present(completion.second)) continue;
-            result.push_back({completion.second, {}, -1});
-            if (result.size() == 90) break;
+            // 已经在 rime 行里出现的也要提到前面来（打 nihap 时 rime 把「你好」
+            // 排在「你哈珀」后面），所以是搬过来而不是丢掉。
+            const auto seen = std::find_if(head.begin(), head.end(),
+                [&](const Choice& choice) { return choice.word == completion.second; });
+            if (seen != head.end()) continue;
+            const auto existing = std::find_if(result.begin(), result.end(),
+                [&](const Choice& choice) { return choice.word == completion.second; });
+            if (existing != result.end()) {
+                head.push_back(*existing);
+                result.erase(existing);
+            } else {
+                head.push_back({completion.second, {}, -1});
+            }
+            // 每条补全给不同的负数索引：-1 留给 rime 的整句行，其余各走各的，
+            // 这样"点哪一行都提交对应文字"和"索引两两不同"同时成立。
+            head.back().index = -2 - static_cast<int>(head.size() - 1);
+            if (head.size() >= 6) break;
         }
+        if (!head.empty()) result.insert(result.begin(), head.begin(), head.end());
         // 7) 自造词里只覆盖了前缀的（code 比键入短）也放最后。
+        // 只打了个前缀的自造词也放到前面：用户加的词表本来就是给他自己用的，
+        // 打 ziz 就该先看到「自造词」，而不是等模型猜。
+        size_t prefix_slot = 0;
         for (const auto& phrase : g_phrases) {
             if (phrase.code.size() <= code.size()) continue;
             if (!phrase.code.starts_with(code)) continue;
             if (present(phrase.word)) continue;
-            result.push_back({phrase.word, {}, -1});
+            result.insert(result.begin() + static_cast<long>(prefix_slot),
+                {phrase.word, {}, -200 - static_cast<int>(prefix_slot++)});
             if (result.size() == 90) break;
         }
         if (key) RegCloseKey(key);
         merge_latin(code, result);
         name_candidates(code, result);
         promote_combo(code, syllables, result);   // 用户亲手拼的组合永远第一
+        // 自造词（索引 <= -100）最后再收一次到最前：promote_combo 之后谁也别想
+        // 把它们挤下去——用户自己写进词表的词，优先级高于任何自动推断。
+        std::stable_partition(result.begin(), result.end(),
+            [](const Choice& choice) { return choice.index <= -100; });
+        // 最后一律按词面去重：rime 的整句行、补全、组合推断都可能给出同一个词，
+        // 留着两行同词同索引会让"点哪一行"变得没法解释。
+        std::vector<Choice> deduped;
+        deduped.reserve(result.size());
+        for (auto& choice : result) {
+            bool seen = false;
+            for (const auto& kept : deduped)
+                if (kept.word == choice.word) { seen = true; break; }
+            if (!seen) deduped.push_back(std::move(choice));
+        }
+        result.swap(deduped);
+        // 负数索引逐行重排：这些行都是"直接就是这个词"，各自给一个不同编号，
+        // 免得两行同号（点击行与候选就不再一一对应）。
+        int next_negative = -1;
+        for (auto& choice : result)
+            if (choice.index < 0) choice.index = next_negative--;
         return result;
     }
     for (const auto& entry : dictionary) {

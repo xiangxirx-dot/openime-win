@@ -124,7 +124,16 @@ public:
                 candidate.comment ? wide(candidate.comment) : std::wstring{}, i);
         }
         api_->free_context(&context);
-        return result;
+        // 候选里偶尔会有一条和整句预览一模一样的词（rime 的首个 candidate 常常就是
+        // 它自己的 commit_text_preview），留着会让两行指向同一个 index。
+        std::vector<Choice> unique;
+        for (auto& choice : result) {
+            bool duplicate = false;
+            for (const auto& kept : unique)
+                if (kept.word == choice.word) { duplicate = true; break; }
+            if (!duplicate) unique.push_back(std::move(choice));
+        }
+        return unique;
     }
 
     std::vector<std::wstring> preview(const std::string& input, size_t limit) {

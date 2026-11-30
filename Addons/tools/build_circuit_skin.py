@@ -57,19 +57,20 @@ RAIL_Y = 0.008           # 顶部电源轨，贴着上沿
 
 
 def rect(x, y, w, h, opacity, color, action=""):
-    body = f"rect,{x},{y},{w},{h},{opacity},{color}"
+    # 引擎按整数解析每个字段，浮点（0.008*10000=80.000001）会被整层丢弃。
+    body = f"rect,{int(x)},{int(y)},{int(w)},{int(h)},{int(opacity)},{color}"
     return body + (f",{action}" if action else "")
 
 
 def ellipse(x, y, w, h, opacity, color):
-    return f"ellipse,{x},{y},{w},{h},{opacity},{color}"
+    return f"ellipse,{int(x)},{int(y)},{int(w)},{int(h)},{int(opacity)},{color}"
 
 
 def via(cx_u, cy_u, size_px=3.2, opacity=200, color=GOLD_HI):
     """过孔：以 (cx_u, cy_u) 为中心的亮点。圆度按参考面板宽高比修正。"""
     w = hx(size_px)
     h = round(w * W / H)
-    return rect(cx_u - w // 2, cy_u - h // 2, w, h, opacity, color)
+    return rect(int(cx_u) - w // 2, int(cy_u) - h // 2, w, h, opacity, color)
 
 
 layers = []

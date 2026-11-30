@@ -39,6 +39,9 @@ struct CandidateSkin {
     int max_width = 640;
     int fade_ms = 0;
     int border_reveal_ms = 0;
+    // 面板不透明度（百分比）。-1 = 按老规矩自动（有 orbit 用 91，否则 68），
+    // 这样"想自己定就写 opacity，不想管就照旧"。
+    int opacity = -1;
     int sparkles = 0;
     int orbit = 0;
     int mist_motion = 0;
@@ -62,9 +65,17 @@ struct CandidateSkin {
     int seal = 0;
     // 巡边：一点亮光绕着版框跑完一圈。
     int patrol = 0;
+    // 这套皮肤要装哪些效果模块。写了 modules: 就完全按它来（没列出的模块
+    // 一律不跑），没写则按下面这些老开关推导，老皮肤一个键都不用改。
+    // 可用名字：stars orbit border mist sonar ink solid seam press embers seal patrol
+    std::vector<std::string> modules;
     SkinGlow glow;
     std::string image;
     std::vector<SkinLayer> layers;
+    bool on(const char* name) const;
+    // 模块开着就用它的数量参数，没开就是 0——让 `if (x)` 和 `画 n 个` 两种用法
+    // 都能直接吃模块列表。
+    int amount(const char* name, int legacy) const { return on(name) ? legacy : 0; }
 };
 
 // Loads %LOCALAPPDATA%\OpenIME\active.openime-skin. Bad values are clamped and

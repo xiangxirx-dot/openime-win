@@ -1,4 +1,6 @@
 #include "engine.h"
+
+#include <filesystem>
 #include "shuangpin.h"
 #include "rime_backend.h"
 #include <windows.h>
@@ -105,6 +107,20 @@ int main(int argc, char** argv) {
         // armed; every full-pinyin assertion below assumes 双拼 is off.
         pinyin::set_shuangpin(false);
         pinyin::set_shuangpin_scheme(pinyin::Scheme::Flypy);
+        // 自检必须跑在干净的用户目录上：真实打字学到的词和用户导入的词表都会
+        // 改变候选顺序，断言就会随使用历史时好时坏。
+        {
+            wchar_t base[MAX_PATH]{};
+            if (GetTempPathW(MAX_PATH, base)) {
+                const std::wstring dir = std::wstring(base) + L"openime-smoke-rime";
+                std::error_code ignored;
+                std::filesystem::remove_all(dir, ignored);
+                _wputenv_s(L"OPENIME_RIME_USER", dir.c_str());
+                const std::wstring phrases = dir + L"\\phrases-smoke.txt";
+                std::filesystem::remove(phrases, ignored);
+                _wputenv_s(L"OPENIME_PHRASES", phrases.c_str());
+            }
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--dump") {
             // Human readable dump used while tuning candidate order and hints.
             const auto result = pinyin::candidates(argv[2], false);
@@ -256,7 +272,10 @@ int main(int argc, char** argv) {
                 require(!prefix.empty() && prefix.front().word == L"\u81ea\u9020\u8bcd",
                     "user phrase by prefix");
                 DeleteFileW(path.c_str());
-                SetEnvironmentVariableW(L"OPENIME_PHRASES", nullptr);
+                // 不能清空变量：清空会回落到真实用户词表（用户自己那四百多条）。
+                const std::wstring gone = std::wstring(temp) + L"openime-phrases-gone.txt";
+                DeleteFileW(gone.c_str());
+                SetEnvironmentVariableW(L"OPENIME_PHRASES", gone.c_str());
                 pinyin::reload_user_phrases();
                 require(pinyin::user_phrases() == 0, "user phrase table released");
             }

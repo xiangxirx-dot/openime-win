@@ -1,4 +1,6 @@
 #include "candidate_skin.h"
+
+#include <algorithm>
 #include <shlobj.h>
 #include <algorithm>
 #include <charconv>
@@ -195,6 +197,7 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
     take("max_width", skin.max_width, 200, 1920);
     take("fade_ms", skin.fade_ms, 0, 2000);
     take("border_reveal_ms", skin.border_reveal_ms, 0, 8000);
+    take("opacity", skin.opacity, 0, 100);
     take("sparkles", skin.sparkles, 0, 256);
     take("orbit", skin.orbit, 0, 1);
     take("mist_motion", skin.mist_motion, 0, 1);
@@ -220,6 +223,48 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
     take("embers", skin.embers, 0, 1);
     take("seal", skin.seal, 0, 1);
     take("patrol", skin.patrol, 0, 1);
+
+    // modules: stars, orbit, mist
+    if (const auto it = fields.find("modules"); it != fields.end()) {
+        std::string list(it->second);
+        for (char& ch : list) {
+            if (ch == ',' || ch == ';' || ch == '|' || ch == '\t') ch = ' ';
+        }
+        std::string token;
+        const auto flush = [&]() {
+            if (token.empty()) return;
+            skin.modules.push_back(token);
+            token.clear();
+        };
+        for (const char ch : list) {
+            if (ch == ' ') flush();
+            else token.push_back(ch);
+        }
+        flush();
+        fields.erase(it);
+    }
+    if (skin.modules.empty()) {
+        // 没写 modules：按老开关推导，保持既有皮肤的观感完全不变。
+        const auto legacy = [&](const char* name, int flag) {
+            if (flag) skin.modules.emplace_back(name);
+        };
+        legacy("stars", skin.sparkles > 0);
+        legacy("border", skin.border_reveal_ms > 0);
+        legacy("orbit", skin.orbit);
+        legacy("mist", skin.mist_motion);
+        legacy("sonar", skin.sonar);
+        legacy("ink", skin.ink);
+        legacy("solid", skin.solid);
+        legacy("seam", skin.seam_flow);
+        legacy("press", skin.press);
+        legacy("embers", skin.embers);
+        legacy("seal", skin.seal);
+        legacy("patrol", skin.patrol);
+    } else if (skin.sparkles == 0
+        && std::find(skin.modules.begin(), skin.modules.end(), "stars") != skin.modules.end()) {
+        // 开了星星却没写数量：给个默认值，不然"开了但看不见"。
+        skin.sparkles = 60;
+    }
 
     const auto glow_of = [&](const char* key, COLORREF& value) {
         const auto it = fields.find(key);
@@ -324,8 +369,6 @@ CandidateSkin load_candidate_skin(std::string* report) {
     return skin;
 }
 
-
-
-
-
-
+bool CandidateSkin::on(const char* name) const {
+    return std::find(modules.begin(), modules.end(), name) != modules.end();
+}
