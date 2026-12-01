@@ -36,6 +36,9 @@
 #include "../App/src/version.h"
 
 namespace {
+// D2D/DWrite 全局工厂：画笔（含虚线样式）和缩略图都要用到，所以提前声明。
+ID2D1Factory* g_d2d{};
+IDWriteFactory* g_text{};
 constexpr wchar_t kSettings[] = L"Software\\XiangLocalPinyinSettings";
 constexpr wchar_t kWordFrequency[] = L"Software\\XiangLocalPinyin\\WordFrequency";
 constexpr wchar_t kAppDir[] = L"OpenIME";
@@ -62,7 +65,12 @@ enum Id {
     kImportWords = 33,
     kCheckUpdate = 34,
     kReregister = 36,
+    kAddSkin = 37,
+    kModalCancel = 38,
+    kModalFetch = 39,
     kRemoteSkinBase = 60,
+    kFoundBase = 80,
+    kImportCancel = 100,
 };
 
 std::wstring settings_string(const wchar_t* name) {
@@ -254,6 +262,9 @@ constexpr float kPanelHeight = 900.0f;
 // 面板高度取决于皮肤数量（皮肤越多，网格越多行），所以运行时可变。
 float g_panel_height = kPanelHeight;
 
+// 皮肤网格一屏显示几行；超出的行靠滚轮翻。
+constexpr int kSkinRows = 3;
+
 struct Metrics {
     float skins_top{240.0f};
     float skins_h{260.0f};
@@ -266,17 +277,17 @@ struct Metrics {
 };
 
 int skin_columns(size_t count) {
-    if (count > 16) return 6;
-    if (count > 12) return 5;
-    return 4;
+    (void)count;
+    return 4;  // 一行固定 4 个，多了用滚轮翻
 }
 
 Metrics metrics_for(size_t count) {
     Metrics m;
     m.columns = skin_columns(count);
     const int rows = std::max(1, static_cast<int>((count + m.columns - 1) / m.columns));
-    // 标签在 +90、网格从 +114 起，每行 108（缩略图 96 + 间距 12）。
-    m.skins_h = 130.0f + rows * 108.0f;
+    // 视口最多显示 3 行，超出的用滚轮翻；标签在 +90、网格从 +114 起，每行 108。
+    const int visible = std::min(rows, kSkinRows);
+    m.skins_h = 130.0f + visible * 108.0f;
     m.words_y = m.skins_top + m.skins_h + 10.0f;
     m.maintain_y = m.words_y + 94.0f;
     m.update_y = m.maintain_y + 142.0f;
@@ -289,6 +300,8 @@ int count_phrases();
 
 // 发布里挂着的皮肤（名 -> 地址），reload() 用它算出“还没装”的那几个。
 std::vector<std::pair<std::wstring, std::wstring>> g_remote_skins;
+std::string g_probe_body;                 // 探地址拿回来的 JSON
+bool g_probe_ok{};
 std::wstring asset_name(const std::wstring& url);
 
 struct Ui {
@@ -322,6 +335,14 @@ struct Ui {
     int words{};
     int phrases{};            // 自造词条数（phrases.txt）
     std::wstring status;      // 最近一次操作的反馈
+    int skin_scroll{};        // 皮肤网格滚动到第几个（4 的倍数）
+
+    // 从 GitHub 导入皮肤的对话框
+    int modal{};              // 0 关闭 / 1 输入地址 / 2 选择文件
+    std::wstring url_input;
+    std::wstring modal_note;
+    int modal_busy{};
+    std::vector<std::pair<std::wstring, std::wstring>> found;  // 显示名 + 下载地址
 
     // 更新检查：0 未查 / 1 检查中 / 2 有新版本 / 3 下载中 / 4 已下载 / 5 失败
     int update{};
@@ -378,7 +399,7 @@ void reload(Ui& ui) {
         }
         if (!installed) ui.remote_skins.push_back(entry);
     }
-    g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size()).height;
+    g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size() + 1).height;
 }
 }
 
@@ -394,6 +415,7 @@ struct Brushes {
     ID2D1SolidColorBrush* pill{};
     ID2D1LinearGradientBrush* background{};
     ID2D1GradientStopCollection* stops_{};
+    ID2D1StrokeStyle* dashed{};   // 虚线，用来画「添加皮肤」的占位框
 
     void make(ID2D1RenderTarget* rt, float height) {
         rt->CreateSolidColorBrush(kText, &text);
@@ -403,6 +425,11 @@ struct Brushes {
         rt->CreateSolidColorBrush(kCardEdge, &edge);
         rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF, 0.09f), &selected);
         rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF, 0.92f), &knob);
+        if (g_d2d && !dashed) {
+            const D2D1_STROKE_STYLE_PROPERTIES props{D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_MITER, 4.0f, D2D1_DASH_STYLE_DASH, 0.0f};
+            g_d2d->CreateStrokeStyle(props, nullptr, 0, &dashed);
+        }
         rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF, 0.05f), &pill);
         const D2D1_GRADIENT_STOP gradient[2] = {
             {0.0f, D2D1::ColorF(0x0B0714)},
@@ -503,7 +530,13 @@ namespace {
 int hit_test(const Ui& ui, float x, float y) {
     for (const auto& entry : ui.hits) {
         const D2D1_RECT_F& r = entry.first;
-        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return entry.second;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+            // 弹窗打开时，后面那一层不响应，免得点穿。
+            if (ui.modal && entry.second != kModalCancel && entry.second != kModalFetch
+                && !(entry.second >= kFoundBase && entry.second < kFoundBase + 64))
+                continue;
+            return entry.second;
+        }
     }
     return kNone;
 }
@@ -530,6 +563,8 @@ float layout_scale(UINT dpi) {
 constexpr UINT kUpdateChecked = WM_APP + 11;
 constexpr UINT kUpdateProgress = WM_APP + 12;
 constexpr UINT kUpdateFinished = WM_APP + 13;
+constexpr UINT kSkinProbe = WM_APP + 14;    // 地址探完了，结果在 g_probe_*
+constexpr UINT kSkinImport = WM_APP + 15;   // 导入完了
 
 std::wstring widen_utf8(const std::string& text) {
     if (text.empty()) return {};
@@ -747,7 +782,7 @@ void start_check(HWND hwnd, Ui& ui) {
 bool ensure_device(Ui& ui, HWND hwnd);
 
 void resize_panel(HWND hwnd, Ui& ui) {
-    g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size()).height;
+    g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size() + 1).height;
     const UINT dpi = GetDpiForWindow(hwnd);
     ui.scale = layout_scale(dpi);
     RECT frame{0, 0, static_cast<LONG>(kPanelWidth * ui.scale),
@@ -825,6 +860,103 @@ void start_skin_download(HWND hwnd, Ui& ui, size_t index) {
     }).detach();
 }
 
+// 用户填的是人看的地址，这里换成 GitHub API 的地址：
+//   https://github.com/owner/repo                      -> /repos/owner/repo/releases/latest
+//   https://github.com/owner/repo/releases/tag/v1.2.3  -> /repos/owner/repo/releases/tags/v1.2.3
+std::string github_api(const std::wstring& input) {
+    std::string url;
+    for (wchar_t c : input) url += (c < 128) ? static_cast<char>(c) : '?';
+    const size_t at = url.find("github.com/");
+    if (at == std::string::npos) return url;   // 已经是 API 或直链，原样用
+    std::string rest = url.substr(at + std::strlen("github.com/"));
+    std::string owner, repo, kind, tag;
+    size_t p = 0;
+    auto take = [&](std::string& out) {
+        const size_t slash = rest.find('/', p);
+        out = rest.substr(p, slash == std::string::npos ? std::string::npos : slash - p);
+        p = (slash == std::string::npos) ? std::string::npos : slash + 1;
+    };
+    take(owner);
+    if (p == std::string::npos) return url;
+    take(repo);
+    if (p != std::string::npos) {
+        take(kind);                                 // releases
+        if (p != std::string::npos) {
+            take(kind);                             // tag
+            if (p != std::string::npos) take(tag);
+        }
+    }
+    if (!repo.empty() && !tag.empty())
+        return "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + tag;
+    return "https://api.github.com/repos/" + owner + "/" + repo + "/releases/latest";
+}
+
+void start_skin_probe(HWND hwnd, Ui& ui) {
+    if (ui.modal_busy) return;
+    const std::wstring input = ui.url_input;
+    if (input.empty()) {
+        ui.modal_note = L"\u5148\u8d34\u4e00\u4e2a GitHub \u5730\u5740";
+        return;
+    }
+    ui.modal_busy = 1;
+    ui.modal_note = L"\u6b63\u5728\u6253\u5f00\u8fd9\u4e2a\u5730\u5740\u2026";
+    ui.found.clear();
+    const std::wstring api = widen_utf8(github_api(input));
+    SetTimer(hwnd, 1, 30, nullptr);
+    std::thread([hwnd, api] {
+        std::string body;
+        g_probe_ok = http_request(api, nullptr, nullptr, &body);
+        g_probe_body = std::move(body);
+        PostMessageW(hwnd, kSkinProbe, g_probe_ok ? 1 : 0, 0);
+    }).detach();
+}
+
+// 从发布说明里把 .openime-skin 资产挑出来。只认 browser_download_url，够用也不容易误判。
+std::vector<std::pair<std::wstring, std::wstring>> parse_skin_assets(const std::string& body) {
+    std::vector<std::pair<std::wstring, std::wstring>> out;
+    const std::string key = "\"browser_download_url\":\"";
+    size_t at = 0;
+    while ((at = body.find(key, at)) != std::string::npos) {
+        at += key.size();
+        const size_t end = body.find('"', at);
+        if (end == std::string::npos) break;
+        const std::string url = body.substr(at, end - at);
+        at = end;
+        const size_t tail = url.rfind(".openime-skin");
+        if (tail == std::string::npos || tail + 13 != url.size()) continue;
+        const size_t slash = url.rfind('/');
+        std::string file = url.substr(slash == std::string::npos ? 0 : slash + 1);
+        file.erase(file.size() - 13);
+        std::wstring label(file.begin(), file.end());
+        out.push_back({label, std::wstring(url.begin(), url.end())});
+    }
+    return out;
+}
+
+void start_skin_import(HWND hwnd, Ui& ui, size_t index) {
+    if (index >= ui.found.size() || ui.modal_busy) return;
+    const std::wstring label = ui.found[index].first;
+    const std::wstring url = ui.found[index].second;
+    const std::wstring folder = app_dir() + L"\\skins";
+    CreateDirectoryW(app_dir().c_str(), nullptr);
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const std::wstring target = folder + L"\\" + label + L".openime-skin";
+    ui.modal_busy = 2;
+    ui.modal_note = L"\u6b63\u5728\u4e0b\u8f7d " + label;
+    ui.skin_busy = label;
+    ui.skin_percent = 0;
+    SetTimer(hwnd, 1, 30, nullptr);
+    std::thread([hwnd, url, target] {
+        HANDLE file = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        const bool ok = file != INVALID_HANDLE_VALUE &&
+            http_request(url, file, &g_update_percent, nullptr);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        if (!ok) DeleteFileW(target.c_str());
+        PostMessageW(hwnd, kSkinImport, ok ? 1 : 0, 0);
+    }).detach();
+}
+
 // 皮肤缩略图：<皮肤同名>.png，第一次用到时解码并缓存。
 ID2D1Bitmap* load_thumb(Ui& ui, const std::wstring& path) {
     const auto cached = ui.thumbs.find(path);
@@ -865,7 +997,7 @@ void paint(Ui& ui) {
     rt->BeginDraw();
     // The render target already carries the window dpi, so drawing coordinates
     // are DIPs; scaling again here would double the layout on a HiDPI screen.
-    const Metrics metrics = metrics_for(ui.skins.size() + ui.remote_skins.size());
+    const Metrics metrics = metrics_for(ui.skins.size() + ui.remote_skins.size() + 1);
     g_panel_height = metrics.height;
     rt->FillRectangle(D2D1::RectF(0, 0, kPanelWidth, metrics.height), brushes.background);
 
@@ -903,64 +1035,87 @@ void paint(Ui& ui) {
         D2D1::RectF(48, metrics.skins_top + 90.0f, 200, metrics.skins_top + 110.0f), ui.caption);
     {
     const float gap = 10.0f;
-    const float chip_w = (760.0f - gap * (metrics.columns - 1)) / metrics.columns;
-    const size_t total = ui.skins.size();
-    for (size_t i = 0; i < total; ++i) {
-        const float column = 48.0f + (i % metrics.columns) * (chip_w + gap);
-        const float row = metrics.skins_top + 114.0f + (i / metrics.columns) * 108.0f;
+    const float chip_w = (760.0f - gap * 3.0f) / 4.0f;
+    const size_t local_count = ui.skins.size();
+    const size_t remote_count = ui.remote_skins.size();
+    const size_t cells = local_count + remote_count + 1;  // 末尾固定一格「添加皮肤」
+    const int columns = metrics.columns;
+    const int rows = std::max(1, static_cast<int>((cells + columns - 1) / columns));
+    const int max_scroll = std::max(0, (rows - kSkinRows) * columns);
+    ui.skin_scroll = std::max(0, std::min(ui.skin_scroll, max_scroll));
+    const D2D1_RECT_F viewport = D2D1::RectF(40.0f, metrics.skins_top + 108.0f, 816.0f,
+        metrics.skins_top + 108.0f + kSkinRows * 108.0f - 6.0f);
+    ui.target->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_ALIASED);
+    const int first = ui.skin_scroll;
+    const int last = std::min(static_cast<int>(cells), ui.skin_scroll + kSkinRows * columns);
+    for (int i = first; i < last; ++i) {
+        const int slot = i - first;
+        const float column = 48.0f + (slot % columns) * (chip_w + gap);
+        const float row = metrics.skins_top + 114.0f + (slot / columns) * 108.0f;
         const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 96);
-        ui.hit(box, kSkinBase + static_cast<int>(i));
-        const bool chosen = ui.skin == ui.skins[i].label;
-        const D2D1_ROUNDED_RECT shape{box, 10, 10};
-        ui.target->FillRoundedRectangle(shape, chosen ? brushes.selected : brushes.pill);
-        if (chosen) ui.target->DrawRoundedRectangle(shape, brushes.accent, 1.4f);
-        else if (ui.hover == kSkinBase + static_cast<int>(i))
-            ui.target->DrawRoundedRectangle(shape, brushes.edge, 1.0f);
-        const D2D1_RECT_F slot = D2D1::RectF(box.left + 8, box.top + 6, box.right - 8, box.top + 64);
-        if (ID2D1Bitmap* art = load_thumb(ui, ui.skins[i].thumb); art) {
-            // 预览图等比塞进上方的槽位，不拉伸变形。
-            const D2D1_SIZE_F size = art->GetSize();
-            if (size.width > 0 && size.height > 0) {
-                const float fit = std::min((slot.right - slot.left) / size.width,
-                    (slot.bottom - slot.top) / size.height);
-                const float w = size.width * fit, h = size.height * fit;
-                const float cx = (slot.left + slot.right) * 0.5f, cy = (slot.top + slot.bottom) * 0.5f;
-                ui.target->DrawBitmap(art,
-                    D2D1::RectF(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f));
+        const D2D1_RECT_F art = D2D1::RectF(box.left + 8, box.top + 6, box.right - 8, box.top + 64);
+        if (i < static_cast<int>(local_count)) {
+            ui.hit(box, kSkinBase + i);
+            const bool chosen = ui.skin == ui.skins[i].label;
+            const D2D1_ROUNDED_RECT shape{box, 10, 10};
+            ui.target->FillRoundedRectangle(shape, chosen ? brushes.selected : brushes.pill);
+            if (chosen) ui.target->DrawRoundedRectangle(shape, brushes.accent, 1.4f);
+            else if (ui.hover == kSkinBase + i) ui.target->DrawRoundedRectangle(shape, brushes.edge, 1.0f);
+            if (ID2D1Bitmap* picture = load_thumb(ui, ui.skins[i].thumb); picture) {
+                // 预览图等比塞进上方槽位，不拉伸。
+                const D2D1_SIZE_F size = picture->GetSize();
+                if (size.width > 0 && size.height > 0) {
+                    const float fit = std::min((art.right - art.left) / size.width,
+                        (art.bottom - art.top) / size.height);
+                    const float w = size.width * fit, h = size.height * fit;
+                    const float cx = (art.left + art.right) * 0.5f, cy = (art.top + art.bottom) * 0.5f;
+                    ui.target->DrawBitmap(picture,
+                        D2D1::RectF(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f));
+                }
+            } else {
+                ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{art, 8, 8}, brushes.pill);
+                label(ui, brushes.edge, L"\u9884\u89c8\u56fe",
+                    D2D1::RectF(art.left, art.top + 16, art.right, art.top + 40), ui.caption);
             }
+            label(ui, chosen ? brushes.text : brushes.muted, ui.skins[i].label,
+                D2D1::RectF(box.left + 12, box.top + 68, box.right - 12, box.bottom - 4), ui.body);
+        } else if (i < static_cast<int>(local_count + remote_count)) {
+            const int index = i - static_cast<int>(local_count);
+            ui.hit(box, kRemoteSkinBase + index);
+            const bool busy = ui.skin_busy == ui.remote_skins[index].first;
+            const D2D1_ROUNDED_RECT shape{box, 10, 10};
+            ui.target->FillRoundedRectangle(shape, brushes.pill);
+            ui.target->DrawRoundedRectangle(shape,
+                ui.hover == kRemoteSkinBase + index ? brushes.accent : brushes.edge, 1.0f);
+            ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{art, 8, 8}, brushes.pill);
+            label(ui, busy ? brushes.accent : brushes.muted,
+                busy ? L"\u4e0b\u8f7d\u4e2d " + std::to_wstring(ui.skin_percent) + L"%"
+                     : std::wstring(L"\u70b9\u51fb\u4e0b\u8f7d"),
+                D2D1::RectF(art.left, art.top + 16, art.right, art.top + 40), ui.caption);
+            std::wstring text = ui.remote_skins[index].first;
+            if (!busy) text += L"  \u2193";
+            label(ui, busy ? brushes.accent : brushes.muted, text,
+                D2D1::RectF(box.left + 12, box.top + 68, box.right - 12, box.bottom - 4), ui.body);
         } else {
-            ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{slot, 8, 8}, brushes.pill);
-            label(ui, brushes.edge, L"\u9884\u89c8\u56fe",
-                D2D1::RectF(slot.left, slot.top + 16, slot.right, slot.top + 40), ui.caption);
+            // 最后一格固定是虚线框的「添加皮肤」。
+            ui.hit(box, kAddSkin);
+            const bool hot = ui.hover == kAddSkin;
+            const D2D1_ROUNDED_RECT shape{box, 10, 10};
+            ui.target->DrawRoundedRectangle(shape, hot ? brushes.accent : brushes.edge, 1.4f, brushes.dashed);
+            label(ui, hot ? brushes.accent : brushes.muted, L"+",
+                D2D1::RectF(box.left, art.top + 4, box.right, art.top + 40), ui.tile);
+            label(ui, hot ? brushes.accent : brushes.muted, L"\u6dfb\u52a0\u76ae\u80a4",
+                D2D1::RectF(box.left + 8, box.top + 66, box.right - 8, box.bottom - 6), ui.caption);
         }
-        label(ui, chosen ? brushes.text : brushes.muted, ui.skins[i].label,
-            D2D1::RectF(box.left + 12, box.top + 68, box.right - 12, box.bottom - 4), ui.body);
     }
-    for (size_t i = 0; i < ui.remote_skins.size(); ++i) {
-        const size_t index = total + i;
-        const float column = 48.0f + (index % metrics.columns) * (chip_w + gap);
-        const float row = metrics.skins_top + 114.0f + (index / metrics.columns) * 108.0f;
-        const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 96);
-        ui.hit(box, kRemoteSkinBase + static_cast<int>(i));
-        const D2D1_ROUNDED_RECT shape{box, 10, 10};
-        const bool busy = ui.skin_busy == ui.remote_skins[i].first;
-        ui.target->FillRoundedRectangle(shape, brushes.pill);
-        ui.target->DrawRoundedRectangle(shape, ui.hover == kRemoteSkinBase + static_cast<int>(i)
-                ? brushes.accent : brushes.edge, 1.0f);
-        const D2D1_RECT_F slot = D2D1::RectF(box.left + 8, box.top + 6, box.right - 8, box.top + 64);
-        ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{slot, 8, 8}, brushes.pill);
-        label(ui, busy ? brushes.accent : brushes.muted,
-            busy ? L"\u4e0b\u8f7d\u4e2d " + std::to_wstring(ui.skin_percent) + L"%"
-                 : std::wstring(L"\u70b9\u51fb\u4e0b\u8f7d"),
-            D2D1::RectF(slot.left, slot.top + 16, slot.right, slot.top + 40), ui.caption);
-        std::wstring text = ui.remote_skins[i].first;
-        if (!busy) text += L"  \u2193";
-        label(ui, busy ? brushes.accent : brushes.muted, text,
-            D2D1::RectF(box.left + 12, box.top + 68, box.right - 12, box.bottom - 4), ui.body);
+    ui.target->PopAxisAlignedClip();
+    if (rows > kSkinRows) {
+        const int page = ui.skin_scroll / columns + 1;
+        const int pages = max_scroll / columns + 1;
+        label(ui, brushes.muted, L"\u6eda\u8f6e\u7ffb\u9875 \u00b7 " + std::to_wstring(page) + L"/"
+                + std::to_wstring(pages),
+            D2D1::RectF(600, metrics.skins_top + 90.0f, 800, metrics.skins_top + 110.0f), ui.caption);
     }
-    if (ui.skins.empty() && ui.remote_skins.empty())
-        label(ui, brushes.muted, L"\u6ca1\u6709\u627e\u5230\u76ae\u80a4\u6587\u4ef6",
-            D2D1::RectF(48, metrics.skins_top + 114.0f, 800, metrics.skins_top + 140.0f), ui.body);
     }
 
     // ---- 词\u9891
@@ -1043,6 +1198,66 @@ void paint(Ui& ui) {
         L"\u6539\u52a8\u5728\u4e0b\u4e00\u4e2a\u65b0\u6fc0\u6d3b\u7684\u5e94\u7528\u4e2d\u751f\u6548 \u00b7 Ctrl+Shift+D \u5207\u6362\u5168\u62fc/\u53cc\u62fc \u00b7 Ctrl+Shift+S \u8f6e\u6362\u65b9\u6848",
         D2D1::RectF(24, metrics.footer_y, 856, metrics.footer_y + 22.0f), ui.caption);
 
+    // ---- 从 GitHub 导入皮肤的弹窗（画在最上层）
+    if (ui.modal) {
+        ID2D1SolidColorBrush* scrim = nullptr;
+        ID2D1SolidColorBrush* panel = nullptr;
+        ID2D1SolidColorBrush* row = nullptr;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(0x07050C, 0.76f), &scrim)))
+            rt->FillRectangle(D2D1::RectF(0, 0, kPanelWidth, g_panel_height), scrim);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0x1A1424), &panel);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0x251C36), &row);
+        const float w = 640.0f, h = 470.0f;
+        const float x = (kPanelWidth - w) * 0.5f;
+        const float y = std::max(16.0f, std::min((g_panel_height - h) * 0.4f, g_panel_height - h - 16.0f));
+        const D2D1_ROUNDED_RECT dialog{D2D1::RectF(x, y, x + w, y + h), 18, 18};
+        if (panel) rt->FillRoundedRectangle(dialog, panel);
+        rt->DrawRoundedRectangle(dialog, brushes.edge, 1.2f);
+
+        label(ui, brushes.text, L"\u4ece GitHub \u5bfc\u5165\u76ae\u80a4",
+            D2D1::RectF(x + 28, y + 22, x + w - 28, y + 54), ui.section);
+
+        const D2D1_RECT_F input = D2D1::RectF(x + 28, y + 72, x + w - 148, y + 116);
+        rt->FillRoundedRectangle(D2D1_ROUNDED_RECT{input, 10, 10}, brushes.pill);
+        rt->DrawRoundedRectangle(D2D1_ROUNDED_RECT{input, 10, 10}, brushes.edge, 1.0f);
+        label(ui, ui.url_input.empty() ? brushes.edge : brushes.text,
+            ui.url_input.empty() ? std::wstring(L"https://github.com/\u4f5c\u8005/\u4ed3\u5e93") : ui.url_input,
+            D2D1::RectF(input.left + 14, input.top + 12, input.right - 10, input.bottom - 8), ui.body);
+        button(ui, brushes, kModalFetch,
+            D2D1::RectF(x + w - 136, y + 72, x + w - 28, y + 116),
+            ui.modal_busy == 1 ? L"\u67e5\u627e\u4e2d\u2026" : L"\u67e5\u627e", false);
+
+        if (!ui.modal_note.empty())
+            label(ui, brushes.muted, ui.modal_note,
+                D2D1::RectF(x + 28, y + 126, x + w - 28, y + 150), ui.caption);
+
+        for (size_t i = 0; i < ui.found.size() && i < 4; ++i) {
+            const float top = y + 156 + static_cast<float>(i) * 46.0f;
+            const D2D1_RECT_F box{input.left, top, x + w - 28, top + 38};
+            ui.hit(box, kFoundBase + static_cast<int>(i));
+            const bool hot = ui.hover == kFoundBase + static_cast<int>(i);
+            if (row) rt->FillRoundedRectangle(D2D1_ROUNDED_RECT{box, 8, 8}, row);
+            if (hot) rt->DrawRoundedRectangle(D2D1_ROUNDED_RECT{box, 8, 8}, brushes.accent, 1.2f);
+            label(ui, hot ? brushes.accent : brushes.text, ui.found[i].first,
+                D2D1::RectF(box.left + 14, box.top + 9, box.right - 60, box.bottom - 5), ui.body);
+            label(ui, hot ? brushes.accent : brushes.muted, L"\u5bfc\u5165",
+                D2D1::RectF(box.right - 58, box.top + 9, box.right - 12, box.bottom - 5), ui.caption);
+        }
+        if (ui.found.size() > 4)
+            label(ui, brushes.muted,
+                L"\u8fd8\u6709 " + std::to_wstring(ui.found.size() - 4) + L" \u4e2a\u672a\u5217\u51fa",
+                D2D1::RectF(x + 28, y + 156 + 4 * 46.0f, x + w - 28, y + 156 + 4 * 46.0f + 20), ui.caption);
+
+        label(ui, brushes.muted,
+            L"\u652f\u6301 https://github.com/\u4f5c\u8005/\u4ed3\u5e93 \u6216 \u2026/releases/tag/\u7248\u672c\u53f7\uff0c\u56de\u8f66\u5feb\u6377\u67e5\u627e",
+            D2D1::RectF(x + 28, y + h - 72, x + w - 28, y + h - 48), ui.caption);
+        button(ui, brushes, kModalCancel,
+            D2D1::RectF(x + 28, y + h - 44, x + 148, y + h - 10), L"\u53d6\u6d88", false);
+        if (scrim) scrim->Release();
+        if (panel) panel->Release();
+        if (row) row->Release();
+    }
+
     const HRESULT hr = rt->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET && ui.hwnd) {
         ui.hwnd->Release();
@@ -1054,8 +1269,6 @@ void paint(Ui& ui) {
 }
 
 namespace {
-ID2D1Factory* g_d2d{};
-IDWriteFactory* g_text{};
 
 bool ensure_device(Ui& ui, HWND hwnd) {
     if (ui.hwnd) return true;
@@ -1203,6 +1416,19 @@ void act(Ui& ui, int id, HWND hwnd) {
         }
     } else if (id >= kRemoteSkinBase && id < kRemoteSkinBase + static_cast<int>(ui.remote_skins.size())) {
         start_skin_download(hwnd, ui, static_cast<size_t>(id - kRemoteSkinBase));
+    } else if (id == kAddSkin) {
+        ui.modal = 1;
+        ui.modal_note.clear();
+        ui.found.clear();
+        ui.url_input.clear();
+    } else if (id == kModalCancel) {
+        ui.modal = 0;
+        ui.modal_busy = 0;
+        ui.found.clear();
+    } else if (id == kModalFetch) {
+        start_skin_probe(hwnd, ui);
+    } else if (id >= kFoundBase && id < kFoundBase + static_cast<int>(ui.found.size())) {
+        start_skin_import(hwnd, ui, static_cast<size_t>(id - kFoundBase));
     } else if (id == kClearWords) {
         RegDeleteTreeW(HKEY_CURRENT_USER, kWordFrequency);
         ui.words = 0;
@@ -1316,6 +1542,67 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
+    case kSkinProbe: {
+        KillTimer(hwnd, 1);
+        ui->modal_busy = 0;
+        g_update_percent = 0;
+        if (!wparam) {
+            ui->modal_note = L"\u8fd9\u4e2a\u5730\u5740\u6253\u4e0d\u5f00\uff0c\u68c0\u67e5\u4e00\u4e0b\u7f51\u7edc\u6216\u94fe\u63a5";
+        } else {
+            ui->found = parse_skin_assets(g_probe_body);
+            if (ui->found.empty())
+                ui->modal_note = L"\u8fd9\u4e2a\u5730\u5740\u91cc\u6ca1\u6709 .openime-skin \u6587\u4ef6";
+            else
+                ui->modal_note = L"\u627e\u5230 " + std::to_wstring(ui->found.size()) + L" \u4e2a\u76ae\u80a4\uff0c\u70b9\u4e00\u4e2a\u5bfc\u5165";
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case kSkinImport: {
+        KillTimer(hwnd, 1);
+        ui->modal_busy = 0;
+        ui->skin_busy.clear();
+        ui->skin_percent = 0;
+        g_update_percent = 0;
+        if (wparam) {
+            ui->thumbs.clear();     // 新皮肤可能带来新的预览图
+            reload(*ui);
+            resize_panel(hwnd, *ui);
+            ui->modal = 0;
+            ui->found.clear();
+            ui->status = L"\u76ae\u80a4\u5df2\u5bfc\u5165\uff0c\u53ef\u4ee5\u76f4\u63a5\u9009";
+        } else {
+            ui->modal_note = L"\u4e0b\u8f7d\u5931\u8d25\uff0c\u53ef\u4ee5\u91cd\u8bd5";
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        if (ui->modal) return 0;
+        const int delta = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
+        const Metrics metrics = metrics_for(ui->skins.size() + ui->remote_skins.size() + 1);
+        const float top = metrics.skins_top + 108.0f;
+        const float bottom = top + kSkinRows * 108.0f;
+        if (ui->mouse_y < top - 8 || ui->mouse_y > bottom + 8) return 0;
+        const size_t cells = ui->skins.size() + ui->remote_skins.size() + 1;
+        const int rows = std::max(1, static_cast<int>((cells + 3) / 4));
+        const int max_scroll = std::max(0, (rows - kSkinRows) * 4);
+        ui->skin_scroll = std::max(0, std::min(ui->skin_scroll - delta * 4, max_scroll));
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_CHAR: {
+        if (!ui->modal) break;
+        if (wparam == VK_BACK) {
+            if (!ui->url_input.empty()) ui->url_input.pop_back();
+        } else if (wparam == VK_RETURN) {
+            start_skin_probe(hwnd, *ui);
+        } else if (wparam >= 32 && wparam < 127 && ui->url_input.size() < 200) {
+            ui->url_input.push_back(static_cast<wchar_t>(wparam));
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
@@ -1361,7 +1648,16 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 0;
     }
     case WM_KEYDOWN:
-        if (wparam == VK_ESCAPE) DestroyWindow(hwnd);
+        if (wparam == VK_ESCAPE) {
+            if (ui->modal) {
+                ui->modal = 0;
+                ui->found.clear();
+                ui->modal_busy = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else {
+                DestroyWindow(hwnd);
+            }
+        }
         if (wparam == VK_F5) {
             if (ui->hwnd) {
                 ui->hwnd->Release();
