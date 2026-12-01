@@ -186,7 +186,9 @@ settings\OpenIMESettings.exe --shot settings\panel.bmp --press 12
 2. 粘贴一个地址，回车或点「查找」：
    - `https://github.com/作者/仓库` → 取最新发布
    - `https://github.com/作者/仓库/releases/tag/v1.2.3` → 取指定发布
-3. 面板会把那次发布里所有 `.openime-skin` 资产列出来，点一个就下载到 `%LOCALAPPDATA%\OpenIME\skins\`，列表立刻多出一张。
+3. 面板会把那次发布里所有 `.openime-skin` 资产列出来，点一个就下载到 `%LOCALAPPDATA%\OpenIME\skins\`，列表立刻多出一张；如果发布里还有同名 `.png`，预览图也一并拉下来。
+
+输入框有悬停高亮、点击后变实边框并显示闪烁光标，地址框外的按钮按下会下沉一像素、松开才触发——点错位置不会误操作。
 
 导入的皮肤和自带皮肤一样用，不需要重启；对方发布里如果还带了同名 `.png` 预览图，把它一起放进 `skins\` 就有图。
 

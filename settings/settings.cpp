@@ -71,6 +71,7 @@ enum Id {
     kRemoteSkinBase = 60,
     kFoundBase = 80,
     kImportCancel = 100,
+    kUrlBox = 200,
 };
 
 std::wstring settings_string(const wchar_t* name) {
@@ -336,6 +337,8 @@ struct Ui {
     int phrases{};            // 自造词条数（phrases.txt）
     std::wstring status;      // 最近一次操作的反馈
     int skin_scroll{};        // 皮肤网格滚动到第几个（4 的倍数）
+    int pressed{kNone};       // 按下但还没松手的控件，用来给点击反馈
+    bool url_focus{};         // 地址输入框是否处在可输入状态
 
     // 从 GitHub 导入皮肤的对话框
     int modal{};              // 0 关闭 / 1 输入地址 / 2 选择文件
@@ -408,6 +411,8 @@ struct Brushes {
     ID2D1SolidColorBrush* text{};
     ID2D1SolidColorBrush* muted{};
     ID2D1SolidColorBrush* accent{};
+    ID2D1SolidColorBrush* accent2{};   // 按下时更深一点
+    ID2D1SolidColorBrush* hover{};     // 悬停的浅底
     ID2D1SolidColorBrush* card{};
     ID2D1SolidColorBrush* edge{};
     ID2D1SolidColorBrush* selected{};
@@ -421,6 +426,8 @@ struct Brushes {
         rt->CreateSolidColorBrush(kText, &text);
         rt->CreateSolidColorBrush(kMuted, &muted);
         rt->CreateSolidColorBrush(kAccent, &accent);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0x8E63E0), &accent2);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF, 0.13f), &hover);
         rt->CreateSolidColorBrush(kCard, &card);
         rt->CreateSolidColorBrush(kCardEdge, &edge);
         rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF, 0.09f), &selected);
@@ -442,7 +449,7 @@ struct Brushes {
     }
 
     void release() {
-        for (ID2D1SolidColorBrush** brush : {&text, &muted, &accent, &card, &edge, &selected, &knob, &pill})
+        for (ID2D1SolidColorBrush** brush : {&text, &muted, &accent, &accent2, &hover, &card, &edge, &selected, &knob, &pill})
             if (*brush) (*brush)->Release();
         if (background) background->Release();
         if (stops_) stops_->Release();
@@ -515,14 +522,19 @@ void tile(Ui& ui, Brushes& brushes, int id, D2D1_RECT_F box, const std::wstring&
 void button(Ui& ui, Brushes& brushes, int id, D2D1_RECT_F box, const wchar_t* text, bool primary) {
     ui.hit(box, id);
     const D2D1_ROUNDED_RECT shape{box, 10, 10};
+    const bool down = ui.pressed == id;
     if (primary) {
-        ui.target->FillRoundedRectangle(shape, ui.hover == id ? brushes.accent : brushes.pill);
-        ui.target->DrawRoundedRectangle(shape, brushes.edge, 1.0f);
+        ui.target->FillRoundedRectangle(shape,
+            down ? brushes.accent2 : (ui.hover == id ? brushes.accent : brushes.pill));
     } else {
-        ui.target->FillRoundedRectangle(shape, ui.hover == id ? brushes.selected : brushes.pill);
-        ui.target->DrawRoundedRectangle(shape, brushes.edge, 1.0f);
+        ui.target->FillRoundedRectangle(shape,
+            down ? brushes.selected : (ui.hover == id ? brushes.hover : brushes.pill));
     }
-    label(ui, brushes.text, text, box, ui.body_center);
+    ui.target->DrawRoundedRectangle(shape, down || ui.hover == id ? brushes.accent : brushes.edge,
+        down || ui.hover == id ? 1.3f : 1.0f);
+    // 按下时文字稍微下移一格，手感就有了。
+    const D2D1_RECT_F text_box = down ? D2D1::RectF(box.left, box.top + 1.5f, box.right, box.bottom + 1.5f) : box;
+    label(ui, ui.hover == id || down ? brushes.text : brushes.muted, text, text_box, ui.body_center);
 }
 }
 
@@ -946,13 +958,30 @@ void start_skin_import(HWND hwnd, Ui& ui, size_t index) {
     ui.skin_busy = label;
     ui.skin_percent = 0;
     SetTimer(hwnd, 1, 30, nullptr);
-    std::thread([hwnd, url, target] {
+    std::thread([hwnd, url, target, label, folder] {
         HANDLE file = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
             FILE_ATTRIBUTE_NORMAL, nullptr);
         const bool ok = file != INVALID_HANDLE_VALUE &&
             http_request(url, file, &g_update_percent, nullptr);
         if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
         if (!ok) DeleteFileW(target.c_str());
+        if (ok) {
+            // 发布里如果配了同名预览图（.openime-skin → .png），顺手一起拉下来；
+            // 没有这个文件很正常，拉不到就当没有，不影响皮肤本身。
+            std::wstring art_url = url;
+            const std::wstring suffix = L".openime-skin";
+            if (art_url.size() > suffix.size() &&
+                art_url.compare(art_url.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                art_url.replace(art_url.size() - suffix.size(), suffix.size(), L".png");
+                const std::wstring art_path = folder + L"\\" + label + L".png";
+                HANDLE art = CreateFileW(art_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, nullptr);
+                const bool art_ok = art != INVALID_HANDLE_VALUE &&
+                    http_request(art_url, art, nullptr, nullptr);
+                if (art != INVALID_HANDLE_VALUE) CloseHandle(art);
+                if (!art_ok) DeleteFileW(art_path.c_str());
+            }
+        }
         PostMessageW(hwnd, kSkinImport, ok ? 1 : 0, 0);
     }).detach();
 }
@@ -1207,6 +1236,7 @@ void paint(Ui& ui) {
             rt->FillRectangle(D2D1::RectF(0, 0, kPanelWidth, g_panel_height), scrim);
         rt->CreateSolidColorBrush(D2D1::ColorF(0x1A1424), &panel);
         rt->CreateSolidColorBrush(D2D1::ColorF(0x251C36), &row);
+        ID2D1SolidColorBrush* caret_brush = nullptr;
         const float w = 640.0f, h = 470.0f;
         const float x = (kPanelWidth - w) * 0.5f;
         const float y = std::max(16.0f, std::min((g_panel_height - h) * 0.4f, g_panel_height - h - 16.0f));
@@ -1218,11 +1248,34 @@ void paint(Ui& ui) {
             D2D1::RectF(x + 28, y + 22, x + w - 28, y + 54), ui.section);
 
         const D2D1_RECT_F input = D2D1::RectF(x + 28, y + 72, x + w - 148, y + 116);
-        rt->FillRoundedRectangle(D2D1_ROUNDED_RECT{input, 10, 10}, brushes.pill);
-        rt->DrawRoundedRectangle(D2D1_ROUNDED_RECT{input, 10, 10}, brushes.edge, 1.0f);
-        label(ui, ui.url_input.empty() ? brushes.edge : brushes.text,
-            ui.url_input.empty() ? std::wstring(L"https://github.com/\u4f5c\u8005/\u4ed3\u5e93") : ui.url_input,
-            D2D1::RectF(input.left + 14, input.top + 12, input.right - 10, input.bottom - 8), ui.body);
+        ui.hit(input, kUrlBox);
+        const bool typing = ui.url_focus;
+        const bool pointed = ui.hover == kUrlBox;
+        rt->FillRoundedRectangle(D2D1_ROUNDED_RECT{input, 10, 10},
+            typing ? brushes.selected : (pointed ? brushes.hover : brushes.pill));
+        rt->DrawRoundedRectangle(D2D1_ROUNDED_RECT{input, 10, 10},
+            typing ? brushes.accent : (pointed ? brushes.accent : brushes.edge),
+            typing ? 1.6f : 1.0f);
+        const std::wstring shown = ui.url_input.empty()
+            ? std::wstring(L"https://github.com/\u4f5c\u8005/\u4ed3\u5e93") : ui.url_input;
+        const D2D1_RECT_F text_box = D2D1::RectF(input.left + 14, input.top + 12, input.right - 10, input.bottom - 8);
+        label(ui, ui.url_input.empty() ? brushes.edge : brushes.text, shown, text_box, ui.body);
+        // 插入符：只在可输入时闪，位置跟着文字实际宽度走。
+        if (typing && (GetTickCount64() / 500) % 2 == 0) {
+            IDWriteTextLayout* layout = nullptr;
+            float caret = input.left + 14;
+            if (SUCCEEDED(g_text->CreateTextLayout(shown.c_str(), static_cast<UINT32>(shown.size()),
+                    ui.body, text_box.right - text_box.left, text_box.bottom - text_box.top, &layout)) && layout) {
+                DWRITE_TEXT_METRICS text_metrics{};
+                if (SUCCEEDED(layout->GetMetrics(&text_metrics))) caret += text_metrics.width;
+                layout->Release();
+            }
+            caret = std::min(caret, input.right - 12.0f);
+            if (rt->CreateSolidColorBrush(kAccent, &caret_brush) == S_OK) {
+                rt->FillRectangle(D2D1::RectF(caret + 1, input.top + 14, caret + 2.6f, input.bottom - 14), caret_brush);
+                caret_brush->Release();
+            }
+        }
         button(ui, brushes, kModalFetch,
             D2D1::RectF(x + w - 136, y + 72, x + w - 28, y + 116),
             ui.modal_busy == 1 ? L"\u67e5\u627e\u4e2d\u2026" : L"\u67e5\u627e", false);
@@ -1631,6 +1684,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+        // 悬停形状靠 hover 判断，这里主动让光标跟着变。
         TrackMouseEvent(&track);
         ui->mouse_x = static_cast<float>(GET_X_LPARAM(lparam)) / ui->scale;
         ui->mouse_y = static_cast<float>(GET_Y_LPARAM(lparam)) / ui->scale;
@@ -1641,18 +1695,57 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         ui->mouse_x = ui->mouse_y = -1.0f;
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_LBUTTONDOWN: {
+        const float x = static_cast<float>(GET_X_LPARAM(lparam)) / ui->scale;
+        const float y = static_cast<float>(GET_Y_LPARAM(lparam)) / ui->scale;
+        ui->pressed = hit_test(*ui, x, y);
+        // 点进地址框就开始接受输入，点别处收回焦点。
+        const bool on_url = ui->pressed == kUrlBox;
+        if (on_url != ui->url_focus) {
+            ui->url_focus = on_url;
+            if (on_url) SetTimer(hwnd, 3, 60, nullptr);
+            else KillTimer(hwnd, 3);
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
     case WM_LBUTTONUP: {
         const float x = static_cast<float>(GET_X_LPARAM(lparam)) / ui->scale;
         const float y = static_cast<float>(GET_Y_LPARAM(lparam)) / ui->scale;
-        if (const int id = hit_test(*ui, x, y)) act(*ui, id, hwnd);
+        const int pressed = ui->pressed;
+        ui->pressed = kNone;
+        const int id = hit_test(*ui, x, y);
+        // 只有按下和松开落在同一个控件上才算一次点击。
+        if (id && id == pressed) act(*ui, id, hwnd);
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
+    case WM_SETCURSOR:
+        if (LOWORD(lparam) == HTCLIENT && ui) {
+            POINT cursor{};
+            GetCursorPos(&cursor);
+            ScreenToClient(hwnd, &cursor);
+            const int id = hit_test(*ui, cursor.x / ui->scale, cursor.y / ui->scale);
+            if (id == kUrlBox) {
+                SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                return TRUE;
+            }
+            if (id) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        }
+        return DefWindowProcW(hwnd, message, wparam, lparam);
     case WM_KEYDOWN:
         if (wparam == VK_ESCAPE) {
             if (ui->modal) {
                 ui->modal = 0;
                 ui->found.clear();
                 ui->modal_busy = 0;
+                ui->url_focus = false;
+                KillTimer(hwnd, 3);
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 DestroyWindow(hwnd);
@@ -1683,7 +1776,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
 
 // Renders the panel into a DIB instead of a window, so the layout can be checked
 // without fighting whatever window happens to be on top of the screen.
-bool render_shot(const std::wstring& path, int press) {
+bool render_shot(const std::wstring& path, int press, float hover_x = -1.0f, float hover_y = -1.0f, bool focus_url = false) {
     const int width = 880;
     const int height = static_cast<int>(g_panel_height);
     BITMAPINFO info{};
@@ -1714,10 +1807,20 @@ bool render_shot(const std::wstring& path, int press) {
         g_ui = &ui;
         create_formats(ui);
         reload(ui);
+        // 鼠标位置与焦点可以伪造，这样才能离屏截到悬停/聚焦的样式。
+        ui.mouse_x = hover_x;
+        ui.mouse_y = hover_y;
+        ui.url_focus = focus_url;
         paint(ui);
         if (press >= 0) {
             act(ui, press, nullptr);
             reload(ui);
+            paint(ui);
+        }
+        if (hover_x >= 0 || focus_url) {
+            ui.mouse_x = hover_x;
+            ui.mouse_y = hover_y;
+            ui.url_focus = focus_url;
             paint(ui);
         }
 
@@ -1768,8 +1871,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &arg_count);
     if (arg_count >= 3 && std::wstring(arguments[1]) == L"--shot") {
         int press = -1;
-        if (arg_count >= 5 && std::wstring(arguments[3]) == L"--press") press = _wtoi(arguments[4]);
-        const bool ok = render_shot(arguments[2], press);
+        float hover_x = -1.0f, hover_y = -1.0f;
+        bool focus_url = false;
+        for (int i = 3; i < arg_count;) {
+            const std::wstring flag = arguments[i];
+            if (flag == L"--focus") {
+                focus_url = true;
+                ++i;
+                continue;
+            }
+            if (i + 1 >= arg_count) break;
+            if (flag == L"--press") press = _wtoi(arguments[i + 1]);
+            else if (flag == L"--point") {
+                const std::wstring pair = arguments[i + 1];
+                const size_t comma = pair.find(L',');
+                if (comma != std::wstring::npos) {
+                    hover_x = static_cast<float>(_wtoi(pair.substr(0, comma).c_str()));
+                    hover_y = static_cast<float>(_wtoi(pair.substr(comma + 1).c_str()));
+                }
+            }
+            i += 2;
+        }
+        const bool ok = render_shot(arguments[2], press, hover_x, hover_y, focus_url);
         LocalFree(arguments);
         if (g_text) g_text->Release();
         if (g_d2d) g_d2d->Release();
