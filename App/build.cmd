@@ -24,6 +24,7 @@ smoke.exe --rime || exit /b 1
 popd
 if /I "%~1"=="--reload" goto publish_reload
 call "%~dp0..\settings\settings.cmd" || exit /b 1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0deploy.ps1" || exit /b 1
 exit /b 0
 
 :publish_reload

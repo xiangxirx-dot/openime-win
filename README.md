@@ -38,6 +38,15 @@ Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通�
 
 运行 `App/build.cmd`（会顺带构建 `settings/OpenIMESettings.exe`）。需要 Visual Studio Build Tools 的 C++ x64 工具和 Windows SDK。构建后，`App/build` 包含 `LocalPinyin.dll`、`rime.dll`、`rime-data` 和测试程序。构建脚本检查 DLL 加载，以及全拼、简拼、纠错、词组和整句候选。运行时保持 DLL 和数据目录相邻。
 
+### 构建完会自动部署到哪里
+
+`build.cmd` 最后一步跑 `App/deploy.ps1`，它**只认一个真相来源**：注册表里 `HKCU\Software\Classes\CLSID\{D82DB557-…}\InprocServer32` 的默认值。以前靠人记路径，往 `App/build`、`App/build/large-candidates` 各放一份，Windows 加载的永远是第三份没更新的，改完代码看不到效果——现在不会了。
+
+- 目标目录里有 `reload\current.txt`（launcher 结构）：调用 `publish-reload.ps1`，把 `App/build` 打成 `reload\<guid>\` 新版本包，再原子替换指针。**不要直接把 `LocalPinyin.dll` 覆盖到 launcher 上**，那样热重载链就断了。
+- 没有 reload 结构：直接把 `LocalPinyin.dll`、`rime.dll`、`rime-data` 复制过去。
+
+部署完，已经跑着的宿主进程（资源管理器、浏览器、编辑器）手里还是旧 DLL，要重开才会换。只想刷新资源管理器就 `taskkill /f /im explorer.exe & start explorer.exe`。
+
 ## 使用
 
 从 Windows 输入法选择器手动选择「OpenIME 拼音」。试输 `gonggongjiaotong`、`minshengyinhang` 或 `woxiangqubeijing`。
