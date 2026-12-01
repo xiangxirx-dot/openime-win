@@ -1563,16 +1563,18 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
             if (head.size() >= 6) break;
         }
         if (!head.empty()) result.insert(result.begin(), head.begin(), head.end());
-        // 7) 自造词里只覆盖了前缀的（code 比键入短）也放最后。
-        // 只打了个前缀的自造词也放到前面：用户加的词表本来就是给他自己用的，
-        // 打 ziz 就该先看到「自造词」，而不是等模型猜。
-        size_t prefix_slot = 0;
+        // 7) 自造词里只覆盖前缀的放到最末尾。
+        // 以前这里插在最前面，于是学词越攒越多之后，打 nihao 首位冒出来的是
+        // 「你好我就饿得」这种整句——用户看到的「词库诡异」就是这么来的。
+        // 前缀只是"可能还想要"，排在所有吃得下整串的候选后面才对。
+        int prefix_slot = 0;
         for (const auto& phrase : g_phrases) {
             if (phrase.code.size() <= code.size()) continue;
             if (!phrase.code.starts_with(code)) continue;
             if (present(phrase.word)) continue;
-            result.insert(result.begin() + static_cast<long>(prefix_slot),
-                {phrase.word, {}, -200 - static_cast<int>(prefix_slot++)});
+            // 负数索引会被上面的 -100 分组当成"亲手写的词"提到最前，所以这里
+            // 用 -90 起步：仍然是"直接就是这个词"，但不会被顶到第一屏。
+            result.push_back({phrase.word, {}, -90 - prefix_slot++});
             if (result.size() == 90) break;
         }
         if (key) RegCloseKey(key);
@@ -1677,6 +1679,26 @@ bool record_phrase(const std::string& code, const std::wstring& word, bool combo
         clean.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
     }
     if (clean.empty() || clean.size() > 64 || word.empty() || word.size() > 32) return false;
+    // 只记「词」，不记整句。旧版本会把宿主里已经残掉的整句（你好我就饿得）也记进来，
+    // 下次打同样的码它排在最前面——词库就是这么被用坏的。
+    for (const wchar_t ch : word) {
+        if (ch < 0x4E00 || ch > 0x9FFF) return false;
+    }
+    if (word.size() < 2 || word.size() > 6) return false;
+    for (size_t unit = 1; unit * 3 <= word.size(); ++unit) {
+        if (word.compare(0, unit, word, unit, unit) == 0 && word.compare(0, unit, word, unit * 2, unit) == 0)
+            return false;   // 同一片段连着三遍，几乎都是累积出来的垃圾
+    }
+    if (!combo) {
+        const int syllables = pinyin_syllables(clean);
+        // 双拼的 code 是按键串，不是拼音，判不了自洽，跳过这道检查。
+        if (!shuangpin_enabled()) {
+            // 拼不出音节就是打错的键；不过简拼（nh）本来就没有元音，
+            // 两个字的短词照样记，长词才当成噪声丢掉。
+            if (syllables < 0 && word.size() > 2) return false;
+            if (syllables > 0 && static_cast<size_t>(syllables) != word.size()) return false;
+        }
+    }
     const std::filesystem::path file = phrases_file();
     if (file.empty()) return false;
     // 每个宿主进程各有一份引擎实例，跨进程只能靠命名互斥量串行化读改写。

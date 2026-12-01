@@ -8,6 +8,9 @@ namespace pinyin {
 // 一整串拼音按音节切开，用撇号分隔（gong'gong'jiao'tong）。
 std::string pinyin_split(const std::string& code);
 
+// 整串都是合法音节时返回音节数，出现认不出的字母返回 -1（用于判断「词」和「码」是否自洽）。
+int pinyin_syllables(const std::string& code);
+
 std::vector<Choice> candidates(const std::string& code, bool personalized = true);
 // 上屏后记一次上文搭配（词级 bigram），供下一次候选排序用。
 void note_commit(const std::wstring& word);

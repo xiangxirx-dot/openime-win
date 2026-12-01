@@ -92,4 +92,27 @@ std::string pinyin_split(const std::string& code) {
     return out;
 }
 
+int pinyin_syllables(const std::string& code) {
+    int count = 0;
+    size_t at = 0;
+    while (at < code.size()) {
+        size_t take = 0;
+        for (int length = 6; length >= 1; --length) {
+            if (at + length > code.size()) continue;
+            const std::string_view piece(code.data() + at, length);
+            for (const std::string_view syllable : kSyllables) {
+                if (syllable == piece) {
+                    take = length;
+                    break;
+                }
+            }
+            if (take) break;
+        }
+        if (!take) return -1;
+        ++count;
+        at += take;
+    }
+    return count;
+}
+
 }  // namespace pinyin
