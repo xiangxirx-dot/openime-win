@@ -38,6 +38,7 @@
 namespace {
 // D2D/DWrite 全局工厂：画笔（含虚线样式）和缩略图都要用到，所以提前声明。
 ID2D1Factory* g_d2d{};
+HWND g_main_window{};   // act() 里要起插入符定时器，得留个窗口句柄
 IDWriteFactory* g_text{};
 constexpr wchar_t kSettings[] = L"Software\\XiangLocalPinyinSettings";
 constexpr wchar_t kWordFrequency[] = L"Software\\XiangLocalPinyin\\WordFrequency";
@@ -366,6 +367,7 @@ struct Ui {
 };
 
 Ui* g_ui{};
+bool g_force_caret{};  // 离屏截图时把插入符钉在“亮”的相位
 
 void reload(Ui& ui) {
     ui.shuangpin = settings_bool(L"shuangpin", false);
@@ -544,7 +546,9 @@ int hit_test(const Ui& ui, float x, float y) {
         const D2D1_RECT_F& r = entry.first;
         if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
             // 弹窗打开时，后面那一层不响应，免得点穿。
-            if (ui.modal && entry.second != kModalCancel && entry.second != kModalFetch
+            // 地址框必须放行，否则点它会被当成“点到了下层”，焦点反而被收走。
+            if (ui.modal && entry.second != kUrlBox && entry.second != kModalCancel
+                && entry.second != kModalFetch
                 && !(entry.second >= kFoundBase && entry.second < kFoundBase + 64))
                 continue;
             return entry.second;
@@ -1261,10 +1265,10 @@ void paint(Ui& ui) {
         const D2D1_RECT_F text_box = D2D1::RectF(input.left + 14, input.top + 12, input.right - 10, input.bottom - 8);
         label(ui, ui.url_input.empty() ? brushes.edge : brushes.text, shown, text_box, ui.body);
         // 插入符：只在可输入时闪，位置跟着文字实际宽度走。
-        if (typing && (GetTickCount64() / 500) % 2 == 0) {
+        if (typing && (g_force_caret || (GetTickCount64() / 500) % 2 == 0)) {
             IDWriteTextLayout* layout = nullptr;
             float caret = input.left + 14;
-            if (SUCCEEDED(g_text->CreateTextLayout(shown.c_str(), static_cast<UINT32>(shown.size()),
+            if (!ui.url_input.empty() && SUCCEEDED(g_text->CreateTextLayout(shown.c_str(), static_cast<UINT32>(shown.size()),
                     ui.body, text_box.right - text_box.left, text_box.bottom - text_box.top, &layout)) && layout) {
                 DWRITE_TEXT_METRICS text_metrics{};
                 if (SUCCEEDED(layout->GetMetrics(&text_metrics))) caret += text_metrics.width;
@@ -1272,7 +1276,7 @@ void paint(Ui& ui) {
             }
             caret = std::min(caret, input.right - 12.0f);
             if (rt->CreateSolidColorBrush(kAccent, &caret_brush) == S_OK) {
-                rt->FillRectangle(D2D1::RectF(caret + 1, input.top + 14, caret + 2.6f, input.bottom - 14), caret_brush);
+                rt->FillRectangle(D2D1::RectF(caret + 1, input.top + 12, caret + 3.6f, input.bottom - 12), caret_brush);
                 caret_brush->Release();
             }
         }
@@ -1474,6 +1478,8 @@ void act(Ui& ui, int id, HWND hwnd) {
         ui.modal_note.clear();
         ui.found.clear();
         ui.url_input.clear();
+        ui.url_focus = true;   // 弹窗一开就能直接打字，不用先点一下
+        SetTimer(g_main_window, 3, 60, nullptr);
     } else if (id == kModalCancel) {
         ui.modal = 0;
         ui.modal_busy = 0;
@@ -1516,7 +1522,8 @@ void act(Ui& ui, int id, HWND hwnd) {
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     Ui* ui = g_ui;
     switch (message) {
-    case WM_CREATE: {
+    case WM_CREATE:
+        g_main_window = hwnd; {
         // GetDpiForSystem can answer before the window exists and disagree with
         // GetDpiForWindow on a per-monitor setup, so the window is sized here,
         // once, from the DPI it actually landed on.
@@ -1649,7 +1656,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         if (wparam == VK_BACK) {
             if (!ui->url_input.empty()) ui->url_input.pop_back();
         } else if (wparam == VK_RETURN) {
-            start_skin_probe(hwnd, *ui);
+            // Enter is handled by WM_KEYDOWN.
         } else if (wparam >= 32 && wparam < 127 && ui->url_input.size() < 200) {
             ui->url_input.push_back(static_cast<wchar_t>(wparam));
         }
@@ -1751,6 +1758,19 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 DestroyWindow(hwnd);
             }
         }
+        if (ui->modal) {
+            // TranslateMessage delivers Backspace as WM_CHAR.
+            if (wparam == VK_BACK) return 0;
+            if (wparam == VK_DELETE) {
+                ui->url_input.clear();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wparam == VK_RETURN) {
+                start_skin_probe(hwnd, *ui);
+                return 0;
+            }
+        }
         if (wparam == VK_F5) {
             if (ui->hwnd) {
                 ui->hwnd->Release();
@@ -1776,7 +1796,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
 
 // Renders the panel into a DIB instead of a window, so the layout can be checked
 // without fighting whatever window happens to be on top of the screen.
-bool render_shot(const std::wstring& path, int press, float hover_x = -1.0f, float hover_y = -1.0f, bool focus_url = false) {
+bool render_shot(const std::wstring& path, int press, float hover_x = -1.0f, float hover_y = -1.0f, bool focus_url = false, const std::wstring& preset_url = L"") {
+    g_force_caret = true;  // 截图时插入符固定为“亮”
     const int width = 880;
     const int height = static_cast<int>(g_panel_height);
     BITMAPINFO info{};
@@ -1811,16 +1832,19 @@ bool render_shot(const std::wstring& path, int press, float hover_x = -1.0f, flo
         ui.mouse_x = hover_x;
         ui.mouse_y = hover_y;
         ui.url_focus = focus_url;
+        if (!preset_url.empty()) ui.url_input = preset_url;
         paint(ui);
         if (press >= 0) {
             act(ui, press, nullptr);
             reload(ui);
             paint(ui);
         }
-        if (hover_x >= 0 || focus_url) {
+        if (hover_x >= 0 || focus_url || !preset_url.empty()) {
             ui.mouse_x = hover_x;
             ui.mouse_y = hover_y;
             ui.url_focus = focus_url;
+            // act(press) 打开弹窗时会把输入清空，所以预填要放在它之后。
+            if (!preset_url.empty()) ui.url_input = preset_url;
             paint(ui);
         }
 
@@ -1873,10 +1897,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         int press = -1;
         float hover_x = -1.0f, hover_y = -1.0f;
         bool focus_url = false;
+        std::wstring preset_url;
         for (int i = 3; i < arg_count;) {
             const std::wstring flag = arguments[i];
             if (flag == L"--focus") {
                 focus_url = true;
+                ++i;
+                continue;
+            }
+            if (flag == L"--url" && i + 1 < arg_count) {
+                preset_url = arguments[i + 1];
                 ++i;
                 continue;
             }
@@ -1892,7 +1922,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
             }
             i += 2;
         }
-        const bool ok = render_shot(arguments[2], press, hover_x, hover_y, focus_url);
+        const bool ok = render_shot(arguments[2], press, hover_x, hover_y, focus_url, preset_url);
         LocalFree(arguments);
         if (g_text) g_text->Release();
         if (g_d2d) g_d2d->Release();

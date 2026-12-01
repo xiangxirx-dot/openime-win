@@ -791,7 +791,7 @@ public:
                 if (!code_.empty()) commit(0, false);
                 *eaten = insert_text(mark);
                 return S_OK;
-            } else if (key == VK_BACK) {
+            } else if (key == VK_BACK && !code_.empty()) {
                 code_.pop_back();
                 if (code_.empty()) clear(true);
                 else refresh();
@@ -863,11 +863,7 @@ private:
         }
         // 有自己写进去的字母：原地换成词，光标自然落到词后面。
         bool committed_now = true;
-        if (composition_) {
-            const HRESULT result = edit_composition(resolution.text, true, !literal, learn_code);
-            if (result != S_OK && result != TF_S_ASYNC) return false;
-            committed_now = result == S_OK;
-        } else if (inserted_) {
+        if (inserted_) {
             if (!compose(resolution.text, !literal, learn_code)) return false;
             inserted_ = 0;
             written_.clear();
@@ -952,6 +948,9 @@ private:
             return context != context_.Get() || code_.size() < 32;
         if (punctuation(key)) return true;
         if (context != context_.Get()) return false;
+        // 没有正在组字时，退格/空格/回车/Esc/数字都该归应用——否则中文模式下
+        // 连英文内容都删不掉（退格在这里被抢走，应用永远收不到）。
+        if (code_.empty()) return false;
         if (const int delta = page_delta(key))
             return delta < 0 ? popup_.page() > 0 : popup_.page() + 1 < popup_.page_count();
         const size_t number = candidate_number(key);
@@ -984,14 +983,18 @@ private:
     // 输入栏里的组字预览：双拼先展开成全拼，再按音节加撇号。
     std::wstring display_code() const {
         const std::string full = pinyin::shuangpin_display(code_);
-        const std::string split = pinyin::pinyin_split(full.empty() ? code_ : full);
+        const std::string& plain = full.empty() ? code_ : full;
+        // 写进文档的永远是光秃秃的字母：分隔符只属于候选框，落进文件名/正文就是垃圾。
         std::wstring display;
-        display.reserve(split.size());
-        for (char ch : split) display.push_back(ch == '\'' ? L'\u2019' : static_cast<wchar_t>(ch));
+        display.reserve(plain.size());
+        for (char ch : plain) display.push_back(static_cast<wchar_t>(ch));
         return display;
     }
     bool compose(const std::wstring& text, bool learn = false, std::string code = {}) {
         if (!context_ || !id_) return false;
+        // 宿主不配合（资源管理器重命名那种一次性编辑框）时，就退回“只出候选、
+        // 选完一次性上屏”，宁可没有行内字母，也不要往人家的文件名里写乱码。
+        if (!inline_ok_) return false;
         ComPtr<Replace> edit;
         edit.Attach(new Replace(context_.Get(), text, written_, learn, std::move(code), &note));
         HRESULT result = E_FAIL;
@@ -999,6 +1002,10 @@ private:
             TF_ES_SYNC | TF_ES_READWRITE, &result);
         if (hr != S_OK || result != S_OK || edit->outcome() != S_OK) {
             if (edit->outcome() == S_FALSE) {
+                // 文档内容和我们的记录对不上：光标被宿主挪过，或者这个编辑框
+                // 根本不吃 SetText。关掉行内组字，避免继续往里面堆垃圾。
+                inline_ok_ = false;
+                note("inline-off", 0, 0, 0);
                 inserted_ = 0;
                 written_.clear();
                 return false;
@@ -1183,6 +1190,20 @@ private:
         if (SUCCEEDED(requested) && result == S_OK) popup_.set_caret_position(caret->position, caret->window);
     }
 
+    bool inline_preedit() const {
+        // 行内组字默认关闭：宿主把退格/方向键交给"正在组字"的输入法，我们并没有
+        // 处理这些键，键就凭空消失（Explorer 重命名里最明显）。拼音仍然显示在
+        // 候选框里，选完一次性上屏。想要老行为就把 inline_preedit 设成 1。
+        static const bool enabled = [] {
+            DWORD value = 0;
+            DWORD size = sizeof(value);
+            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\XiangLocalPinyinSettings", L"inline_preedit",
+                    RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+                return false;
+            return value != 0;
+        }();
+        return enabled;
+    }
     void refresh() {
         if (immersive_ && context_) {
             ComPtr<ITfContextView> view;
@@ -1192,15 +1213,21 @@ private:
             popup_.set_host_window(host ? GetAncestor(host, GA_ROOT) : nullptr);
         }
         choices_ = pinyin::candidates(code_);
-        if (!immersive_ && !inserted_ && (composition_ || popup_preedit_host())) {
-            edit_composition(display_code(), false);
-        } else if (inserted_ || !immersive_) {
-            compose(display_code());
+        // 从前这里会顺手 StartComposition。问题是宿主一旦看到"正在组字"，就会把
+        // 退格/方向键交给输入法处理，而我们并没有处理，键就凭空消失了（资源管理器
+        // 重命名里最明显）。现在统一走 Replace 的纯文本改写，不再开组合态。
+        if (composition_) {
+            edit_composition(L"", true);
+            composition_.Reset();
+            composition_lifetime_.Reset();
+            composition_text_.clear();
         }
+        if (inline_preedit() && (inserted_ || !immersive_)) compose(display_code());
         update_popup_caret();
         popup_.show(code_, choices_, 0, code_hint());
     }
     void clear(bool animate = false) {
+        inline_ok_ = true;  // 每次收尾都重新给宿主一次机会
         if (composition_) {
             edit_composition(L"", true);
             composition_.Reset();
@@ -1242,6 +1269,8 @@ private:
     std::wstring composition_text_;
     // 上次自己写进文档的字符数：下一键要先把它们删掉再写新的。
     size_t inserted_ = 0;
+    // 行内组字是否还能用：宿主拒绝一次就关掉，直到下次重新激活。
+    bool inline_ok_ = true;
     std::wstring written_;
     TfClientId id_{};
     std::string code_;
