@@ -189,6 +189,15 @@ GAME_WORDS = """
 手感 帧率 外挂 战绩 组队 挂机 掉落率 血条 技能 冷却 连招 走位 打野 上单 中单 下路 辅助
 """.split()
 
+# 「帧」在写动画、做视频、调性能时天天用，原词典只给 857，排在真镇针阵震振珍枕之后。
+# 单字权重见下面的 CHAR_WEIGHT，--merge 时直接写进主词典，排到「真」之后。
+FRAME_WORDS = """
+一帧 每帧 帧数 掉帧 丢帧 卡帧 插帧 补帧 逐帧 首帧 满帧 帧时间 帧间隔 帧缓冲 帧生成
+第一帧 下一帧 上一帧 最后一帧 高帧率 低帧率 视频帧 动画帧 帧率低 帧率高 锁帧
+""".split()
+
+CHAR_WEIGHT = {"帧": 9500}
+
 MOOD_WORDS = """
 头大 心累 无语 崩溃 麻了 服了 顶不住 受不了 有点烦 太难了 好家伙 绝了 离谱 破防 摆烂
 躺平 内卷 焦虑 烦躁 郁闷 开心 舒坦 踏实 靠谱 别扭 尴尬 上头 上瘾 破防了 说不上来
@@ -268,7 +277,7 @@ UIT_WORDS = """
 
 
 DOMAIN_WORDS_2 = (NET_WORDS + HW_WORDS + CAR_WORDS + HOME_WORDS + COOK_WORDS + FIT_WORDS + GOV_WORDS
-                  + PAPER_WORDS + CHAT_WORDS + UIT_WORDS)
+                  + PAPER_WORDS + CHAT_WORDS + UIT_WORDS + FRAME_WORDS)
 
 PLACE_WORDS = """
 北京 上海 天津 重庆 河北 山西 辽宁 吉林 黑龙江 江苏 浙江 安徽 福建 江西 山东 河南 湖北 湖南
@@ -350,9 +359,13 @@ def weight_of(word: str) -> int:
 
 def merge_into_base(rows, base_path=BASE) -> tuple[int, int]:
     """把词集并进 pinyin_simp.dict.yaml（Rime 只编译主词典，副词典靠 preset 拉不起来）。"""
-    text = base_path.read_text("utf-8")
+    text = base_path.read_bytes().decode("utf-8")  # read_text 会把 CRLF 悄悄转成 LF
     crlf = "\r\n" in text
     lines = text.split("\r\n") if crlf else text.split("\n")
+    # 文件以换行结尾时 split 末尾是个空串；新词要接在它前面，否则会多出空行、丢掉结尾换行。
+    trailing = bool(lines) and lines[-1] == ""
+    if trailing:
+        lines.pop()
     index = {}
     for i, line in enumerate(lines):
         head = line.split("\t", 1)[0]
@@ -377,9 +390,27 @@ def merge_into_base(rows, base_path=BASE) -> tuple[int, int]:
             lines.append(f"{word}\t{pinyin}\t{weight}")
             index[word] = len(lines) - 1
             added += 1
+    if trailing:
+        lines.append("")
     body = ("\r\n" if crlf else "\n").join(lines)
     base_path.write_text(body, "utf-8", newline="")
     return added, replaced
+
+
+def set_char_weights(weights: dict[str, int], base_path=BASE) -> int:
+    """单字直接定权重（merge_into_base 对已有词封顶 3000，单字要排进前两位得单独给）。
+    多音字每个读音一行，都改成同一个值。"""
+    text = base_path.read_bytes().decode("utf-8")  # read_text 会把 CRLF 悄悄转成 LF
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(newline)
+    changed = 0
+    for i, line in enumerate(lines):
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0] in weights and parts[2] != str(weights[parts[0]]):
+            lines[i] = f"{parts[0]}\t{parts[1]}\t{weights[parts[0]]}"
+            changed += 1
+    base_path.write_text(newline.join(lines), "utf-8", newline="")
+    return changed
 
 
 def main() -> int:
@@ -468,6 +499,7 @@ def main() -> int:
     if args.merge:
         added, replaced = merge_into_base(rows)
         print(f"并进 pinyin_simp.dict.yaml：新增 {added}、改写 {replaced}")
+        print(f"单字权重：改写 {set_char_weights(CHAR_WEIGHT)}")
     return 0
 
 

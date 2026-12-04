@@ -11141,7 +11141,7 @@ sort: by_weight
 甄	zhen	360
 贞	zhen	640
 朕	zhen	764
-帧	zhen	857
+帧	zhen	9500
 枕	zhen	1038
 珍	zhen	1371
 振	zhen	1517
@@ -66465,7 +66465,7 @@ sort: by_weight
 一层层	yi ceng ceng	156
 一峰	yi feng	123
 一师	yi shi	146
-一帧	yi zhen	104
+一帧	yi zhen	3000
 一干人犯	yi gan ren fan	95
 一平二调	yi ping er diao	100
 一平方米	yi ping fang mi	100
@@ -211895,3 +211895,28 @@ sort: by_weight
 齐了再说	qi le zai shuo	60
 龙了	long le	60
 # <<< corpus
+每帧	mei zhen	9600
+帧数	zhen shu	9600
+掉帧	diao zhen	9600
+丢帧	diu zhen	9600
+卡帧	ka zhen	9600
+插帧	cha zhen	9600
+补帧	bu zhen	9600
+逐帧	zhu zhen	9600
+首帧	shou zhen	9600
+满帧	man zhen	9600
+帧时间	zhen shi jian	12000
+帧间隔	zhen jian ge	12000
+帧缓冲	zhen huan chong	12000
+帧生成	zhen sheng cheng	12000
+第一帧	di yi zhen	12000
+下一帧	xia yi zhen	12000
+上一帧	shang yi zhen	12000
+最后一帧	zui hou yi zhen	12000
+高帧率	gao zhen lv	12000
+低帧率	di zhen lv	12000
+视频帧	shi pin zhen	12000
+动画帧	dong hua zhen	12000
+帧率低	zhen lv di	12000
+帧率高	zhen lv gao	12000
+锁帧	suo zhen	9600
