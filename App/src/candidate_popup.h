@@ -96,11 +96,16 @@ private:
         bool ensure(int w, int h);
     };
     FrameSurface base_frame_, ink_frame_;
-    std::vector<unsigned char> shadow_buffer_;    struct Candidate {
+    std::vector<unsigned char> shadow_buffer_;
+    struct ColumnScratch { double border_ready, resize_opacity, cut_opening; int rounding, hit_top, hit_bottom; };
+    std::vector<ColumnScratch> column_scratch_;
+    struct Candidate {
         std::wstring word;
         RECT bounds;
     };
     static void CALLBACK warm_timer(HWND, UINT, UINT_PTR, DWORD);
+    void warm_up_now();
+    void ensure_font(int dpi);
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void paint(HDC dc, RECT bounds, int pass = 0, ULONGLONG frame_time = 0) const;
     bool present(const RECT* frame = nullptr);

@@ -25,6 +25,27 @@ void require(bool condition, const char* message) {
 }
 
 void test_rime() {
+    // 先把后台词条索引等好：纠错、拼写分档都靠它，不等的话断言测的是降级路径。
+    (void)pinyin::candidates("ni", false);
+    require(pinyin::lexicon_ready(5000), "lexicon index builds");
+    // 少打一个 g（zhen→zheng）要纠回本来想打的高频词，而不是把错拼硬拼成句。
+    // 打字快速路径（Rime 只算第一页）：首选必须和取全时一样；后面还有候选时要标出来，
+    // 否则翻页键不会去补全。
+    for (const char* code : {"nihao", "shijian", "woxiangqubeijing", "zhenque", "erweima", "a"}) {
+        bool more = false;
+        const auto quick = pinyin::quick_candidates(code, more, false);
+        const auto full = pinyin::candidates(code, false);
+        require(!quick.empty() && !full.empty() && quick.front().word == full.front().word,
+                "quick path keeps the top choice");
+    }
+    {
+        bool more = false;
+        (void)pinyin::quick_candidates("shi", more, false);
+        require(more, "quick path reports that a busy syllable has more candidates");
+    }
+    first("zhenque", L"正确");
+    first("zhenzai", L"正在");
+    first("penyou", L"朋友");
     first("nihao", L"你好");
     first("nh", L"你好");
     first("nihoa", L"你好");
@@ -32,6 +53,20 @@ void test_rime() {
     first("minshengyinhang", L"民生银行");
     first("woxiangqubeijing", L"我想去北京");
     first("shijian", L"时间");
+    // common_words.txt 补进词典的日常词：整串打下去应该直接是它，而不是同音拼句。
+    first("erweima", L"二维码");
+    first("pengyouquan", L"朋友圈");
+    first("saoma", L"扫码");
+    first("wuxianyijin", L"五险一金");
+    for (const char* code : {"w", "wo", "ni", "shi", "qi", "zhang"}) {
+        const auto choices = pinyin::candidates(code, false);
+        require(!choices.empty(), "single syllable keeps candidates");
+        for (const auto& choice : choices) {
+            const auto& word = choice.word;
+            require(word.size() == 1 || (word.size() == 2 && word[0] >= 0xd800 && word[0] <= 0xdbff
+                && word[1] >= 0xdc00 && word[1] <= 0xdfff), "single syllable does not predict longer words");
+        }
+    }
     const auto original = pinyin::candidates("woquyuanlai", false);
     const auto row = std::find_if(original.begin(), original.end(),
         [](const pinyin::Choice& choice) { return choice.word == L"我去"; });
@@ -124,6 +159,9 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::string_view(argv[1]) == "--dump") {
             // Human readable dump used while tuning candidate order and hints.
+            // 等索引建好再出结果：真实打字时它早已就位，第一次调用的降级结果会误导调参。
+            (void)pinyin::candidates(argv[2], false);
+            if (!pinyin::lexicon_ready(5000)) std::cout << "(warning: lexicon index not ready)\n";
             const auto result = pinyin::candidates(argv[2], false);
             LARGE_INTEGER frequency{}, start{}, stop{};
             QueryPerformanceFrequency(&frequency);

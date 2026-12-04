@@ -64,6 +64,13 @@ constexpr std::string_view kSyllables[] = {
     "zui", "zun", "zuo",
 };
 
+// 表是按字母排好序的（改表时保持有序），二分查一次约 9 次比较；
+// 以前是逐个比 411 条，切一串 20 个字母的长拼音要比上万次。
+static_assert(std::is_sorted(std::begin(kSyllables), std::end(kSyllables)), "kSyllables must stay sorted");
+bool is_syllable(std::string_view piece) {
+    return std::binary_search(std::begin(kSyllables), std::end(kSyllables), piece);
+}
+
 }  // namespace
 
 // 把一整串拼音拆成音节，用撇号隔开，和主流输入法的显示方式一致。
@@ -76,12 +83,7 @@ std::string pinyin_split(const std::string& code) {
         for (int length = 6; length >= 1; --length) {
             if (at + length > code.size()) continue;
             const std::string_view piece(code.data() + at, length);
-            for (const std::string_view syllable : kSyllables) {
-                if (syllable == piece) {
-                    take = length;
-                    break;
-                }
-            }
+            if (is_syllable(piece)) take = length;
             if (take) break;
         }
         if (!take) take = 1;  // 认不出的字母原样留着，别把输入吞掉
@@ -100,12 +102,7 @@ int pinyin_syllables(const std::string& code) {
         for (int length = 6; length >= 1; --length) {
             if (at + length > code.size()) continue;
             const std::string_view piece(code.data() + at, length);
-            for (const std::string_view syllable : kSyllables) {
-                if (syllable == piece) {
-                    take = length;
-                    break;
-                }
-            }
+            if (is_syllable(piece)) take = length;
             if (take) break;
         }
         if (!take) return -1;
@@ -113,6 +110,26 @@ int pinyin_syllables(const std::string& code) {
         at += take;
     }
     return count;
+}
+
+// 返回 code 里"音节结束"的位置（升序，不含 0，含末尾）。切不出来就返回空。
+// 用来判断前缀匹配是不是落在音节边界上：qi 不该补出 qiang（墙）。
+std::vector<size_t> syllable_boundaries(const std::string& code) {
+    std::vector<size_t> ends;
+    size_t at = 0;
+    while (at < code.size()) {
+        size_t take = 0;
+        for (int length = 6; length >= 1; --length) {
+            if (at + static_cast<size_t>(length) > code.size()) continue;
+            const std::string_view piece(code.data() + at, static_cast<size_t>(length));
+            if (is_syllable(piece)) take = static_cast<size_t>(length);
+            if (take) break;
+        }
+        if (!take) return {};      // 切不出来就别做前缀补全
+        at += take;
+        ends.push_back(at);
+    }
+    return ends;
 }
 
 }  // namespace pinyin

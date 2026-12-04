@@ -40,6 +40,8 @@ Source: "..\settings\OpenIMESettings.exe"; DestDir: "{app}\settings"; Flags: ign
 Source: "..\skins\*.openime-skin"; DestDir: "{app}\skins"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\rime-data\*.yaml"; DestDir: "{app}\rime-data"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\rime-data\*.txt"; DestDir: "{app}\rime-data"; Flags: ignoreversion
+Source: "..\resources\rime\runtime\rime-data\openime_lm.bin"; DestDir: "{app}\rime-data"; Flags: ignoreversion
+Source: "..\App\data\base-phrases.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\rime-data\opencc\*"; DestDir: "{app}\rime-data\opencc"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion

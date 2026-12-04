@@ -5,7 +5,10 @@
 | 组件 | 用途 | 许可证 | 来源 |
 | --- | --- | --- | --- |
 | librime 1.18.0 | 拼音引擎（`rime.dll`、`rime_api.h`） | BSD-3-Clause | https://github.com/rime/librime |
-| rime-pinyin-simp | 简体拼音词典（约 6.5 万条词项） | 见上游仓库 | https://github.com/rime/rime-pinyin-simp |
+| rime-pinyin-simp | 简体拼音词典（约 6.5 万条词项） | Apache-2.0（`rime-data/LICENSE-pinyin-simp.txt`） | https://github.com/rime/rime-pinyin-simp |
+| jieba 0.42.1 词典 | 约 4.9 万条补充词（`pinyin_simp.dict.yaml` 末尾 `# >>> jieba` 段，由 `Addons/tools/import_jieba.py` 生成） | MIT | https://github.com/fxsjy/jieba |
+| THUOCL 清华开放中文词库 | 约 3.1 万条分领域词（IT/财经/成语/饮食/汽车/医学/法律/地名/动物；`pinyin_simp.dict.yaml` 末尾 `# >>> thuocl` 段，由 `Addons/tools/import_thuocl.py` 生成） | MIT | https://github.com/thunlp/THUOCL |
+| DeepSeek 生成的口语语料（本项目自行生成，不分发原文） | 由语料统计出的两样东西：`pinyin_simp.dict.yaml` 末尾 `# >>> corpus` 段约 6.5 万条常用说法（`Addons/tools/lm_corpus.py phrases`），以及字级 3 元语言模型 `rime-data/openime_lm.bin`（`Addons/tools/lm_eval.py --export`） | 按 DeepSeek 用户协议，模型输出归调用方 | https://api-docs.deepseek.com |
 | OpenCC 1.4.2 数据 | 简繁转换（`rime-data/opencc/*.ocd2`、`s2t.json`） | Apache-2.0 | https://github.com/BYVoid/OpenCC |
 | Boost（librime 依赖） | librime 的构建依赖 | BSL-1.0 | https://www.boost.org |
 | yaml-cpp / leveldb / marisa-trie | librime 的构建依赖 | MIT / BSD-3 / BSD-2 | 见 librime 仓库 |

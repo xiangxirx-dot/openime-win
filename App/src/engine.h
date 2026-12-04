@@ -12,6 +12,9 @@ std::string pinyin_split(const std::string& code);
 int pinyin_syllables(const std::string& code);
 
 std::vector<Choice> candidates(const std::string& code, bool personalized = true);
+// 打字时用的快速版：Rime 只算第一页候选（每键省约 35 µs）。truncated=true 表示
+// 后面还有，用户翻页时应改用 candidates() 取全。
+std::vector<Choice> quick_candidates(const std::string& code, bool& truncated, bool personalized = true);
 // 上屏后记一次上文搭配（词级 bigram），供下一次候选排序用。
 void note_commit(const std::wstring& word);
 std::wstring last_word();
@@ -45,5 +48,9 @@ bool set_animations(bool enabled);
 // 用户词表（%LOCALAPPDATA%\\OpenIME\\phrases.txt）：条数与强制重读。
 // 文件改动会被自动发现，这两个接口给自检和面板用。
 size_t user_phrases();
+size_t base_phrases();
+std::vector<size_t> syllable_boundaries(const std::string& code);
 bool reload_user_phrases();
+// 等后台词条索引建好（最多 wait_ms 毫秒），返回是否已就位。只给自检和诊断工具用。
+bool lexicon_ready(unsigned wait_ms);
 }

@@ -5,8 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
+#include <mutex>
+#include <vector>
 #include <string_view>
 #include <utility>
 #include <wincodec.h>
@@ -26,12 +30,216 @@ COLORREF shade(COLORREF from, COLORREF to, double amount) {
 D2D1_COLOR_F tint_of(COLORREF color) {
     return D2D1::ColorF(GetRValue(color) / 255.0f, GetGValue(color) / 255.0f, GetBValue(color) / 255.0f, 1.0f);
 }
+
+// ── 特效帧节拍 ──────────────────────────────────────────────────────────────
+// 以前特效靠 SetTimer 驱动，时间用 GetTickCount64。两者在 Windows 上都是 15.6 ms 一跳，
+// 实测：SetTimer 15→64 fps，16→40 fps（错过一跳要等下一跳），24→32 fps，33→21 fps；
+// timeBeginPeriod(1) 对 SetTimer 也无效，64 fps 就是它的天花板。
+// 现在改由一个高精度可等待定时器线程按真实间隔往窗口投帧消息，时间改用性能计数器，
+// 每种特效的帧率都是原来实测值的两倍；但不超过屏幕刷新率——超出的帧屏幕根本显示不出来。
+constexpr UINT kPacerTick = WM_APP + 0x51;
+constexpr double kFadeFrameMs = 7.8;    // 原 SetTimer 15 ms，实测 64 fps → 128 fps
+constexpr double kFastFrameMs = 12.5;   // 原 16 ms，实测 40 fps → 80 fps
+constexpr double kMidFrameMs = 15.6;    // 原 24 ms，实测 32 fps → 64 fps
+constexpr double kSlowFrameMs = 23.4;   // 原 33 ms，实测 21 fps → 43 fps
+
+double precise_ms() {
+    static const LONGLONG frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return double(counter.QuadPart) * 1000.0 / double(frequency);
+}
+
+// 动画用的毫秒时钟（性能计数器，1 ms 精度）。GetTickCount64 是 15.6 ms 一跳：帧率一过 64，
+// 相邻两帧会拿到同一个时间，画面就是重复帧加跳帧。本文件里所有动画时间都走它，起点一致。
+ULONGLONG frame_clock() {
+    static const LONGLONG frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return ULONGLONG(counter.QuadPart / frequency) * 1000 + ULONGLONG(counter.QuadPart % frequency) * 1000 / ULONGLONG(frequency);
+}
+
+// 窗口所在显示器一帧多少毫秒；拿不到按 60 Hz。每次按键都会 start 特效，查显示模式不便宜，
+// 所以按显示器缓存 2 秒——笔记本插拔电源切 60/180 Hz 时，最多 2 秒后跟上。
+double refresh_period_ms(HWND window) {
+    static std::mutex cache_lock;
+    static HMONITOR cached_monitor = nullptr;
+    static double cached_period = 1000.0 / 60.0, cached_at = -1e9;
+    const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    const double now = precise_ms();
+    {
+        std::lock_guard<std::mutex> lock(cache_lock);
+        if (monitor == cached_monitor && now - cached_at < 2000) return cached_period;
+    }
+    double period = 1000.0 / 60.0;
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (monitor && GetMonitorInfoW(monitor, &info) && EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)
+        && mode.dmDisplayFrequency > 1)
+        period = 1000.0 / double(mode.dmDisplayFrequency);
+    std::lock_guard<std::mutex> lock(cache_lock);
+    cached_monitor = monitor, cached_period = period, cached_at = now;
+    return period;
+}
+
+// 进程内一个节拍线程，给所有候选窗口投帧。接口照着 SetTimer/KillTimer：start 已在跑就只改间隔。
+// 线程只在有特效时活着，空闲 2 秒自己退出；运行期间持有本 DLL 的一次引用，退出走
+// FreeLibraryAndExitThread——宿主进程里卸载输入法时不会留下跑在已卸载代码里的线程。
+// 对象本身故意不析构（DllMain 里等线程会死锁）。
+class FramePacer {
+public:
+    static FramePacer& instance() {
+        static FramePacer* pacer = new FramePacer();
+        return *pacer;
+    }
+    bool start(HWND window, UINT id, double interval_ms) {
+        if (!window) return false;
+        const double period = std::max(interval_ms, refresh_period_ms(window));
+        std::lock_guard<std::mutex> lock(mutex_);
+        const double now = precise_ms();
+        auto at = find(window, id);
+        if (at != slots_.end()) {
+            at->period = period;
+            at->due = std::min(at->due, now + period);
+        } else {
+            slots_.push_back({window, id, period, now + period, false});
+        }
+        if (!ensure_thread()) {
+            slots_.erase(find(window, id));
+            return false;
+        }
+        SetEvent(wake_);
+        return true;
+    }
+    void stop(HWND window, UINT id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto at = find(window, id);
+        if (at != slots_.end()) slots_.erase(at);
+    }
+    void stop_all(HWND window) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::erase_if(slots_, [window](const Slot& slot) { return slot.window == window; });
+    }
+    // 窗口收到一帧时调用：清掉「已投未取」标记。已 stop 的返回 false，这一帧应丢弃
+    // （等同 KillTimer 会顺手清掉队列里还没取走的 WM_TIMER）。
+    bool ack(HWND window, UINT id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto at = find(window, id);
+        if (at == slots_.end()) return false;
+        at->pending = false;
+        return true;
+    }
+    // 画完一帧后调用：这个窗口的下一帧至少要等画这一帧花掉的那么久。
+    // 特效跑在宿主程序的界面线程上，帧画得慢时不能一帧接一帧地占满它——
+    // 那样按键、宿主自己的重绘都得排在特效后面，就是「卡一下」。这样特效最多占一半。
+    void rest(HWND window, double busy_ms) {
+        if (busy_ms <= 0) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const double earliest = precise_ms() + busy_ms;
+        for (auto& slot : slots_)
+            if (slot.window == window) slot.due = std::max(slot.due, earliest);
+    }
+
+private:
+    struct Slot {
+        HWND window;
+        UINT id;
+        double period, due;
+        bool pending;   // 已投递、窗口还没处理：界面线程忙时不堆积消息
+    };
+    FramePacer() : wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
+    std::vector<Slot>::iterator find(HWND window, UINT id) {
+        return std::find_if(slots_.begin(), slots_.end(),
+                            [&](const Slot& slot) { return slot.window == window && slot.id == id; });
+    }
+    bool ensure_thread() {
+        if (running_) return true;
+        if (!wake_) return false;
+        HMODULE module = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                reinterpret_cast<LPCWSTR>(&FramePacer::run), &module))
+            return false;
+        HANDLE thread = CreateThread(nullptr, 0, &FramePacer::run, this, 0, nullptr);
+        if (!thread) {
+            FreeLibrary(module);
+            return false;
+        }
+        CloseHandle(thread);
+        module_ = module;
+        running_ = true;
+        return true;
+    }
+    static DWORD WINAPI run(void* argument) {
+        auto* self = static_cast<FramePacer*>(argument);
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!timer) timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        double idle_since = -1;
+        HMODULE module = nullptr;
+        for (;;) {
+            double wait_ms = 0;
+            bool idle = false;
+            {
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                const double now = precise_ms();
+                std::erase_if(self->slots_, [](const Slot& slot) { return !IsWindow(slot.window); });
+                for (auto& slot : self->slots_) {
+                    if (slot.due > now) continue;
+                    if (!slot.pending && PostMessageW(slot.window, kPacerTick, slot.id, 0)) slot.pending = true;
+                    slot.due += slot.period;
+                    if (slot.due <= now) slot.due = now + slot.period;   // 落后了就重新对齐，不补帧
+                }
+                if (self->slots_.empty()) {
+                    if (idle_since < 0) idle_since = now;
+                    if (now - idle_since >= 2000 || !timer) {
+                        self->running_ = false;
+                        module = self->module_;
+                        break;
+                    }
+                    idle = true;
+                    wait_ms = 2000 - (now - idle_since) + 1;
+                } else {
+                    idle_since = -1;
+                    double next = self->slots_.front().due;
+                    for (const auto& slot : self->slots_) next = std::min(next, slot.due);
+                    wait_ms = std::max(0.0, next - now);
+                }
+            }
+            if (idle) {
+                WaitForSingleObject(self->wake_, static_cast<DWORD>(wait_ms));
+                continue;
+            }
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(wait_ms * 10000.0);   // 相对时间，100 ns 单位
+            SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+            const HANDLE handles[2]{timer, self->wake_};
+            WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+        }
+        if (timer) CloseHandle(timer);
+        FreeLibraryAndExitThread(module, 0);
+    }
+
+    std::mutex mutex_;
+    std::vector<Slot> slots_;
+    HANDLE wake_ = nullptr;
+    HMODULE module_ = nullptr;
+    bool running_ = false;
+};
+
+FramePacer& pacer() { return FramePacer::instance(); }
+
+// 三个通道里最亮的一个。别用 std::max({r, g, b})：MSVC 会把它编成一次向量化库函数调用，
+// 每像素一次，光这一项就占了整帧 3%。
+inline unsigned brightest(unsigned r, unsigned g, unsigned b) { return std::max(r, std::max(g, b)); }
 }
 
 bool StarRenderer::initialize() {
     if (target_ && glow_ && violet_ && teal_ && red_ && pink_ && line_) return true;
     if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) return false;
-    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    // 软件光栅：画完马上要回读到 DIB 里合成，走显卡就是每帧上传 + 回读一整张图，
+    // 实测反而更慢（每次 2.9 ms 对 1.9 ms），而且第一次弹框还要多花 60 ms 建显卡设备。
+    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
     if (FAILED(factory_->CreateDCRenderTarget(&properties, target_.ReleaseAndGetAddressOf()))) return false;
     D2D1_GRADIENT_STOP stops[5]{
@@ -183,12 +391,31 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
         !GetViewportOrgEx(dc, &origin)) return false;
     const int width = destination.dsBm.bmWidth;
     const int height = destination.dsBm.bmHeight;
-    const RECT viewport{0, 0, width, height};
-    if (width <= 0 || height <= 0 || !initialize() || !size_surface(width, height)
+    if (width <= 0 || height <= 0) return false;
+    // 只绑定星光实际覆盖的那块：清屏、回读、叠加都只做这一块。整窗一千多像素宽，
+    // 一条接缝上的星光却只有几十像素高，以前每次都整张清、整张抄、整张加。
+    float low_x = FLT_MAX, low_y = FLT_MAX, high_x = -FLT_MAX, high_y = -FLT_MAX;
+    for (const auto& star : lights) {
+        const float reach = star.radius * 1.3f + 2.0f;   // 外圈辉光最大 1.3 倍半径，再留抗锯齿
+        for (const auto& point : {star.head, star.middle, star.tail}) {
+            low_x = std::min(low_x, point.x - reach);
+            low_y = std::min(low_y, point.y - reach);
+            high_x = std::max(high_x, point.x + reach);
+            high_y = std::max(high_y, point.y + reach);
+        }
+    }
+    const RECT viewport{
+        std::clamp(static_cast<LONG>(std::floor(low_x)) + origin.x - 2, LONG{0}, LONG(width)),
+        std::clamp(static_cast<LONG>(std::floor(low_y)) + origin.y - 2, LONG{0}, LONG(height)),
+        std::clamp(static_cast<LONG>(std::ceil(high_x)) + origin.x + 2, LONG{0}, LONG(width)),
+        std::clamp(static_cast<LONG>(std::ceil(high_y)) + origin.y + 2, LONG{0}, LONG(height))};
+    if (viewport.right <= viewport.left || viewport.bottom <= viewport.top) return true;
+    if (!initialize() || !size_surface(width, height)
         || FAILED(target_->BindDC(surface_, &viewport))) return false;
     target_->BeginDraw();
     target_->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-    target_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(origin.x), static_cast<float>(origin.y)));
+    target_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(origin.x - viewport.left),
+        static_cast<float>(origin.y - viewport.top)));
     target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     const auto outside_distance = [&](const ParticleLight& star) {
         if (!origin.x && !origin.y) return 0.0f;
@@ -274,8 +501,8 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
     GdiFlush();
     const size_t stride = destination.dsBm.bmWidthBytes / sizeof(DWORD);
     auto* output = static_cast<DWORD*>(destination.dsBm.bmBits);
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
+    for (int y = viewport.top; y < viewport.bottom; ++y) {
+        for (int x = viewport.left; x < viewport.right; ++x) {
             const DWORD light = pixels_[static_cast<size_t>(y) * width + x];
             if (!(light & 0xFFFFFF)) continue;
             DWORD& current = output[static_cast<size_t>(y) * stride + x];
@@ -414,10 +641,18 @@ void paint_layers(HDC dc, RECT canvas, const std::vector<SkinLayer>& layers, HBI
     if (layers.empty()) return;
     HDC source = CreateCompatibleDC(dc);
     if (!source) return;
-    BITMAPINFO info{};
-    info.bmiHeader = {sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB};
+    // 纯色图层用的 1x1 位图：用到才建。只有图片层的皮肤（多数星空皮肤）每帧都白建白删一次。
     void* pixel = nullptr;
-    HBITMAP solid = CreateDIBSection(source, &info, DIB_RGB_COLORS, &pixel, nullptr, 0);
+    HBITMAP solid = nullptr;
+    bool solid_tried = false;
+    const auto ensure_solid = [&] {
+        if (solid_tried) return solid != nullptr;
+        solid_tried = true;
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB};
+        solid = CreateDIBSection(source, &info, DIB_RGB_COLORS, &pixel, nullptr, 0);
+        return solid != nullptr;
+    };
     const int width = canvas.right - canvas.left;
     const int height = canvas.bottom - canvas.top;
     for (const auto& layer : layers) {
@@ -445,7 +680,7 @@ void paint_layers(HDC dc, RECT canvas, const std::vector<SkinLayer>& layers, HBI
                     BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(layer.opacity), AC_SRC_ALPHA});
             }
             SelectObject(source, old);
-        } else if (solid) {
+        } else if (ensure_solid()) {
             const int state = SaveDC(dc);
             if (!state) continue;
             if (layer.kind == SkinLayerKind::ellipse) {
@@ -664,12 +899,19 @@ double spread_at(double local, double duration) {
     return p * p * (3 - 2 * p);
 }
 
-double cut_coverage(double x, double distance, double time, double duration) {
+// 裂口在这一列张开了多少；还没裂到这一列返回 -1。只和列有关，逐像素合成时每列算一次就够。
+double cut_opening(double x, double time, double duration) {
     const double local = cut_time(x, time);
-    if (local <= 22) return 0;
-    const double opening = spread_at(local, duration);
+    if (local <= 22) return -1;
+    return spread_at(local, duration);
+}
+double cut_edge(double opening, double distance) {
+    if (opening < 0) return 0;
     const double soft_edge = std::clamp((opening * 1.18 - std::clamp(distance, 0.0, 1.0)) / 0.17, 0.0, 1.0);
     return soft_edge * soft_edge * (3 - 2 * soft_edge);
+}
+double cut_coverage(double x, double distance, double time, double duration) {
+    return cut_edge(cut_opening(x, time, duration), distance);
 }
 
 double opening_flash(double time, double duration) {
@@ -687,11 +929,39 @@ void draw_cut(HDC dc, RECT frame, int seam, int dpi, double time, double duratio
     const int step = std::max(1, scale(2, dpi));
     const int reach = std::max(1, radius - inset);
     const int halo = std::max(2, scale(3, dpi));
-    const auto rail = [&](int x, int right, int at, double strength) {
+    // 三条轨道（接缝 + 上下边）每条三层，每 2 像素一列就是 9 次 FillRect，一帧五千多次 GDI 调用。
+    // 相邻列颜色、高度一样就并成一长条再画。各列的 x 互不重叠，只有同一列里的几层会叠；
+    // 所以只要有任何一层接不上，就把所有攒着的条按原来的先后顺序一起画掉——像素和逐列画完全一样。
+    struct Strip { RECT rect; COLORREF color; bool live; };
+    std::array<Strip, 9> strips{};
+    std::array<Strip, 9> next{};
+    const auto flush = [&] {
+        for (auto& strip : strips) {
+            if (strip.live) fill(dc, strip.rect, strip.color);
+            strip.live = false;
+        }
+    };
+    const auto commit = [&] {
+        bool joins = true;
+        for (size_t i = 0; i < strips.size() && joins; ++i) {
+            const auto& have = strips[i];
+            const auto& want = next[i];
+            if (!have.live) continue;   // 这一层之前没在攒：从这一列开始攒，不影响别的层
+            joins = want.live && want.color == have.color && want.rect.left == have.rect.right
+                && want.rect.top == have.rect.top && want.rect.bottom == have.rect.bottom;
+        }
+        if (!joins) flush();
+        for (size_t i = 0; i < strips.size(); ++i) {
+            if (!next[i].live) continue;
+            if (strips[i].live) strips[i].rect.right = next[i].rect.right;
+            else strips[i] = next[i];
+        }
+    };
+    const auto rail = [&](size_t track, int x, int right, int at, double strength) {
         if (strength < 0.04 || right <= x) return;
-        fill(dc, {x, at - halo, right, at + halo + 1}, mix(RGB(0,0,0), rail_halo, strength * 0.34));
-        fill(dc, {x, at - 1, right, at + 2}, mix(RGB(0,0,0), rail_body, strength * 0.64));
-        fill(dc, {x, at, right, at + 1}, mix(RGB(0,0,0), rail_top, strength));
+        next[track * 3] = {{x, at - halo, right, at + halo + 1}, mix(RGB(0,0,0), rail_halo, strength * 0.34), true};
+        next[track * 3 + 1] = {{x, at - 1, right, at + 2}, mix(RGB(0,0,0), rail_body, strength * 0.64), true};
+        next[track * 3 + 2] = {{x, at, right, at + 1}, mix(RGB(0,0,0), rail_top, strength), true};
     };
     const auto edge = [&](int column, bool lower) {
         const int corner = std::clamp(std::max(reach - column, column - (span - reach)), 0, reach);
@@ -740,15 +1010,18 @@ void draw_cut(HDC dc, RECT frame, int seam, int dpi, double time, double duratio
         if (local < 0) continue;
         const int x = frame.left + inset + column;
         const int right = std::min(x + step, static_cast<int>(frame.right - inset));
-        rail(x, right, seam, 0.42 + 0.58 * std::exp(-local / 160));
+        for (auto& strip : next) strip.live = false;
+        rail(0, x, right, seam, 0.42 + 0.58 * std::exp(-local / 160));
         for (int side = 0; side < 2; ++side) {
             double first = 1000000;
             for (const auto& landing : landings[side])
                 first = std::min(first, landing.time + std::abs(column - landing.column) * 2.6);
             const double settle = settled ? 1.0 : std::clamp((time - first) / 108, 0.0, 1.0);
-            rail(x, right, edge(column, side != 0), 0.92 * settle * settle * (3 - 2 * settle));
+            rail(1 + side, x, right, edge(column, side != 0), 0.92 * settle * settle * (3 - 2 * settle));
         }
+        commit();
     }
+    flush();
     renderer.draw(dc, frame, lights);
 }
 void white_spark(HDC dc, int x, int y, int dpi, double pulse, bool large) {
@@ -1302,7 +1575,58 @@ void CALLBACK CandidatePopup::warm_timer(HWND, UINT, UINT_PTR id, DWORD) {
     auto* owner = std::exchange(warm_owner, nullptr);
     owner->warm_timer_ = 0;
     owner->warmed_ = true;
-    owner->star_renderer_.warm_up();
+    owner->warm_up_now();
+}
+
+void CandidatePopup::warm_up_now() {
+    // 第一次弹出时的一次性开销全挪到这里（输入法激活后的空闲时刻），与皮肤内容无关：
+    // 读皮肤 + 解码图片、按系统 DPI 建字体并让 GDI 载入字形、窗口类和第一次建窗、
+    // 渲染器的 Direct2D / DirectWrite 设备。真正弹出时这些都已就绪。
+    if (window_) return;
+    refresh_skin();
+    star_renderer_.warm_up();
+    const UINT system_dpi = GetDpiForSystem();
+    const int dpi = system_dpi ? static_cast<int>(system_dpi) : 96;
+    ensure_font(dpi);
+    TEXTMETRICW metrics{};
+    if (HDC dc = CreateCompatibleDC(nullptr)) {
+        const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
+        RECT text{};
+        DrawTextW(dc, L"你好拼音 nihao 123", -1, &text, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        GetTextMetricsW(dc, &metrics);
+        SelectObject(dc, old_font);
+        DeleteDC(dc);
+    }
+    if (HWND probe = create_candidate_window(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
+            -32000, -32000, 1, 1, nullptr))
+        DestroyWindow(probe);
+    if (skin_.on("ink") && !high_contrast()) {
+        if (!ink_) ink_ = std::make_unique<InkScene>();
+        LOGFONTW font{};
+        const float px = font_ && GetObjectW(font_, sizeof(font), &font) ? static_cast<float>(std::abs(font.lfHeight))
+                                                                       : 18.0f * dpi / 96;
+        // 按真实排版的算法估出面板高度，背景缓存在第一帧就能直接复用。
+        const int line = std::max(1, static_cast<int>(metrics.tmHeight));
+        InkView view;
+        view.dpi = dpi;
+        view.font_px = px;
+        view.padding = scale(skin_.padding, dpi);
+        view.gap = scale(skin_.gap, dpi);
+        view.colors = palette(skin_);
+        view.glow = skin_.glow;
+        const int item = std::max(line, scale(19, dpi)) + 2 * scale(6, dpi);
+        view.panel_height = view.padding + line + 2 * view.gap + item + view.padding
+            + (skin_.on("sonar") ? scale(12, dpi) : 0);
+        view.panel_width = std::max(scale(200, dpi), scale(skin_.max_width, dpi));
+        view.left = view.top = scale(34, dpi);
+        view.width = view.panel_width + 2 * view.left;
+        view.height = view.panel_height + 2 * view.top;
+        view.code = L"ni";
+        view.code_bounds = {view.padding, view.padding, view.padding + 4 * line, view.padding + line};
+        const int y = view.padding + line + 2 * view.gap;
+        view.items.push_back({L"你", {view.padding, y, view.padding + 3 * line, y + item}});
+        ink_->warm_up(view);
+    }
 }
 
 void CandidatePopup::warm_up_soon() {
@@ -1382,7 +1706,7 @@ void CandidatePopup::paint_stage() {
             const unsigned g = (color >> 8) & 0xFF;
             const unsigned b = (color >> 16) & 0xFF;
             // 图层里的 opacity 是 GDI 的暗淡而不是真 alpha，这里把亮度放大回可用的发光强度。
-            const unsigned alpha = std::min(255u, std::max({r, g, b}) * 3u);
+            const unsigned alpha = std::min(255u, brightest(r, g, b) * 3u);
             if (!alpha) {
                 pixel[i] = 0;
                 continue;
@@ -1542,17 +1866,17 @@ void CandidatePopup::confirm_sonar(size_t index, bool closing) {
         // 墨韵的上屏：朱砂印砸在选中的词上。
         if (ink_ && effects_enabled_ && window_ && index >= first_index_ && index - first_index_ < candidates_.size()) {
             const auto& choice = candidates_[index - first_index_];
-            ink_->commit(GetTickCount64(), choice.bounds, choice.word, closing);
-            SetTimer(window_, 7, 16, nullptr);
+            ink_->commit(frame_clock(), choice.bounds, choice.word, closing);
+            pacer().start(window_, 7, kFastFrameMs);
             InvalidateRect(window_, nullptr, FALSE);
         }
         return;
     }
     if (!skin_.on("sonar") || !effects_enabled_ || !window_ || index < first_index_ ||
-        index - first_index_ >= candidates_.size() || !SetTimer(window_, 6, 24, nullptr)) return;
+        index - first_index_ >= candidates_.size() || !pacer().start(window_, 6, kMidFrameMs)) return;
     const RECT box = candidates_[index - first_index_].bounds;
     sonar_echo_x_ = (box.left + box.right) / 2;
-    sonar_echo_start_ = GetTickCount64();
+    sonar_echo_start_ = frame_clock();
     sonar_closing_ = closing;
     if (closing) {
         sonar_scan_until_ = 0;
@@ -1568,29 +1892,29 @@ void CandidatePopup::hide(bool animate) {
         if (animate && ink_->closing()) return;
         if (animate && window_ && effects_enabled_ && !flashing_ && !candidates_.empty()) {
             // 收卷：窗口改为鼠标穿透，动画放完由定时器 7 真正销毁。
-            ink_->close(GetTickCount64());
+            ink_->close(frame_clock());
             SetWindowLongPtrW(window_, GWL_EXSTYLE, GetWindowLongPtrW(window_, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
-            if (SetTimer(window_, 7, 16, nullptr)) return;
+            if (pacer().start(window_, 7, kFastFrameMs)) return;
         }
-        if (window_) KillTimer(window_, 7);
+        if (window_) pacer().stop(window_, 7);
         ink_->reset();
     }
-    if (window_) KillTimer(window_, 6);
+    if (window_) pacer().stop(window_, 6);
     sonar_scan_start_ = sonar_scan_until_ = sonar_echo_start_ = 0;
     sonar_code_length_ = 0;
     sonar_closing_ = false;
     flow_start_ = flow_until_ = press_start_ = press_until_ = 0;
     if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && skin_.on("orbit")
-        && skin_.border_reveal_ms && !candidates_.empty() && SetTimer(window_, 4, 16, nullptr)) {
-        exit_started_ = GetTickCount64();
-        KillTimer(window_, 2);
+        && skin_.border_reveal_ms && !candidates_.empty() && pacer().start(window_, 4, kFastFrameMs)) {
+        exit_started_ = frame_clock();
+        pacer().stop(window_, 2);
         if (present()) return;
     }
     if (skin_.stage && skin_.persistent && window_ && !flashing_) {
         // 常驻皮肤：输入结束只是回到「只有装饰」的状态，窗口留着继续画。
-        KillTimer(window_, 1);
-        KillTimer(window_, 2);
-        KillTimer(window_, 4);
+        pacer().stop(window_, 1);
+        pacer().stop(window_, 2);
+        pacer().stop(window_, 4);
         exit_started_ = 0;
         flashing_ = false;
         stage_idle_ = true;
@@ -1606,6 +1930,7 @@ void CandidatePopup::hide(bool animate) {
     if (resize_echo_) resize_echo_->hide();
     flashing_ = false;
     if (!skin_.stage) destroy_stage();
+    if (window_) pacer().stop_all(window_);
     if (window_) DestroyWindow(std::exchange(window_, nullptr));
     if (font_) DeleteObject(std::exchange(font_, nullptr));
     dpi_ = 0;
@@ -1648,23 +1973,44 @@ void CandidatePopup::start_resize_echo() {
     echo.layout_height_ = layout_height_;
     echo.effect_margin_ = effect_margin_;
     echo.star_seed_ = fresh_seed();
-    echo.exit_started_ = GetTickCount64();
-    if (!SetTimer(echo.window_, 4, 24, nullptr) || !echo.present()) {
+    echo.exit_started_ = frame_clock();
+    if (!pacer().start(echo.window_, 4, kMidFrameMs) || !echo.present()) {
         echo.hide();
         return;
     }
     SetWindowPos(echo.window_, HWND_TOPMOST, old.left, old.top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
+void CandidatePopup::ensure_font(int dpi) {
+    if (dpi_ == dpi && font_) return;
+    NONCLIENTMETRICSW metrics{sizeof(metrics)};
+    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
+        if (skin_.on("ink")) {
+            // 墨韵用楷体，字号放大一半：排版量宽和 DirectWrite 绘制用同一款字。
+            metrics.lfMessageFont.lfHeight = metrics.lfMessageFont.lfHeight * 3 / 2;
+            metrics.lfMessageFont.lfWidth = 0;
+            wcscpy_s(metrics.lfMessageFont.lfFaceName, L"KaiTi");
+        }
+        if (HFONT font = CreateFontIndirectW(&metrics.lfMessageFont)) {
+            if (font_) DeleteObject(font_);
+            font_ = font;
+        }
+    }
+    dpi_ = dpi;
+}
+
 void CandidatePopup::refresh_skin() {
     const std::wstring file = candidate_skin_file();
     if (file.empty()) return;
     std::error_code error;
     const auto stamp = std::filesystem::last_write_time(file, error);
-    const long long value = error ? -1 : static_cast<long long>(stamp.time_since_epoch().count());
+    // 高对比度开关也算进去：它决定要不要解码皮肤图片。
+    const long long value = error ? -1
+        : static_cast<long long>(stamp.time_since_epoch().count()) * 2 + (high_contrast() ? 1 : 0);
     if (value == skin_stamp_) return;
     skin_stamp_ = value;
     std::string report;
     skin_ = load_candidate_skin(&report);
+    if (!window_) dpi_ = 0;   // 预热时按旧皮肤建的字体作废，弹出时按新皮肤重建
     if (image_) {
         DeleteObject(image_);
         image_ = nullptr;
@@ -1704,9 +2050,8 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
 
     const bool opening = !window_;
     if (opening) {
-        skin_stamp_ = -1;
+        // 皮肤文件没变就不重读：以前每次弹出都重新解析 + 解码图片 + 写 skin.log，约 5 ms。
         refresh_skin();
-        if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
         window_ = create_candidate_window(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
             point.x, point.y, 0, 0, host_window_);
         if (!window_) {
@@ -1721,22 +2066,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
             return;
         }
     }
-    if (dpi_ != dpi) {
-        NONCLIENTMETRICSW metrics{sizeof(metrics)};
-        if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
-            if (skin_.on("ink")) {
-                // 墨韵用楷体，字号放大一半：排版量宽和 DirectWrite 绘制用同一款字。
-                metrics.lfMessageFont.lfHeight = metrics.lfMessageFont.lfHeight * 3 / 2;
-                metrics.lfMessageFont.lfWidth = 0;
-                wcscpy_s(metrics.lfMessageFont.lfFaceName, L"KaiTi");
-            }
-            if (HFONT font = CreateFontIndirectW(&metrics.lfMessageFont)) {
-                if (font_) DeleteObject(font_);
-                font_ = font;
-            }
-        }
-        dpi_ = dpi;
-    }
+    ensure_font(dpi);
 
     HDC dc = GetDC(window_);
     if (!dc) return;
@@ -1812,28 +2142,28 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     update_effects(opening, code_changed);
     if (skin_.on("sonar") && effects_enabled_ && !code.empty() &&
         (opening || code_changed || page_ != previous_page)) {
-        const auto now = GetTickCount64();
+        const auto now = frame_clock();
         const int direction = page_ != previous_page && !code_changed
             ? (page_ > previous_page ? 1 : -1) : (code.size() < sonar_code_length_ ? -1 : 1);
         if (now >= sonar_scan_until_ || direction != sonar_direction_ || page_ != previous_page)
             sonar_scan_start_ = now;
         sonar_direction_ = direction;
         sonar_code_length_ = code.size();
-        if (SetTimer(window_, 6, 24, nullptr)) sonar_scan_until_ = now + 264;
+        if (pacer().start(window_, 6, kMidFrameMs)) sonar_scan_until_ = now + 264;
     }
     const bool particle_panel = skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles);
     const bool candidate_row_disappeared = had_candidates && candidates_.empty() && height < layout_height_;
     if (!opening && effects_enabled_ && particle_panel && skin_.on("orbit") && candidate_row_disappeared)
         start_resize_echo();
     if (!opening && effects_enabled_ && particle_panel && layout_width_ && layout_width_ != width) {
-        const auto now = GetTickCount64();
+        const auto now = frame_clock();
         const double previous = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
         const double ease = previous * previous * (3 - 2 * previous);
         effect_right_from_ = std::lerp(effect_right_from_, double(layout_width_), ease);
         resize_from_ = layout_width_;
         resize_seed_ = fresh_seed();
-        resize_started_ = GetTickCount64();
-        SetTimer(window_, 2, 33, nullptr);
+        resize_started_ = frame_clock();
+        pacer().start(window_, 2, kSlowFrameMs);
     }
     layout_width_ = width;
     layout_height_ = height;
@@ -1894,7 +2224,9 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         }
         effect_offset_ = {effect_origin_.x - panel_origin.x, effect_origin_.y - panel_origin.y};
         const RECT frame{window_x, window_y, window_x + window_width, window_y + window_height};
+        const double started = precise_ms();
         if (present(&frame) && !IsWindowVisible(window_)) ShowWindow(window_, SW_SHOWNOACTIVATE);
+        pacer().rest(window_, precise_ms() - started);   // 按键时同步画的这一帧也算进特效的占用
         return;
     }
     SetWindowPos(window_, HWND_TOPMOST, window_x, window_y, window_width, window_height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1905,8 +2237,8 @@ void CandidatePopup::start_fade() {
     BOOL enabled = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
     if (allow_effects_ && skin_.fade_ms && enabled && !high_contrast()) {
-        if (SetTimer(window_, 1, 15, nullptr)) {
-            fade_start_ = GetTickCount64();
+        if (pacer().start(window_, 1, kFadeFrameMs)) {
+            fade_start_ = frame_clock();
             SetLayeredWindowAttributes(window_, 0, 96, LWA_ALPHA);
             return;
         }
@@ -1920,12 +2252,12 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
         effects_enabled_ = allow_effects_ && enabled && !high_contrast();
         star_seed_ = fresh_seed();
         if (skin_.border_reveal_ms && effects_enabled_) {
-            border_start_ = GetTickCount64();
+            border_start_ = frame_clock();
             if (skin_.amount("stars", skin_.sparkles)) make_star_field();
         }
     }
     if (!effects_enabled_) return;
-    const auto now = GetTickCount64();
+    const auto now = frame_clock();
     if (skin_.amount("stars", skin_.sparkles) && (opening || changed)) stars_until_ = now + 2300;
     if (skin_.on("embers") && changed) embers_until_ = now + 6000;
     if (skin_.on("patrol") && changed) { patrol_start_ = now; patrol_until_ = now + 1200; }
@@ -1940,7 +2272,7 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
     }
     if ((opening && border_start_) || stars_until_ > now || flow_until_ > now || press_until_ > now
         || embers_until_ > now || patrol_until_ > now || seal_until_ > now)
-        SetTimer(window_, 2, 33, nullptr);
+        pacer().start(window_, 2, kSlowFrameMs);
 }
 void CandidatePopup::make_star_field() {
     unsigned random = star_seed_;
@@ -2150,7 +2482,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     const auto colors = palette(skin_);
     const bool decorative = !high_contrast();
     const bool reveal = decorative && skin_.border_reveal_ms > 0;
-    const auto now = frame_time ? frame_time : GetTickCount64();
+    const auto now = frame_time ? frame_time : frame_clock();
     const RECT frame = bounds;
     const bool background = pass != 2;
     const bool foreground = pass != 1;
@@ -2349,11 +2681,67 @@ double border_halo(int x, int y, int width, int height, int radius, int reach) {
     const int dx = std::max(radius - x, x - (width - 1 - radius));
     const int dy = std::max(radius - y, y - (height - 1 - radius));
     if (dx > radius + reach || dy > radius + reach) return 0;
-    const double edge_distance = std::hypot(double(std::max(0, dx)), double(std::max(0, dy))) - radius;
+    // 整数平方和开方：比 std::hypot 快一个数量级，整数输入下结果一样（平方和在 double 里是精确的）。
+    const int ex = std::max(0, dx), ey = std::max(0, dy);
+    const double edge_distance = std::sqrt(double(ex * ex + ey * ey)) - radius;
     if (edge_distance < 0 || edge_distance >= reach) return 0;
     const double fade = 1 - edge_distance / reach;
     return 0.23 * fade * fade * fade;
 }
+// 把 [0, count) 切成 parts 段，借系统线程池并行做，调用线程自己也领一段；全部做完才返回。
+// 用系统线程池而不是自己开线程：返回时没有任何回调还在本 DLL 里跑，DLL 随时可以卸载。
+// 各段互不重叠，结果和单线程逐段做完全一样。
+struct ParallelJob {
+    std::atomic<int> next{0};
+    int parts = 1, count = 0;
+    const std::function<void(int, int)>* body = nullptr;
+    void run() {
+        for (int part; (part = next.fetch_add(1)) < parts;)
+            (*body)(static_cast<int>(static_cast<long long>(count) * part / parts),
+                static_cast<int>(static_cast<long long>(count) * (part + 1) / parts));
+    }
+};
+void CALLBACK parallel_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+    static_cast<ParallelJob*>(context)->run();
+}
+int parallel_lanes() {
+    static const int lanes = std::clamp(static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)), 1, 8);
+    return lanes;
+}
+void parallel_for(int count, int parts, const std::function<void(int, int)>& body) {
+    if (count <= 0) return;
+    ParallelJob job;
+    job.parts = std::clamp(parts, 1, count);
+    job.count = count;
+    job.body = &body;
+    PTP_WORK work = job.parts > 1 ? CreateThreadpoolWork(parallel_work, &job, nullptr) : nullptr;
+    if (!work) {
+        body(0, count);
+        return;
+    }
+    for (int i = 1; i < job.parts; ++i) SubmitThreadpoolWork(work);
+    job.run();
+    WaitForThreadpoolWorkCallbacks(work, FALSE);
+    CloseThreadpoolWork(work);
+}
+// side 交给线程池，here 在调用线程上做，两件都做完才返回（here 里可以放只能在本线程用的东西，比如 D2D）。
+void CALLBACK side_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+    (*static_cast<const std::function<void()>*>(context))();
+}
+void run_beside(const std::function<void()>& side, const std::function<void()>& here) {
+    PTP_WORK work = parallel_lanes() > 1
+        ? CreateThreadpoolWork(side_work, const_cast<std::function<void()>*>(&side), nullptr) : nullptr;
+    if (!work) {
+        side();
+        here();
+        return;
+    }
+    SubmitThreadpoolWork(work);
+    here();
+    WaitForThreadpoolWorkCallbacks(work, FALSE);
+    CloseThreadpoolWork(work);
+}
+
 void scatter_particle_shadow(const DWORD* ink, int width, int height, RECT panel, int radius,
     std::vector<unsigned char>& output) {
     output.assign(static_cast<size_t>(width) * height, 0);
@@ -2367,24 +2755,84 @@ void scatter_particle_shadow(const DWORD* ink, int width, int height, RECT panel
             if (d && d <= radius * radius) taps[count++] = {dx, dy, (span - d) * (span - d)};
         }
     }
-    const int divisor = span * span * 5;
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            if (x > panel.left && x < panel.right && y > panel.top && y < panel.bottom) continue;
-            const DWORD pixel = ink[static_cast<size_t>(y) * width + x];
-            if (!(pixel & 0xFFFFFF)) continue;
-            const unsigned brightness = std::max({static_cast<unsigned>(pixel & 255),
-                static_cast<unsigned>((pixel >> 8) & 255), static_cast<unsigned>((pixel >> 16) & 255)});
-            if (brightness < 5) continue;
+    const unsigned divisor = static_cast<unsigned>(span * span * 5);
+    // 按权重从大到小排：亮度乘上权重一旦除下来是 0，后面的抽头也全是 0，可以直接停（结果和逐个算一样）。
+    std::stable_sort(taps, taps + count, [](const Tap& a, const Tap& b) { return a.weight > b.weight; });
+    // 每个抽头 × 每级亮度的投影深浅预先算成表：原来每个像素每个抽头都要做一次整数除法（除数不是常量，
+    // 编译器没法换成乘法），这一项是整帧最大的开销。表里的值和原来逐个算的完全相同。
+    // 半径只有 2~5 这几档，按半径缓存，线程各自一份。
+    struct ShadeTable { int radius = -1; std::vector<unsigned char> shade; std::vector<int> stop; };
+    thread_local ShadeTable table;
+    if (table.radius != radius) {
+        table.radius = radius;
+        table.shade.assign(static_cast<size_t>(count) * 256, 0);
+        table.stop.assign(256, 0);
+        for (unsigned level = 0; level < 256; ++level) {
+            int live = 0;
             for (int i = 0; i < count; ++i) {
-                const auto& tap = taps[i];
-                const int dx = x + tap.x, dy = y + tap.y;
+                const unsigned strength = level * static_cast<unsigned>(taps[i].weight) / divisor;
+                if (!strength) break;
+                table.shade[static_cast<size_t>(i) * 256 + level] = static_cast<unsigned char>(std::min(42u, strength));
+                live = i + 1;
+            }
+            table.stop[level] = live;   // 这一级亮度下前 live 个抽头非零，之后全是 0
+        }
+    }
+    ptrdiff_t offsets[121];
+    for (int i = 0; i < count; ++i) offsets[i] = static_cast<ptrdiff_t>(taps[i].y) * width + taps[i].x;
+    const unsigned char* shade = table.shade.data();
+    const int* stops = table.stop.data();
+    unsigned char* out = output.data();
+    const std::function<void(int, int)> rows = [&](int first_row, int end_row) {
+    for (int y = first_row; y < end_row; ++y) {
+        const bool through_panel = y > panel.top && y < panel.bottom;
+        const bool rows_clear = y >= radius && y < height - radius;
+        for (int x = 0; x < width; ++x) {
+            if (through_panel && x > panel.left && x < panel.right) {
+                x = static_cast<int>(panel.right) - 1;   // 面板内部不投影，整段跳过
+                continue;
+            }
+            const size_t at = static_cast<size_t>(y) * width + x;
+            const DWORD pixel = ink[at];
+            if (!(pixel & 0xFFFFFF)) continue;
+            const unsigned brightness = brightest(pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255);
+            if (brightness < 5) continue;
+            const int live = stops[brightness];
+            if (rows_clear && x >= radius && x < width - radius) {
+                // 离四边都够远：抽头不会出界，省掉逐个判断。
+                for (int i = 0; i < live; ++i) {
+                    unsigned char& target = out[at + offsets[i]];
+                    target = std::max(target, shade[static_cast<size_t>(i) * 256 + brightness]);
+                }
+                continue;
+            }
+            for (int i = 0; i < live; ++i) {
+                const int dx = x + taps[i].x, dy = y + taps[i].y;
                 if (dx < 0 || dx >= width || dy < 0 || dy >= height) continue;
-                const auto shade = static_cast<unsigned char>(std::min(42u, brightness * tap.weight / divisor));
-                auto& target = output[static_cast<size_t>(dy) * width + dx];
-                target = std::max(target, shade);
+                unsigned char& target = out[static_cast<size_t>(dy) * width + dx];
+                target = std::max(target, shade[static_cast<size_t>(i) * 256 + brightness]);
             }
         }
+    }
+    };
+    // 每一行的投影会写到上下 radius 行：按行带分单双两批，同一批的两条带之间隔着整整一条带
+    // （至少 2·radius+1 行），并行写不会碰到同一个字节。取最大值与先后无关，结果和逐行做一样。
+    const int band = 2 * radius + 1;
+    // 带切得细一些、动态领活：星光多挤在上下两条边里，只切四八条时总有一条带拖到最后。
+    const int bands = height / band;
+    if (bands < 4) {
+        rows(0, height);
+        return;
+    }
+    for (int parity = 0; parity < 2; ++parity) {
+        const int count = (bands - parity + 1) / 2;
+        parallel_for(count, std::min(count, 3 * parallel_lanes()), [&](int first, int end) {
+            for (int k = first; k < end; ++k) {
+                const int index = 2 * k + parity;
+                rows(static_cast<int>(static_cast<long long>(height) * index / bands),
+                    static_cast<int>(static_cast<long long>(height) * (index + 1) / bands));
+            }
+        });
     }
 }
 }
@@ -2431,7 +2879,7 @@ bool CandidatePopup::present(const RECT* frame) {
     const bool split = skin_.on("orbit") && !full;
     const double panel_opacity = high_contrast() ? 1.0
         : (skin_.opacity >= 0 ? skin_.opacity / 100.0 : (skin_.on("orbit") ? 0.91 : 0.68));
-    const auto frame_time = GetTickCount64();
+    const auto frame_time = frame_clock();
     const double time = border_start_ ? double(frame_time - border_start_) : 0;
     const int left = margin_left_, top = margin_top_;
     const int panel_height = h - top - margin_bottom_;
@@ -2445,7 +2893,7 @@ bool CandidatePopup::present(const RECT* frame) {
         GdiFlush();
         for (size_t index = 0; index < static_cast<size_t>(w) * h; ++index) {
             const DWORD rgb = ink.pixels[index] & 0xFFFFFF;
-            const DWORD alpha = std::max({(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255});
+            const DWORD alpha = brightest((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
             base.pixels[index] = rgb | (alpha << 24);
         }
         POINT position{screen.left, screen.top}, source{};
@@ -2453,11 +2901,17 @@ bool CandidatePopup::present(const RECT* frame) {
         BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         return UpdateLayeredWindow(window_, nullptr, &position, &size, base.dc, &source, 0, &blend, ULW_ALPHA);
     }
-    paint(base.dc, panel, 1, frame_time);
-    paint(ink.dc, panel, 2, frame_time);
+    // 底板和光层画在两张独立的位图上，互不依赖：底板交给线程池，光层（星光要用 D2D）留在本线程，同时画。
     const double resize_time = resize_started_ ? double(frame_time - resize_started_) : resize_duration;
-    if (resize_time < resize_duration && (!resize_echo_ || !resize_echo_->window_)) resize_stars(ink.dc, resize_from_, panel.right, panel_height, dpi_, resize_time, resize_seed_);
-    GdiFlush();
+    run_beside([&] {
+        paint(base.dc, panel, 1, frame_time);
+        GdiFlush();   // GDI 按线程攒批，各自线程交账
+    }, [&] {
+        paint(ink.dc, panel, 2, frame_time);
+        if (resize_time < resize_duration && (!resize_echo_ || !resize_echo_->window_))
+            resize_stars(ink.dc, resize_from_, panel.right, panel_height, dpi_, resize_time, resize_seed_);
+        GdiFlush();
+    });
     const int panel_width = static_cast<int>(panel.right);
     const double width_span = std::max(1, panel_width - 1);
     const double start = std::clamp(reveal_start() / width_span, 0.0, 1.0);
@@ -2474,41 +2928,70 @@ bool CandidatePopup::present(const RECT* frame) {
     const bool background_ready = full || time >= (split ? 420 : skin_.border_reveal_ms + 790);
     const int initial_width = reveal_start();
     const double early_reach = scale(15, dpi_) + std::min(1.0, time / 140.0) * scale(11, dpi_);
+    // 每列不变的量先算好，再按行扫：像素在内存里是按行排的，按列扫每一步都跨一整行，缓存全废。
+    column_scratch_.resize(static_cast<size_t>(w));
     for (int col = 0; col < w; ++col) {
         const int x = col - left;
-        const double border_ready = split ? cut_coverage(x / width_span, 0.94, time, skin_.border_reveal_ms) : 0;
-        const Candidate* hit_column = nullptr;
+        auto& column = column_scratch_[static_cast<size_t>(col)];
+        column.cut_opening = split ? cut_opening(x / width_span, time, skin_.border_reveal_ms) : -1;
+        column.border_ready = split ? cut_edge(column.cut_opening, 0.94) : 0;
+        column.hit_top = column.hit_bottom = 0;
         if (handler_) {
             for (const auto& choice : candidates_) {
                 if (x >= choice.bounds.left && x < choice.bounds.right) {
-                    hit_column = &choice;
+                    column.hit_top = choice.bounds.top;
+                    column.hit_bottom = choice.bounds.bottom;
                     break;
                 }
             }
         }
-        double resize_opacity = 1.0;
+        column.resize_opacity = 1.0;
         if (resize_time < resize_duration && panel.right > resize_from_ && x >= resize_from_) {
-            const double column = (x - resize_from_) / double(panel.right - resize_from_);
-            const double coverage = std::clamp((resize_time / resize_duration - 0.58 * column) / 0.42, 0.0, 1.0);
-            resize_opacity = coverage * coverage * (3 - 2 * coverage);
+            const double along = (x - resize_from_) / double(panel.right - resize_from_);
+            const double coverage = std::clamp((resize_time / resize_duration - 0.58 * along) / 0.42, 0.0, 1.0);
+            column.resize_opacity = coverage * coverage * (3 - 2 * coverage);
         }
         const int corner = std::max({0, radius - x, x - (panel_width - 1 - radius)});
-        const int rounding = corner > radius ? h : radius - static_cast<int>(std::sqrt(radius * radius - corner * corner));
-
-        for (int row = 0; row < h; ++row) {
-            const int y = row - top;
+        column.rounding = corner > radius ? h : radius - static_cast<int>(std::sqrt(radius * radius - corner * corner));
+    }
+    // 铺满之后（deposited 恒为 1）且不在变宽动画里，底板透明度只取决于这一点的亮度：查表，算式和下面逐点算的完全一样。
+    std::array<unsigned, 256> settled{};
+    for (unsigned level = 0; level < 256; ++level)
+        settled[level] = static_cast<unsigned>((255 - level) * 1.0 * 1.0 * panel_opacity);
+    const bool has_shadow = left || top;
+    // 逐像素合成：每个像素只读两张图、只写自己，按行切给几个线程，结果和逐行做完全一样。
+    parallel_for(h, parallel_lanes(), [&](int first_row, int end_row) {
+    for (int row = first_row; row < end_row; ++row) {
+        const int y = row - top;
+        for (int col = 0; col < w; ++col) {
+            const int x = col - left;
+            const auto& column = column_scratch_[static_cast<size_t>(col)];
+            const double border_ready = column.border_ready;
+            const double resize_opacity = column.resize_opacity;
+            const int rounding = column.rounding;
             const size_t index = static_cast<size_t>(row) * w + col;
             const DWORD bg = base.pixels[index], fg = ink.pixels[index];
+            const bool inside = x >= 0 && x < panel.right && y >= rounding && y < panel_height - rounding;
+            // 面板外大片全透明的边：没有星光、没有阴影、没有描边光晕，结果只剩点击用的 1 级透明度。
+            // 描边光晕只伸出面板 halo_reach 像素（border_halo 在更远处恒为 0）。
+            const bool beyond_halo = border_ready <= 0 || x < -halo_reach || x > panel_width - 1 + halo_reach
+                || y < -halo_reach || y > panel_height - 1 + halo_reach;
+            if (!inside && !(fg & 0xFFFFFF) && beyond_halo && !(has_shadow && shadow_buffer_[index])) {
+                base.pixels[index] = (y >= column.hit_top && y < column.hit_bottom ? 1u : 0u) << 24;
+                continue;
+            }
             const unsigned b = fg & 255, g = (fg >> 8) & 255, r = (fg >> 16) & 255;
-            unsigned alpha = std::max({r, g, b});
+            unsigned alpha = brightest(r, g, b);
             unsigned beneath = 0;
-            if (x >= 0 && x < panel.right && y >= rounding && y < panel_height - rounding) {
+            if (inside && background_ready && resize_opacity == 1.0) {
+                beneath = settled[alpha];
+            } else if (inside) {
                 double deposited = background_ready || split ? 1 : reveal_at(x / width_span, y / double(std::max(1, panel_height - 1)),
                     time, skin_.border_reveal_ms, start, arrivals_);
                 if (split && !background_ready) {
                     const double distance = y < seam ? (seam - y) / double(seam)
                         : (y - seam) / double(std::max(1, panel_height - seam - 1));
-                    deposited = cut_coverage(x / width_span, distance, time, skin_.border_reveal_ms);
+                    deposited = cut_edge(column.cut_opening, distance);
                 } else if (!background_ready && x > initial_width) {
 
                     const double soft_join = std::max(0.0, 1.0 - (x - initial_width) / early_reach);
@@ -2521,7 +3004,7 @@ bool CandidatePopup::present(const RECT* frame) {
                 beneath = static_cast<unsigned>((255 - alpha) * deposited * resize_opacity * panel_opacity);
             }
             // Layered windows pass mouse input through fully transparent pixels.
-            const unsigned hit_alpha = hit_column && y >= hit_column->bounds.top && y < hit_column->bounds.bottom ? 1 : 0;
+            const unsigned hit_alpha = y >= column.hit_top && y < column.hit_bottom ? 1 : 0;
             unsigned shadow = 0;
             if ((left || top) && (x < 0 || x >= panel_width || y < rounding || y >= panel_height - rounding)) {
                 const unsigned coverage = shadow_buffer_[index];
@@ -2538,6 +3021,7 @@ bool CandidatePopup::present(const RECT* frame) {
                 | (b + ((bg & 255) * beneath + 255 * halo) / 255);
         }
     }
+    });
     POINT position{screen.left, screen.top}, origin{};
     SIZE size{w, h};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -2570,9 +3054,10 @@ void CandidatePopup::present_ink() {
     view.page_label = page_label_;
     view.items.reserve(candidates_.size());
     for (const auto& choice : candidates_) view.items.push_back({choice.word, choice.bounds});
-    const auto now = GetTickCount64();
+    const auto now = frame_clock();
     ink_->present(window_, view, now);
-    if (const UINT interval = ink_->interval(now)) SetTimer(window_, 7, interval, nullptr);
+    // ink 自己给的是旧的 16/33 ms 两档（忙/闲），按同样的规则翻倍。
+    if (const UINT interval = ink_->interval(now)) pacer().start(window_, 7, interval <= 16 ? kFastFrameMs : kSlowFrameMs);
 }
 size_t CandidatePopup::hit_test(POINT point) const {
     if (exit_started_ || flashing_) return candidates_.size();
@@ -2611,19 +3096,23 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
     }
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
+    case kPacerTick:
+        // 节拍线程投来的一帧：已经 stop 的丢掉，其余和 WM_TIMER 走同一套处理。
+        if (!pacer().ack(window, static_cast<UINT>(wparam))) return 0;
+        [[fallthrough]];
     case WM_TIMER:
         if (wparam == 7) {
-            const auto now = GetTickCount64();
+            const auto now = frame_clock();
             if (self->ink_ && self->ink_->exit_done(now)) {
                 self->hide();
                 return 0;
             }
-            if (!self->ink_ || !self->ink_->interval(now)) KillTimer(window, 7);
+            if (!self->ink_ || !self->ink_->interval(now)) pacer().stop(window, 7);
             InvalidateRect(window, nullptr, FALSE);
             return 0;
         }
         if (wparam == 6) {
-            const auto now = GetTickCount64();
+            const auto now = frame_clock();
             const auto age = now - self->sonar_echo_start_;
             if (self->sonar_closing_) {
                 if (age >= sonar_echo_ms) self->hide();
@@ -2637,12 +3126,12 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
                 return 0;
             }
             if (now >= self->sonar_scan_until_ && (!self->sonar_echo_start_ || age >= sonar_echo_ms))
-                KillTimer(window, 6);
+                pacer().stop(window, 6);
             InvalidateRect(window, nullptr, FALSE);
             return 0;
         }
         if (wparam == 4) {
-            if (self->exit_started_ && GetTickCount64() - self->exit_started_ < exit_duration_ms)
+            if (self->exit_started_ && frame_clock() - self->exit_started_ < exit_duration_ms)
                 InvalidateRect(window, nullptr, FALSE);
             else self->hide();
             return 0;
@@ -2658,7 +3147,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             return 0;
         }
         if (wparam == 2) {
-            const auto now = GetTickCount64();
+            const auto now = frame_clock();
             if (self->resize_started_ && now - self->resize_started_ >= resize_duration) {
                 self->resize_started_ = 0;
                 RECT frame{};
@@ -2670,15 +3159,15 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
                 && now >= self->stars_until_ && now >= self->flow_until_ && now >= self->press_until_
-                && !self->resize_started_ && !self->skin_.on("orbit")) KillTimer(window, 2);
+                && !self->resize_started_ && !self->skin_.on("orbit")) pacer().stop(window, 2);
             return 0;
         }
         if (wparam == 1) {
-            const auto elapsed = GetTickCount64() - self->fade_start_;
+            const auto elapsed = frame_clock() - self->fade_start_;
             const auto duration = static_cast<ULONGLONG>(self->skin_.fade_ms);
             const BYTE alpha = elapsed >= duration ? 255 : static_cast<BYTE>(96 + elapsed * 159 / duration);
             SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
-            if (alpha == 255) KillTimer(window, 1);
+            if (alpha == 255) pacer().stop(window, 1);
             return 0;
         }
         break;
@@ -2689,6 +3178,12 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
         return 0;
     }
     case WM_PAINT: {
+        // 不管走哪条画法，画完都按这一帧的耗时推迟下一帧（见 FramePacer::rest）。
+        struct RestAfterFrame {
+            HWND window;
+            double started = precise_ms();
+            ~RestAfterFrame() { pacer().rest(window, precise_ms() - started); }
+        } rest_after_frame{window};
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
         if (self->skin_.on("ink") && !self->exit_started_) {

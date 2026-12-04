@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "candidate_popup.h"
 #include "rime_backend.h"
+#include "version.h"
 #include "skin_history.h"
 #include <windows.h>
 #include <msctf.h>
@@ -8,6 +9,7 @@
 #include <oleauto.h>
 #include <olectl.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <atomic>
 #include <new>
 #include <utility>
@@ -599,6 +601,9 @@ public:
         // Warm the popup's d2d device while the user is still idle; otherwise
         // the first keystroke pays ~150 ms for it.
         popup_.warm_up_soon();
+        // 把当前加载的版本写进 tsf.log：出问题时先看这一行，就知道宿主持有的
+        // 是哪一个包，不用再靠"感觉没生效"猜。
+        note("build " OPENIME_VERSION_UTF8);
         // 皮肤里带动作的装饰图层被点中时回到这里：不抢焦点，只切自己的状态。
         popup_.set_stage_action([this](const std::string& action) {
             if (action == "toggle") {
@@ -798,6 +803,7 @@ public:
             } else if (key == VK_ESCAPE) {
                 clear(true);
             } else if (const int delta = page_delta(key)) {
+                if (delta > 0) complete_choices();
                 const size_t current = popup_.page();
                 const size_t target = delta < 0 ? (current ? current - 1 : 0) : current + 1;
                 update_popup_caret();
@@ -952,7 +958,9 @@ private:
         // 连英文内容都删不掉（退格在这里被抢走，应用永远收不到）。
         if (code_.empty()) return false;
         if (const int delta = page_delta(key))
-            return delta < 0 ? popup_.page() > 0 : popup_.page() + 1 < popup_.page_count();
+            // 候选只取了第一页时，往后翻也得吃掉这个键（翻页时才去补全）：
+            // 否则 = / PageDown 会漏给应用，在文档里打出一个「=」。
+            return delta < 0 ? popup_.page() > 0 : popup_.page() + 1 < popup_.page_count() || !choices_complete_;
         const size_t number = candidate_number(key);
         return key == VK_SPACE || key == VK_BACK || key == VK_ESCAPE || key == VK_RETURN
             || (number != 0 && number <= popup_.visible_count());
@@ -1212,7 +1220,10 @@ private:
             if (!host) host = GetFocus();
             popup_.set_host_window(host ? GetAncestor(host, GA_ROOT) : nullptr);
         }
-        choices_ = pinyin::candidates(code_);
+        // 打字时 Rime 只算第一页（每键快约 35 µs），翻页时 complete_choices() 再取全。
+        bool truncated = false;
+        choices_ = pinyin::quick_candidates(code_, truncated);
+        choices_complete_ = !truncated;
         // 从前这里会顺手 StartComposition。问题是宿主一旦看到"正在组字"，就会把
         // 退格/方向键交给输入法处理，而我们并没有处理，键就凭空消失了（资源管理器
         // 重命名里最明显）。现在统一走 Replace 的纯文本改写，不再开组合态。
@@ -1225,6 +1236,27 @@ private:
         if (inline_preedit() && (inserted_ || !immersive_)) compose(display_code());
         update_popup_caret();
         popup_.show(code_, choices_, 0, code_hint());
+    }
+    // 第一次往后翻页时把候选补全。已经显示过的（当前页及以前）原样留在前面，
+    // 补进来的接在后面：完整列表的排序和第一页可能不同（深处的生僻字会被「拼写
+    // 完全一致」提前），直接换掉的话，看过的词会在第二页再出现一次，
+    // 而被提前的词又永远翻不到。
+    void complete_choices() {
+        if (choices_complete_) return;
+        choices_complete_ = true;
+        const size_t seen = std::min(choices_.size(), popup_.first_index() + popup_.visible_count());
+        std::vector<pinyin::Choice> merged(choices_.begin(), choices_.begin() + static_cast<long>(seen));
+        for (auto& choice : pinyin::candidates(code_)) {
+            if (merged.size() >= 90) break;
+            if (std::none_of(merged.begin(), merged.end(),
+                    [&choice](const pinyin::Choice& kept) { return kept.word == choice.word; }))
+                merged.push_back(std::move(choice));
+        }
+        // 两份列表各自编的负数序号可能撞号；负序号只表示「直接上屏这个词」，重排一遍保持各不相同。
+        int next_negative = -1;
+        for (auto& choice : merged)
+            if (choice.index < 0) choice.index = next_negative--;
+        choices_ = std::move(merged);
     }
     void clear(bool animate = false) {
         inline_ok_ = true;  // 每次收尾都重新给宿主一次机会
@@ -1286,6 +1318,7 @@ private:
     bool shift_consumed_ = false;
     bool ctrl_space_registered_ = false;
     std::vector<pinyin::Choice> choices_;
+    bool choices_complete_ = true;   // false = 只取了 Rime 第一页，翻页时要补全
     CandidatePopup popup_;
 };
 

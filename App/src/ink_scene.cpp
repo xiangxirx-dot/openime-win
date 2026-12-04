@@ -102,6 +102,12 @@ InkScene::~InkScene() {
     if (dwrite_module_) FreeLibrary(dwrite_module_);
 }
 
+void InkScene::warm_up(const InkView& view) {
+    // 离屏完整画一帧：建好 D2D / DirectWrite、载入字体、渐变画刷和背景缓存，然后清掉动画状态。
+    present(nullptr, view, GetTickCount64());
+    reset();
+}
+
 void InkScene::reset() {
     open_start_ = close_start_ = roll_start_ = last_frame_ = last_activity_ = 0;
     items_time_ = stroke_time_ = page_time_ = 0;
@@ -975,6 +981,7 @@ bool InkScene::present(HWND window, const InkView& v, ULONGLONG now) {
     std::erase_if(flecks_, [&](const Fleck& f) { return age_of(now, f.start) > f.life; });
     std::erase_if(puffs_, [&](const Puff& p) { return age_of(now, p.start) > p.life; });
 
+    if (!window) return true;   // 预热：只画不上屏
     RECT screen{};
     GetWindowRect(window, &screen);
     POINT position{screen.left, screen.top}, source{};

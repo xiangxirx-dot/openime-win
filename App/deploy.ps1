@@ -17,7 +17,7 @@ if (Test-Path -LiteralPath $reload) {
     Write-Output "已通过 reload 机制发布，目标目录 $directory"
 } elseif ([IO.Path]::GetFileName($target) -eq 'LocalPinyin.dll') {
     $build = Join-Path $PSScriptRoot 'build'
-    foreach ($name in @('LocalPinyin.dll', 'rime.dll', 'rime-data')) {
+    foreach ($name in @('LocalPinyin.dll', 'rime.dll', 'rime-data', 'base-phrases.txt')) {
         Copy-Item -LiteralPath (Join-Path $build $name) -Destination $directory -Recurse -Force
     }
     Write-Output "已直接复制到 $directory（该目录没有 reload 结构）"

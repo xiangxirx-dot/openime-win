@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "rime_backend.h"
+#include "char_lm.h"
 #include "name_table.h"
 #include "shuangpin.h"
 #include <windows.h>
@@ -64,11 +65,22 @@ struct Phrase {
     std::string code;
     double weight;
     bool combo = false;   // 用户一段一段自己拼出来的组合（zhang+qi+xue → 张祈雪）
+    bool base = false;    // 来自随安装包的基础词表（用户词表里同词同码的会覆盖掉它）
 };
 
-std::vector<Phrase> g_phrases;
+// 基础词表的条目默认不钉第一位：它是"大家都常用"的统计，不是用户亲手选的。
+// 只有权重到这一档的才和自造词一样置顶，留给"Rime 明显排错"的纠正条目用。
+constexpr double kBasePinWeight = 1000.0;
+
+// g_phrases 是"最终生效表"：基础词表（随版本发布、只读）+ 用户词表（本机可写）
+// 合并后的结果。用户词表里的同名同码条目覆盖基础词表，升级不会冲掉用户改动。
+std::vector<Phrase> g_phrases;      // 合并后的生效表
+std::vector<Phrase> g_user;         // 用户词表
+std::vector<Phrase> g_base;         // 基础词表（安装包携带）
 std::filesystem::file_time_type g_phrases_stamp{};
+std::filesystem::file_time_type g_base_stamp{};
 bool g_phrases_loaded = false;
+bool g_base_loaded = false;
 
 std::filesystem::path phrases_file() {
     if (const DWORD size = GetEnvironmentVariableW(L"OPENIME_PHRASES", nullptr, 0)) {
@@ -84,6 +96,31 @@ std::filesystem::path phrases_file() {
     if (copied == 0 || copied >= MAX_PATH) return {};
     base.resize(copied);
     return std::filesystem::path(base) / L"OpenIME" / L"phrases.txt";
+}
+
+// 基础词表跟着安装包走：放在 DLL 旁边（base-phrases.txt），只读、随版本替换。
+// 用户词表始终在 %LOCALAPPDATA%\OpenIME\phrases.txt，升级不会碰它。
+std::filesystem::path base_phrases_file() {
+    if (const DWORD size = GetEnvironmentVariableW(L"OPENIME_BASE_PHRASES", nullptr, 0)) {
+        std::wstring value(size, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(L"OPENIME_BASE_PHRASES", value.data(), size);
+        if (copied > 0 && copied < size) {
+            value.resize(copied);
+            return std::filesystem::path(value);
+        }
+    }
+    static const auto packaged = []() -> std::filesystem::path {
+        static const int module_anchor = 0;
+        HMODULE owner = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&module_anchor), &owner)) return {};
+        std::wstring path(32768, L'\0');
+        const DWORD copied = GetModuleFileNameW(owner, path.data(), static_cast<DWORD>(path.size()));
+        if (copied == 0 || copied >= path.size()) return {};
+        path.resize(copied);
+        return std::filesystem::path(path).parent_path() / L"base-phrases.txt";
+    }();
+    return packaged;
 }
 
 // 词表是 UTF-8；std::wstring(bytes.begin(), bytes.end()) would take one wchar
@@ -154,30 +191,73 @@ void parse_phrases(const std::string& body, std::vector<Phrase>& out) {
             clean.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
         }
         if (clean.empty()) continue;
-        out.push_back({widen(word), clean, weight, combo});
+        const std::wstring wide_word = widen(word);
+        if (!combo) {
+            // 加载期也校验一遍：词表会被旧版本写脏（以前学词不看码字是否自洽），
+            // 脏词留着就会在候选里抢位。单字一律交给 rime，词表只存词。
+            if (wide_word.size() < 2) continue;
+            const int syllables = pinyin_syllables(clean);
+            if (syllables > 0 && static_cast<size_t>(syllables) != wide_word.size()) continue;
+            if (syllables <= 0 && wide_word.size() > 2) continue;
+        }
+        out.push_back({wide_word, clean, weight, combo});
     }
 }
 
-void refresh_phrases() {
-    const std::filesystem::path file = phrases_file();
-    if (file.empty()) return;
+// Returns true when the cached rows changed.
+bool load_table(const std::filesystem::path& file, std::vector<Phrase>& out,
+                std::filesystem::file_time_type& stamp, bool& loaded) {
+    if (file.empty()) return false;
     std::error_code error;
-    const auto stamp = std::filesystem::last_write_time(file, error);
+    const auto current = std::filesystem::last_write_time(file, error);
     if (error) {
-        // 文件被删掉也要把内存里的词清干净：以前只在"加载过"时才清，
-        // 结果是 reload 之后旧词还在（删掉词表等于没删）。
-        g_phrases.clear();
-        g_phrases_loaded = false;
-        return;
+        if (error != std::errc::no_such_file_or_directory) return false;
+        const bool changed = loaded || !out.empty();
+        out.clear();
+        loaded = false;
+        return changed;
     }
-    if (g_phrases_loaded && stamp == g_phrases_stamp) return;
-    g_phrases.clear();
-    g_phrases_loaded = true;
-    g_phrases_stamp = stamp;
+    if (loaded && current == stamp) return false;
     std::ifstream input(file, std::ios::binary);
-    if (!input) return;
+    if (!input) return false;
     const std::string body((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    parse_phrases(body, g_phrases);
+    if (input.bad()) return false;
+    std::vector<Phrase> rows;
+    parse_phrases(body, rows);
+    out.swap(rows);
+    loaded = true;
+    stamp = current;
+    return true;
+}
+
+// 上次看两个词表修改时间的时刻（GetTickCount64）；0 = 下一次必须看。
+// 每个键都去 stat 两个文件要 60 µs，比我们自己的全部排序逻辑还贵。别的进程学到的词
+// 晚 1 秒生效无所谓；本进程自己写词表、或显式 reload 时清零，下一键立刻重读。
+ULONGLONG g_phrases_checked = 0;
+constexpr ULONGLONG kPhraseCheckMs = 1000;
+
+void refresh_phrases() {
+    const ULONGLONG now = GetTickCount64();
+    if (g_phrases_checked != 0 && now - g_phrases_checked < kPhraseCheckMs) return;
+    g_phrases_checked = now ? now : 1;
+    // 两个表各自按修改时间判断是否需要重读；哪一个变了都要重新合并。
+    const bool user_changed = load_table(phrases_file(), g_user, g_phrases_stamp, g_phrases_loaded);
+    const bool base_changed = load_table(base_phrases_file(), g_base, g_base_stamp, g_base_loaded);
+    if (!user_changed && !base_changed && !g_phrases.empty()) return;
+
+    // 合并：基础词先入，用户词后入并覆盖同名同码的条目。
+    g_phrases = g_base;
+    for (auto& item : g_phrases) item.base = true;
+    for (const auto& item : g_user) {
+        const auto same = std::find_if(g_phrases.begin(), g_phrases.end(), [&](const Phrase& p) {
+            return p.code == item.code && p.word == item.word;
+        });
+        if (same != g_phrases.end()) {
+            *same = item;
+        } else {
+            g_phrases.push_back(item);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +545,22 @@ size_t context_pairs() {
 
 namespace {
 
+// 词频注册表键整个进程只开一次：以前每个键 RegOpenKeyEx + RegCloseKey，约 20 µs。
+// 开着的句柄读到的是实时值，别的进程写进来的词频照样看得到。
+// 键还不存在（还没学过任何词）时返回 nullptr，下次再试——learn 会把它建出来。
+HKEY frequency_key() {
+    static std::atomic<HKEY> cached{nullptr};
+    if (HKEY key = cached.load(std::memory_order_acquire)) return key;
+    HKEY opened = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, profile, 0, KEY_QUERY_VALUE, &opened) != ERROR_SUCCESS) return nullptr;
+    HKEY expected = nullptr;
+    if (!cached.compare_exchange_strong(expected, opened, std::memory_order_acq_rel)) {
+        RegCloseKey(opened);   // 另一个线程先开好了，用它的
+        return expected;
+    }
+    return opened;
+}
+
 DWORD frequency(HKEY key, const wchar_t* word) {
     DWORD count = 0, bytes = sizeof(count);
     if (!key || RegGetValueW(key, nullptr, word, RRF_RT_REG_DWORD, nullptr, &count, &bytes) != ERROR_SUCCESS)
@@ -621,18 +717,81 @@ static double coverage_of(const std::wstring& word, size_t syllables) {
 // 长句子时 Rime 的整句转换未必好看，第二个候选就自己凑一个：把拼音切成音节，
 // 从左往右每次挑能对上的最长词条，挑不到就落单字。词表直接读 rime-data 里的
 // pinyin_simp.dict.yaml。
-// 这个表有 6.5 万条，塞进每个宿主进程都得算内存：所以不用 unordered_map（光
-// 哈希桶就十几个 MB），改成两个连续池 + 排序下标 + 二分查找，一个进程 2 MB 出头。
-// 解析要 60~150 ms，扔到后台线程，没好之前就不给分段候选，绝不卡键。
+// 这个表现在约 14 万条（原词典 + jieba + THUOCL），塞进每个宿主进程都得算内存：
+// 所以全部是连续池 + 排序下标 + 二分查找，不用 unordered_map。实测一个进程 4.4 MB；
+// 词→下标那张表以前是 unordered_map，扩库后单它就 8 MB，进程总占用到过 15 MB。
+// 建索引实测约 28 ms（解析 13 + 两次排序 15），扔到后台线程，没好之前就不给分段候选，绝不卡键。
+// 词 → 条目下标的只读查找表。以前是 unordered_map<wstring_view, uint32_t>：
+// 每条一个堆节点（约 60 字节），词库扩到 14 万条后光这一张表就 8 MB，
+// 而且每个加载了输入法的进程各一份。现在是「按词排序的下标数组 + 二分」，每条 4 字节。
+// 接口仿 unordered_map 用到的那几个（find / end / ->second / empty / size），调用处不用改。
+class TextIndex {
+public:
+    struct Hit {
+        uint32_t second = 0;
+        bool valid = false;
+        const Hit* operator->() const { return this; }
+        bool operator==(const Hit& other) const { return valid == other.valid && (!valid || second == other.second); }
+    };
+    // 同一个词的多条读音都留着，按下标排在一起：find 仍返回下标最小的那条（和以前「先到先得」一致），
+    // each 能把「会 kuai / 会 hui」这种多音字的每一条都走一遍。
+    void build(const std::wstring* words, const std::vector<uint32_t>* at, const std::vector<uint16_t>* len) {
+        words_ = words, at_ = at, len_ = len;
+        // 先比前 4 个字（每字 16 位，拼成 64 位整数，短词补 0 正好排在前面），绝大多数
+        // 比较在这一步就分出来了；前 4 字相同再比整词，整词也相同按下标——等价于以前的
+        // stable_sort，但不用每次比较都去 words 池里取两段字符串。
+        struct Sortable { uint64_t head; uint32_t at; };
+        std::vector<Sortable> rows(at->size());
+        for (uint32_t i = 0; i < rows.size(); ++i) {
+            const std::wstring_view word = view(i);
+            uint64_t head = 0;
+            for (size_t c = 0; c < 4; ++c) head = (head << 16) | (c < word.size() ? uint16_t(word[c]) : 0u);
+            rows[i] = {head, i};
+        }
+        std::sort(rows.begin(), rows.end(), [this](const Sortable& a, const Sortable& b) {
+            if (a.head != b.head) return a.head < b.head;
+            const auto va = view(a.at), vb = view(b.at);
+            if (va != vb) return va < vb;
+            return a.at < b.at;
+        });
+        sorted_.resize(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i) sorted_[i] = rows[i].at;
+        std::vector<Sortable>().swap(rows);
+        sorted_.shrink_to_fit();
+    }
+    Hit find(std::wstring_view word) const {
+        const auto at = std::lower_bound(sorted_.begin(), sorted_.end(), word,
+                                         [this](uint32_t i, std::wstring_view w) { return view(i) < w; });
+        if (at == sorted_.end() || view(*at) != word) return {};
+        return {*at, true};
+    }
+    template <typename Visit>
+    void each(std::wstring_view word, Visit&& visit) const {
+        auto at = std::lower_bound(sorted_.begin(), sorted_.end(), word,
+                                   [this](uint32_t i, std::wstring_view w) { return view(i) < w; });
+        for (; at != sorted_.end() && view(*at) == word; ++at) visit(*at);
+    }
+    Hit end() const { return {}; }
+    bool empty() const { return sorted_.empty(); }
+    size_t size() const { return sorted_.size(); }
+
+private:
+    std::wstring_view view(uint32_t i) const { return std::wstring_view(*words_).substr((*at_)[i], (*len_)[i]); }
+    const std::wstring* words_ = nullptr;
+    const std::vector<uint32_t>* at_ = nullptr;
+    const std::vector<uint16_t>* len_ = nullptr;
+    std::vector<uint32_t> sorted_;
+};
+
 struct SegIndex {
     std::string keys;      // 所有拼写，连续存放
     std::wstring words;    // 所有词，连续存放
-    std::vector<uint32_t> key_at, key_len, word_at, word_len, freq;
+    std::vector<uint32_t> key_at, word_at, freq;
+    std::vector<uint16_t> key_len, word_len;   // 拼写 ≤ 12 字母、词 ≤ 几十字，16 位足够
     std::vector<uint32_t> order;  // 按 keys 排序后的条目下标（同拼写只留最高频）
     std::unordered_map<std::string, uint32_t> singles;  // 音节 → 最常用单字条目
     // 词 → 条目下标：用来给整句做「分词」，判断它是不是真由常用词拼出来的。
-    // key 是指向 words 池的 view，池子建完就不再动，所以不必复制字符串。
-    std::unordered_map<std::wstring_view, uint32_t> text_index;
+    TextIndex text_index;
     std::unordered_set<std::string> syllables;
     std::atomic<bool> ready{false};
     double build_ms = 0.0;
@@ -650,13 +809,6 @@ static std::filesystem::path rime_data_directory() {
     return std::filesystem::path(path).parent_path() / "rime-data";
 }
 
-static std::wstring widen_utf8(const std::string& text) {
-    if (text.empty()) return {};
-    const int need = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0);
-    std::wstring out(size_t(need > 0 ? need : 0), L'\0');
-    if (need > 0) MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), &out[0], need);
-    return out;
-}
 
 // 用 CreateFileW 读整个文件：后台线程里碰 std::ifstream 会跟主线程的 iostreams
 // 初始化抢锁（实测卡死在这里，ready 永远不置位）。
@@ -691,6 +843,27 @@ static void build_seg_index(SegIndex& index) {
     }
     const size_t body_at = all.find("\n...\n");
     size_t pos = body_at == std::string::npos ? 0 : body_at + 5;
+    // 音节去重：14 万条 × 2~4 个音节是几十万次插入，去重后只有 400 来个。音节最多
+    // 6 个小写字母，每个 5 位（a..z → 1..26）拼成 32 位整数，用整数集合去重——以前
+    // 每次都 substr 一份字符串去哈希，光这一步占解析的一半多。不合规的退回字符串集合。
+    std::unordered_set<uint32_t> seen_packed;
+    seen_packed.reserve(1024);
+    std::unordered_set<std::string_view> seen_other;
+    const auto note_syllable = [&](const char* text, size_t size) {
+        uint32_t packed = 0;
+        bool ok = size <= 6;
+        for (size_t k = 0; ok && k < size; ++k) {
+            if (text[k] < 'a' || text[k] > 'z') ok = false;
+            else packed = (packed << 5) | uint32_t(text[k] - 'a' + 1);
+        }
+        if (ok) seen_packed.insert(packed);
+        else seen_other.emplace(text, size);
+    };
+    const size_t estimate = all.size() / 24;   // 一行大约 24 字节，宁多勿少，最后统一收紧
+    index.key_at.reserve(estimate), index.key_len.reserve(estimate);
+    index.word_at.reserve(estimate), index.word_len.reserve(estimate), index.freq.reserve(estimate);
+    index.keys.reserve(estimate * 7);
+    index.words.reserve(estimate * 3);
     while (pos < all.size()) {
         size_t line_end = all.find('\n', pos);
         if (line_end == std::string::npos) line_end = all.size();
@@ -708,37 +881,91 @@ static void build_seg_index(SegIndex& index) {
         for (size_t i = first + 1; i <= second; ++i) {
             if (i == second || all[i] == ' ') {
                 if (i > syllable_at) {
-                    index.syllables.insert(all.substr(syllable_at, i - syllable_at));
+                    note_syllable(all.data() + syllable_at, i - syllable_at);
                     spelled.append(all, syllable_at, i - syllable_at);
                 }
                 syllable_at = i + 1;
             }
         }
-        if (spelled.size() < 2 || spelled.size() > 12) continue;
+        // 单字母音节（a / e / o：啊、饿、哦）也收：整句解码的词图要用到，不收的话带「e」的句子拼不出来。
+        if (spelled.empty() || spelled.size() > 12) continue;
         int score = 0;
         for (size_t i = second + 1; i < end; ++i) {
             if (all[i] < '0' || all[i] > '9') break;
             score = score * 10 + (all[i] - '0');
         }
         index.key_at.push_back(uint32_t(index.keys.size()));
-        index.key_len.push_back(uint32_t(spelled.size()));
+        index.key_len.push_back(uint16_t(spelled.size()));
         index.keys += spelled;
-        const std::wstring wide = widen_utf8(all.substr(line_start, first - line_start));
-        index.word_at.push_back(uint32_t(index.words.size()));
-        index.word_len.push_back(uint32_t(wide.size()));
-        index.words += wide;
+        // 词直接转码进 words 池，不经过 substr + 临时 wstring。UTF-16 的字数不会超过
+        // UTF-8 的字节数，所以先按字节数撑开、转完再截回实际长度。
+        const int bytes = int(first - line_start);
+        const size_t word_at = index.words.size();
+        index.words.resize(word_at + size_t(bytes));
+        const int wide = bytes > 0 ? MultiByteToWideChar(CP_UTF8, 0, all.data() + line_start, bytes,
+                                                         index.words.data() + word_at, bytes)
+                                   : 0;
+        if (wide <= 0 || wide > 0xffff) {
+            index.words.resize(word_at);
+            index.key_at.pop_back(), index.key_len.pop_back(), index.keys.resize(index.keys.size() - spelled.size());
+            continue;
+        }
+        index.words.resize(word_at + size_t(wide));
+        index.word_at.push_back(uint32_t(word_at));
+        index.word_len.push_back(uint16_t(wide));
         index.freq.push_back(uint32_t(score));
     }
-    index.syllables.reserve(index.syllables.size() * 2);
+    index.syllables.reserve((seen_packed.size() + seen_other.size()) * 2);
+    for (uint32_t packed : seen_packed) {
+        std::string syllable;
+        for (; packed; packed >>= 5) syllable.insert(syllable.begin(), char('a' + (packed & 31) - 1));
+        index.syllables.emplace(std::move(syllable));
+    }
+    for (const std::string_view syllable : seen_other) index.syllables.emplace(syllable);
     const size_t count = index.key_at.size();
     index.order.resize(count);
     for (size_t i = 0; i < count; ++i) index.order[i] = uint32_t(i);
     auto key_of = [&index](uint32_t i) { return std::string_view(index.keys).substr(index.key_at[i], index.key_len[i]); };
-    std::sort(index.order.begin(), index.order.end(), [&](uint32_t a, uint32_t b) {
-        const auto ka = key_of(a), kb = key_of(b);
-        if (ka != kb) return ka < kb;
-        return index.freq[a] > index.freq[b];
-    });
+    // 拼写最长 12 个字母（上面已经卡过），每个字母 5 位（a..z → 1..26，0 当结尾）
+    // 正好塞进一个 64 位整数，数值大小就是字典序。比较整数比逐个比字符串切片快得多：
+    // 这一步以前占建索引的将近一半（29 ms）。同拼写按频次降序；频次也一样的按文件里
+    // 的先后（以前是 std::sort 的不确定顺序，现在固定下来）。出现非小写字母时退回旧比较。
+    auto pack = [&](uint32_t i, uint64_t& out) {
+        out = 0;
+        const auto key = key_of(i);
+        for (size_t c = 0; c < 12; ++c) {
+            uint64_t letter = 0;
+            if (c < key.size()) {
+                if (key[c] < 'a' || key[c] > 'z') return false;
+                letter = uint64_t(key[c] - 'a' + 1);
+            }
+            out = (out << 5) | letter;
+        }
+        return true;
+    };
+    struct Sortable { uint64_t key; uint32_t freq; uint32_t at; };
+    std::vector<Sortable> sortable(count);
+    bool packed = true;
+    for (uint32_t i = 0; i < count && packed; ++i) {
+        sortable[i].freq = index.freq[i], sortable[i].at = i;
+        packed = pack(i, sortable[i].key);
+    }
+    if (packed) {
+        std::sort(sortable.begin(), sortable.end(), [](const Sortable& a, const Sortable& b) {
+            if (a.key != b.key) return a.key < b.key;
+            if (a.freq != b.freq) return a.freq > b.freq;
+            return a.at < b.at;
+        });
+        for (size_t i = 0; i < count; ++i) index.order[i] = sortable[i].at;
+    } else {
+        std::sort(index.order.begin(), index.order.end(), [&](uint32_t a, uint32_t b) {
+            const auto ka = key_of(a), kb = key_of(b);
+            if (ka != kb) return ka < kb;
+            if (index.freq[a] != index.freq[b]) return index.freq[a] > index.freq[b];
+            return a < b;
+        });
+    }
+    std::vector<Sortable>().swap(sortable);
     // 拼写相同的条目**都留着**：order 里频次高的排在前面，seg_lookup 取第一条就是最高频。
     // 但 text_index 必须查到每个词自己的拼写——「lan」里要能区分「蓝 lan」和「男 nan」，
     // 只留最高频的话（以前只留 35821 条）别的词都查不到拼写，模糊音排序就失效了。
@@ -748,11 +975,14 @@ static void build_seg_index(SegIndex& index) {
         const auto at = index.singles.find(syllable);
         if (at == index.singles.end() || index.freq[i] > index.freq[at->second]) index.singles[syllable] = i;
     }
-    index.text_index.reserve(count * 2);
-    for (uint32_t i = 0; i < count; ++i) {
-        // 同一个词有两种读法时（角色 jue se / jiao se）保留先到的那条，别互相覆盖。
-        index.text_index.emplace(std::wstring_view(index.words.data() + index.word_at[i], index.word_len[i]), i);
-    }
+    // 同一个词有两种读法时（角色 jue se / jiao se）保留先到的那条，别互相覆盖。
+    index.text_index.build(&index.words, &index.word_at, &index.word_len);
+    // 边读边 push_back 会留下最多一倍的空余容量；建完就不再改，全部收紧。
+    index.keys.shrink_to_fit();
+    index.words.shrink_to_fit();
+    for (auto* column : {&index.key_at, &index.word_at, &index.freq}) column->shrink_to_fit();
+    index.key_len.shrink_to_fit();
+    index.word_len.shrink_to_fit();
     {
         LARGE_INTEGER done; QueryPerformanceCounter(&done);
         index.build_ms = (done.QuadPart - tick0.QuadPart) * 1000.0 / double(tickf.QuadPart);
@@ -886,6 +1116,15 @@ static SegIndex& seg_index() {
     return index;
 }
 
+// 词条索引在后台建，第一次出候选时才开始（约 40 ms）。打字时第二、三个字母就已就位，
+// 但自检和 --dump 只调一次 candidates：不等的话看到的是「索引没好」时的降级结果
+// （zhenque 出「真却」而不是纠错后的「正确」），会被误当成排序问题。
+bool lexicon_ready(unsigned wait_ms) {
+    SegIndex& index = seg_index();
+    for (unsigned waited = 0; !index.ready.load(std::memory_order_acquire) && waited < wait_ms; waited += 5) Sleep(5);
+    return index.ready.load(std::memory_order_acquire);
+}
+
 // 二分找一条拼写，返回词在 words 池里的位置。
 static bool seg_lookup(const SegIndex& index, const std::string& spelled, uint32_t& entry) {
     if (!index.ready || index.order.empty()) return false;
@@ -933,7 +1172,13 @@ struct SentPath {
     std::wstring text;
     double score = 0.0;
     size_t words = 0;
+    uint32_t weakest = UINT32_MAX;   // 路径里最冷门的多字词的词频（没有多字词时保持最大值）
 };
+
+// 「分段凑」候选里每个多字词至少要这么常见。词库扩到 14 万条后，冷僻双字词
+// （塔门 101、卧式 109、一室 156）靠「单字罚 4.5」轻易压过常用单字，
+// 拼出「塔门哉嘉里」「卧式亦是」这种句子；正常句子里的词都在几千以上。
+constexpr uint32_t kSegmentMinWordFreq = 500;
 
 static std::vector<SentPath> nbest_segments(const SegIndex& index, const std::string& code, size_t k) {
     std::vector<SentPath> out;
@@ -967,7 +1212,8 @@ static std::vector<SentPath> nbest_segments(const SegIndex& index, const std::st
             const double gain =
                 std::log10(1.0 + double(index.freq[entry])) + 0.5 * double(len - 1) - single_penalty;
             for (const auto& rest : dp[back + len]) {
-                here.push_back({piece + rest.text, gain + rest.score, rest.words + 1});
+                const uint32_t weakest = len > 1 ? std::min(rest.weakest, index.freq[entry]) : rest.weakest;
+                here.push_back({piece + rest.text, gain + rest.score, rest.words + 1, weakest});
             }
         }
         std::stable_sort(here.begin(), here.end(), [](const SentPath& a, const SentPath& b) {
@@ -987,6 +1233,117 @@ static std::vector<SentPath> nbest_segments(const SegIndex& index, const std::st
         if (here.empty()) return out;
     }
     return dp[0];
+}
+
+// ── 字级语言模型整句解码 ─────────────────────────────────────────────
+// 词图：拼音串任意一段（≤12 个字母）只要是词典里某些词的拼写，就连一条边；每段取前
+// kLmMaxSingle 个单字（按词频）和全部多字词。在图上做束搜索，分数 =
+//   Σ 字级 3 元模型 log P（char_lm）+ prior × log(这个词在同拼写里的词频份额)。
+// 评测（docs/windows-pinyin-comparison.tsv 312 句，真实引擎）：首选整句 212 → 239，微软 219。
+// prior 2.0 / 束宽 15 / 至少 4 个音节 是按奇数行（调参集）挑的；偶数行（报分集）116 vs 微软 111。
+// 束宽 15 和 40 结果一样，快一倍：312 句总共约 0.5 秒。
+// 调参用环境变量（生产环境不设）：OPENIME_LM_OFF / OPENIME_LM_PRIOR / OPENIME_LM_BEAM / OPENIME_LM_MIN。
+namespace {
+double env_number(const char* name, double fallback) {
+    const char* text = std::getenv(name);
+    return text && *text ? std::atof(text) : fallback;
+}
+struct LmSettings {
+    bool on = std::getenv("OPENIME_LM_OFF") == nullptr;
+    double prior = env_number("OPENIME_LM_PRIOR", 2.0);
+    size_t beam = size_t(env_number("OPENIME_LM_BEAM", 15));
+    size_t min_syllables = size_t(env_number("OPENIME_LM_MIN", 4));
+    size_t max_single = 40;
+};
+const LmSettings& lm_settings() {
+    static const LmSettings instance;
+    return instance;
+}
+}  // namespace
+
+static std::wstring lm_decode(const SegIndex& index, const std::string& code) {
+    const LmSettings& cfg = lm_settings();
+    if (!index.ready.load(std::memory_order_acquire) || index.order.empty() || !lm::ready()) return {};
+    const size_t n = code.size();
+    if (n == 0 || n > 32) return {};
+    auto key_of = [&index](uint32_t i) {
+        return std::string_view(index.keys.data() + index.key_at[i], index.key_len[i]);
+    };
+    struct Edge {
+        uint32_t end;
+        uint32_t entry;
+        float prior;
+    };
+    // 每个起点出发的边：同拼写的条目在 order 里挨着、按词频降序。
+    std::vector<std::vector<Edge>> edges(n);
+    std::vector<uint32_t> picked;
+    for (size_t i = 0; i < n; ++i) {
+        for (size_t len = 1; len <= 12 && i + len <= n; ++len) {
+            const std::string_view key(code.data() + i, len);
+            auto at = std::lower_bound(index.order.begin(), index.order.end(), key,
+                                       [&key_of](uint32_t e, std::string_view k) { return key_of(e) < k; });
+            picked.clear();
+            size_t singles = 0;
+            double total = 0.0;
+            for (; at != index.order.end() && key_of(*at) == key; ++at) {
+                if (index.word_len[*at] == 1 && singles++ >= cfg.max_single) continue;
+                picked.push_back(*at);
+                total += double(index.freq[*at]) + 1.0;
+            }
+            for (const uint32_t entry : picked)
+                edges[i].push_back({uint32_t(i + len), entry, float(std::log((double(index.freq[entry]) + 1.0) / total))});
+        }
+    }
+    struct State {
+        uint32_t context;   // 最后两个字（h1 << 16 | h2）
+        float score;
+        int32_t from_pos, from_at;
+        uint32_t entry;
+    };
+    std::vector<std::vector<State>> states(n + 1);
+    std::vector<std::unordered_map<uint32_t, uint32_t>> where(n + 1);
+    states[0].push_back({(uint32_t(lm::kBos) << 16) | lm::kBos, 0.0f, -1, -1, 0});
+    const float prior = float(cfg.prior);
+    for (size_t pos = 0; pos < n; ++pos) {
+        auto& here = states[pos];
+        if (here.empty() || edges[pos].empty()) continue;
+        std::sort(here.begin(), here.end(), [](const State& a, const State& b) { return a.score > b.score; });
+        if (here.size() > cfg.beam) here.resize(cfg.beam);
+        for (size_t s = 0; s < here.size(); ++s) {
+            const State state = here[s];
+            for (const Edge& edge : edges[pos]) {
+                wchar_t h1 = wchar_t(state.context >> 16), h2 = wchar_t(state.context & 0xffff);
+                float score = state.score + prior * edge.prior;
+                const wchar_t* word = index.words.data() + index.word_at[edge.entry];
+                for (uint16_t k = 0; k < index.word_len[edge.entry]; ++k) {
+                    score += lm::logp(h1, h2, word[k]);
+                    h1 = h2, h2 = word[k];
+                }
+                const uint32_t context = (uint32_t(uint16_t(h1)) << 16) | uint16_t(h2);
+                auto& there = states[edge.end];
+                auto [slot, fresh] = where[edge.end].try_emplace(context, uint32_t(there.size()));
+                if (fresh) {
+                    there.push_back({context, score, int32_t(pos), int32_t(s), edge.entry});
+                } else if (score > there[slot->second].score) {
+                    there[slot->second] = {context, score, int32_t(pos), int32_t(s), edge.entry};
+                }
+            }
+        }
+    }
+    if (states[n].empty()) return {};
+    const State* best = nullptr;
+    float best_score = 0.0f;
+    for (const State& state : states[n]) {
+        const float score = state.score + lm::logp(wchar_t(state.context >> 16), wchar_t(state.context & 0xffff), lm::kEos);
+        if (!best || score > best_score) best = &state, best_score = score;
+    }
+    std::vector<uint32_t> path;
+    for (const State* at = best; at && at->from_pos >= 0; at = &states[size_t(at->from_pos)][size_t(at->from_at)])
+        path.push_back(at->entry);
+    std::wstring sentence;
+    for (auto it = path.rbegin(); it != path.rend(); ++it)
+        sentence.append(index.words.data() + index.word_at[*it], index.word_len[*it]);
+    return sentence;
 }
 
 // 兼容旧用法：只要一条就用 N-best 的第一条。
@@ -1197,15 +1554,17 @@ static bool only_o_i_swapped(const std::string& a, const std::string& b) {
 // schema 里 n<->l 已经去掉，剩下的平翘舌模糊音仍会带进别的词，靠这个档位压到后面。
 static int spelling_tier(const SegIndex& index, const std::wstring& word, const std::string& code) {
     if (!index.ready.load(std::memory_order_acquire)) return 2;
-    const auto found = index.text_index.find(std::wstring_view(word));
-    if (found == index.text_index.end()) return 2;
-    const uint32_t entry = found->second;
-    const std::string_view spelled(index.keys.data() + index.key_at[entry], index.key_len[entry]);
-    if (spelled == code) return 0;
-    const std::string a(spelled), b(code);
-    if (fold_ng(a) == fold_ng(b)) return 1;
-    if (only_o_i_swapped(a, b)) return 1;
-    return 2;
+    // 多音字每个读音都看：「会」先登记的是 kuai（会计），只看第一条的话打 hui 时
+    // 它被当成「拼写不对」排到几十位后面。取各读音里最好的那一档。
+    int tier = 2;
+    index.text_index.each(std::wstring_view(word), [&](uint32_t entry) {
+        if (tier == 0) return;
+        const std::string_view spelled(index.keys.data() + index.key_at[entry], index.key_len[entry]);
+        if (spelled == code) { tier = 0; return; }
+        const std::string a(spelled), b(code);
+        if (fold_ng(a) == fold_ng(b) || only_o_i_swapped(a, b)) tier = 1;
+    });
+    return tier;
 }
 
 // 词条索引里拼写正好等于 spelled 的前几个词（按频次降序，order 已排好）。
@@ -1265,28 +1624,32 @@ static std::vector<uint32_t> typo_lookup(const SegIndex& index, const std::strin
 static bool phrase_ok(const SegIndex& index, const std::string& code, const std::wstring& word, bool combo) {
     if (combo) return true;
     if (!index.ready.load(std::memory_order_acquire)) return true;  // 索引还没建好，先放行
-    const auto found = index.text_index.find(std::wstring_view(word));
-    if (found == index.text_index.end()) return false;
-    const uint32_t entry = found->second;
-    const std::string_view spelled(index.keys.data() + index.key_at[entry], index.key_len[entry]);
-    if (spelled == code) return true;
-    // 简拼也算数：用户打「w」选了「我」、打「haish」选了「还是」，这些词表条目是
-    // 真学来的，不能用「拼写必须完全一致」把它们一棍子打死。
-    const auto syllables = split_syllables(index, std::string(spelled));
-    if (syllables.empty()) return false;
-    std::string spaced;
-    for (const auto& syllable : syllables) {
-        if (!spaced.empty()) spaced += ' ';
-        spaced += syllable;
-    }
-    return abbreviated(spaced, code);
+    // 多音字的每个读音都算（会 hui / 会 kuai），对上任何一个就信。
+    bool ok = false;
+    index.text_index.each(std::wstring_view(word), [&](uint32_t entry) {
+        if (ok) return;
+        const std::string_view spelled(index.keys.data() + index.key_at[entry], index.key_len[entry]);
+        if (spelled == code) { ok = true; return; }
+        // 简拼也算数：用户打「w」选了「我」、打「haish」选了「还是」，这些词表条目是
+        // 真学来的，不能用「拼写必须完全一致」把它们一棍子打死。
+        const auto syllables = split_syllables(index, std::string(spelled));
+        if (syllables.empty()) return;
+        std::string spaced;
+        for (const auto& syllable : syllables) {
+            if (!spaced.empty()) spaced += ' ';
+            spaced += syllable;
+        }
+        ok = abbreviated(spaced, code);
+    });
+    return ok;
 }
 
 static uint32_t freq_of_word(const SegIndex& index, const std::wstring& word) {
     if (!index.ready.load(std::memory_order_acquire)) return 0;
-    const auto found = index.text_index.find(std::wstring_view(word));
-    if (found == index.text_index.end()) return 0;
-    return index.freq[found->second];
+    // 多音字取最常用的那个读音的频次（会 hui 20 万，会 kuai 才 44）。
+    uint32_t best = 0;
+    index.text_index.each(std::wstring_view(word), [&](uint32_t entry) { best = std::max(best, index.freq[entry]); });
+    return best;
 }
 
 // 用户一字一字自己选出来的组合（张 + 祈 + 雪）：给第一位。
@@ -1332,7 +1695,8 @@ static void merge_latin(const std::string& code, std::vector<Choice>& result) {
     while (result.size() > 90) result.pop_back();
 }
 
-std::vector<Choice> candidates(const std::string& raw, bool personalized) {
+static std::vector<Choice> build_candidates(const std::string& raw, bool personalized, bool complete, bool* truncated) {
+    if (truncated) *truncated = false;
     using Match = std::tuple<int, double, std::wstring>;
     std::vector<Match> matches;
     std::vector<Choice> result;
@@ -1343,9 +1707,19 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
     });
     if (code.empty() || code.size() > 32 || !legal)
         return result;
-    HKEY key = nullptr;
-    if (personalized) RegOpenKeyExW(HKEY_CURRENT_USER, profile, 0, KEY_QUERY_VALUE, &key);
-    auto rich = rime_choices(code);
+    const bool single = code.size() == 1 || pinyin_syllables(code) == 1;
+    const auto too_long = [single](const Choice& candidate) {
+        if (!single || candidate.word.size() <= 1) return false;
+        return candidate.word.size() != 2 || candidate.word[0] < 0xd800 || candidate.word[0] > 0xdbff
+            || candidate.word[1] < 0xdc00 || candidate.word[1] > 0xdfff;
+    };
+    const HKEY key = personalized ? frequency_key() : nullptr;
+    // complete=false 是打字时的快速路径：Rime 只算第一页（kRimePage 条），翻页时
+    // 调用方再用 candidates() 取满。前几页的排序只看到前 20 条 Rime 候选。
+    bool more = false;
+    auto rich = complete ? rime_choices(code) : rime_choices(code, kRimePage, &more);
+    if (truncated) *truncated = more;
+    std::erase_if(rich, too_long);
     refresh_phrases();
     if (!rich.empty()) {
         auto present = [&result](const std::wstring& word) {
@@ -1368,6 +1742,7 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
         //    但先按「拼写差多远」分三档铺开：完全一致 → 少一个 g / o+i 打错 → 其余。
         //    这样 lan 里模糊音换来的「男(nan)」不会挤在真正读 lan 的「蓝」前面。
         const SegIndex& spelling = seg_index();
+        size_t typo_rows = 0;   // 纠错换上来的行（zhenque → 正确）：有它们时整句模型不插队
         {
             std::vector<Choice> tiers[3];
             for (auto& choice : whole) tiers[spelling_tier(spelling, choice.word, code)].push_back(std::move(choice));
@@ -1384,6 +1759,7 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
                     if (std::any_of(result.begin(), result.end(), [&word](const Choice& c) { return c.word == word; })) continue;
                     if (result.size() >= 90) break;
                     result.push_back(Choice{word, {}, -1});
+                    ++typo_rows;
                 }
             }
             for (auto& group : tiers) {
@@ -1439,6 +1815,7 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
                                  score_text(index, paths[q].text).single_ratio);
             }
             if (!paths.empty() && !present(paths.front().text) &&
+                paths.front().weakest >= kSegmentMinWordFreq &&
                 score_text(index, paths.front().text).single_ratio <= 0.5) {
                 const long slot = std::min<long>(1, static_cast<long>(result.size()));
                 result.insert(result.begin() + slot, Choice{paths.front().text, {}, -1});
@@ -1490,6 +1867,19 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
                 }
             }
         }
+        // 3) 字级语言模型的整句首选：词图束搜索（lm_decode），结果放第 1 位。
+        //    评测比原来的首选好得多（212 → 239 / 312）。短输入（< 4 音节）交给 Rime 和词频，模型不插手。纠错行在场时不动——那时
+        //    拼音本身就不对，模型只会把错拼音硬凑成一句。自造词、组合等后面还会再顶到它前面。
+        if (typo_rows == 0 && lm_settings().on && syllables >= lm_settings().min_syllables) {
+            const std::wstring sentence = lm_decode(seg_index(), code);
+            if (!sentence.empty()) {
+                auto at = std::find_if(result.begin(), result.end(),
+                    [&sentence](const Choice& choice) { return choice.word == sentence; });
+                Choice row{sentence, {}, -1};
+                if (at != result.end()) row = std::move(*at), result.erase(at);
+                result.insert(result.begin(), std::move(row));
+            }
+        }
         // 4) 第 4 位起按上文搭配重排（三元优先，退到二元）：上一次上屏的词能接上谁，谁往前。
         const std::wstring prev1 = g_last_word;
         const std::wstring prev2 = g_prev_word;
@@ -1502,6 +1892,10 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
         std::vector<std::pair<double, const Phrase*>> hits;
         for (const auto& phrase : g_phrases) {
             if (phrase.code != code) continue;
+            // 基础词表的普通条目不进"置顶"这一档：以前它和自造词一视同仁，
+            // anjian 永远是「案件」、beijing 永远是「北京」，Rime 的排序被整表压掉。
+            // 它们只通过上面第 2 步（排得太后的提到第 3 位）起作用。
+            if (phrase.base && phrase.weight < kBasePinWeight) continue;
             // 编码完全对上的自造词不再拿字数去卡：用户自己写的词表里，
             // 「测试词表 / niceshi」这种词和拼音音节数本来就对不齐。
             hits.emplace_back(-phrase.weight, &phrase);
@@ -1567,20 +1961,24 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
         // 以前这里插在最前面，于是学词越攒越多之后，打 nihao 首位冒出来的是
         // 「你好我就饿得」这种整句——用户看到的「词库诡异」就是这么来的。
         // 前缀只是"可能还想要"，排在所有吃得下整串的候选后面才对。
-        int prefix_slot = 0;
         for (const auto& phrase : g_phrases) {
+            if (single) break;
             if (phrase.code.size() <= code.size()) continue;
             if (!phrase.code.starts_with(code)) continue;
+            // 前缀必须落在音节边界上：打 qi 不该补出 qiang（墙），
+            // 打 nih 才该补出 nihao。以前这里只比字符前缀，单音节输入
+            // 会被一堆不相干的词塞满，就是"打个 qi 全是别的词"的来源。
+            const auto bounds = syllable_boundaries(phrase.code);
+            if (std::find(bounds.begin(), bounds.end(), code.size()) == bounds.end()) continue;
             if (present(phrase.word)) continue;
-            // 负数索引会被上面的 -100 分组当成"亲手写的词"提到最前，所以这里
-            // 用 -90 起步：仍然是"直接就是这个词"，但不会被顶到第一屏。
-            result.push_back({phrase.word, {}, -90 - prefix_slot++});
+            // Prefix suggestions should not enter the exact custom phrase tier.
+            result.push_back({phrase.word, {}, -1});
             if (result.size() == 90) break;
         }
-        if (key) RegCloseKey(key);
         merge_latin(code, result);
         name_candidates(code, result);
         promote_combo(code, syllables, result);   // 用户亲手拼的组合永远第一
+        std::erase_if(result, too_long);
         // 自造词（索引 <= -100）最后再收一次到最前：promote_combo 之后谁也别想
         // 把它们挤下去——用户自己写进词表的词，优先级高于任何自动推断。
         std::stable_partition(result.begin(), result.end(),
@@ -1615,7 +2013,6 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
         const double score = entry.frequency + 22.0 * std::log1p(frequency(key, entry.word));
         matches.emplace_back(tier, -score, entry.word);
     }
-    if (key) RegCloseKey(key);
     std::sort(matches.begin(), matches.end());
     for (const auto& match : matches) {
         result.push_back({std::get<2>(match), {}, -1});
@@ -1624,7 +2021,16 @@ std::vector<Choice> candidates(const std::string& raw, bool personalized) {
     merge_latin(code, result);
     name_candidates(code, result);
     promote_combo(code, syllable_count(code), result);
+    std::erase_if(result, too_long);
     return result;
+}
+
+std::vector<Choice> candidates(const std::string& raw, bool personalized) {
+    return build_candidates(raw, personalized, true, nullptr);
+}
+
+std::vector<Choice> quick_candidates(const std::string& raw, bool& truncated, bool personalized) {
+    return build_candidates(raw, personalized, false, &truncated);
 }
 
 Resolution commit(const std::string& raw, const Choice& choice) {
@@ -1637,12 +2043,21 @@ Resolution commit(const std::string& raw, const Choice& choice) {
 
 size_t user_phrases() {
     refresh_phrases();
-    return g_phrases.size();
+    return g_user.size();
+}
+
+size_t base_phrases() {
+    refresh_phrases();
+    return g_base.size();
 }
 
 bool reload_user_phrases() {
     g_phrases_loaded = false;
+    g_base_loaded = false;
     g_phrases_stamp = {};
+    g_base_stamp = {};
+    g_phrases.clear();
+    g_phrases_checked = 0;
     refresh_phrases();
     return true;
 }
@@ -1767,7 +2182,7 @@ bool record_phrase(const std::string& code, const std::wstring& word, bool combo
         output.write(body.data(), static_cast<std::streamsize>(body.size()));
         written = static_cast<bool>(output);
     }
-    if (written) g_phrases_loaded = false;   // 下一条候选立刻重读
+    if (written) g_phrases_loaded = false, g_phrases_checked = 0;   // 下一条候选立刻重读
     if (mutex) {
         ReleaseMutex(mutex);
         CloseHandle(mutex);

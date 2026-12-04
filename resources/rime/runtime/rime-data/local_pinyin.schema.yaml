@@ -51,6 +51,8 @@ speller:
     - derive/^z/zh/
     - derive/^c/ch/
     - derive/^s/sh/
+    # Adjacent-key typo for wo. Match a whole syllable so other spellings survive.
+    - derive/^wo$/wi/
     # The nasal fuzzy pairs are deliberately absent: rime composes derive rules
     # on the spelled dictionary form, so n/ng plus s/sh turn 算 (suan) into
     # shuang and 双 loses its own keys to a more frequent neighbour.
@@ -60,7 +62,9 @@ translator:
   enable_completion: false
   enable_user_dict: false
 menu:
-  page_size: 50
+  # 每页 20 条：打字时 engine 只取第一页（每键省约 35 µs），翻页时再按页补到 50 条。
+  # 改这个数要同步 App/src/rime_backend.h 里的 kRimePage。
+  page_size: 20
 
 traditional:
   opencc_config: s2t.json

@@ -40,6 +40,8 @@ public:
     InkScene& operator=(const InkScene&) = delete;
 
     void reset();
+    // 激活后空闲时调用：把第一帧的一次性初始化提前做掉。
+    void warm_up(const InkView& view);
     void commit(ULONGLONG now, RECT box, const std::wstring& word, bool closing);
     void close(ULONGLONG now);
     bool closing() const { return close_start_ != 0; }

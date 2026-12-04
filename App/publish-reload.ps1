@@ -10,7 +10,7 @@ $reload = Join-Path (Split-Path -Parent $launcher) 'reload'
 $version = [Guid]::NewGuid().ToString('N')
 $package = Join-Path $reload $version
 New-Item -ItemType Directory -Path $package | Out-Null
-foreach ($name in @('LocalPinyin.dll', 'rime.dll', 'rime-data', 'LICENSE-librime.txt', 'version-info.txt')) {
+foreach ($name in @('LocalPinyin.dll', 'rime.dll', 'rime-data', 'base-phrases.txt', 'LICENSE-librime.txt', 'version-info.txt')) {
     Copy-Item -LiteralPath (Join-Path $build $name) -Destination $package -Recurse
 }
 

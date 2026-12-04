@@ -22,6 +22,11 @@ static std::string narrow(const std::wstring& text) {
 }
 
 int main(int argc, char** argv) {
+    // 先等后台词条索引建好：第一次调用拿到的是降级结果（没有纠错），会误导判断。
+    if (argc > 1) {
+        (void)pinyin::candidates(argv[1]);
+        if (!pinyin::lexicon_ready(5000)) std::printf("(warning: lexicon index not ready)\n");
+    }
     for (int i = 1; i < argc; ++i) {
         const std::string code = argv[i];
         const auto rows = pinyin::candidates(code);

@@ -5,6 +5,9 @@
 #include <atomic>
 #include <filesystem>
 #include <mutex>
+#include <string>
+#include <vector>
+#include <cstdio>
 #include "rime_api.h"
 
 namespace pinyin {
@@ -32,6 +35,51 @@ void append_unique(std::vector<Choice>& words, std::wstring word, std::wstring h
     for (const auto& existing : words)
         if (existing.word == word) return;
     words.push_back({std::move(word), std::move(hint), index});
+}
+
+// 部署指纹：rime-data（含 opencc/）里每个文件的「名字 + 大小 + 修改时间」。
+// Rime 的 maintenance 每次进程启动都要重新校验整份词典（14 万条，约 19 ms），
+// 而这份数据只有升级时才变。指纹没变、编译产物也都在，就跳过它。
+std::string deploy_fingerprint(const fs::path& data) {
+    std::vector<std::string> rows;
+    std::error_code error;
+    for (const fs::path& dir : {data, data / L"opencc"}) {
+        for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+            std::error_code ignored;
+            if (!it->is_regular_file(ignored)) continue;
+            const auto size = it->file_size(ignored);
+            const auto stamp = it->last_write_time(ignored).time_since_epoch().count();
+            rows.push_back(utf8(it->path().lexically_relative(data)) + '|' + std::to_string(size) + '|' +
+                           std::to_string(stamp));
+        }
+        error.clear();
+    }
+    std::sort(rows.begin(), rows.end());
+    std::string out = "openime-deploy-v1;";
+    for (const auto& row : rows) out += row + ';';
+    return out;
+}
+
+std::string read_small_file(const fs::path& path) {
+    std::string body;
+    if (FILE* file = _wfopen(path.c_str(), L"rb")) {
+        char buffer[4096];
+        size_t got;
+        while ((got = fread(buffer, 1, sizeof(buffer), file)) > 0 && body.size() < (1 << 20)) body.append(buffer, got);
+        fclose(file);
+    }
+    return body;
+}
+
+void write_small_file(const fs::path& path, const std::string& body) {
+    // 先写临时文件再改名：几个进程同时启动时谁也读不到写了一半的指纹。
+    const fs::path temp = path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    if (FILE* file = _wfopen(temp.c_str(), L"wb")) {
+        const bool ok = fwrite(body.data(), 1, body.size(), file) == body.size();
+        fclose(file);
+        if (ok && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+        DeleteFileW(temp.c_str());
+    }
 }
 
 fs::path module_directory() {
@@ -91,23 +139,50 @@ public:
         traits.user_data_dir = user_path.c_str();
         traits.app_name = "rime.xiang-local-pinyin";
         traits.min_log_level = 3;
-        traits.log_dir = user_path.c_str();
+        // 空串 = 不写日志文件。min_log_level 是 3（只记 FATAL），以前每个进程启动照样建
+        // 4 个空日志文件，用户目录里攒了上百个 0 字节文件，还白花建文件的时间。
+        traits.log_dir = "";
         api->setup(&traits);
         api->initialize(&traits);
         // Deploy before opening a session: without this the runtime happily
         // uses whatever compiled artifacts shipped in build/, so方案改动
         // (page size, fuzzy spelling, filters) silently never take effect.
-        if (RIME_API_AVAILABLE(api, start_maintenance) && RIME_API_AVAILABLE(api, join_maintenance_thread))
-            api->start_maintenance(True) ? api->join_maintenance_thread() : void();
-        session_ = api->create_session();
-        if (!session_ || !api->select_schema(session_, "local_pinyin")) return;
+        // 指纹没变、上次部署的产物也都在：跳过 maintenance（每个进程启动省约 19 ms）。
+        // 万一跳过之后方案加载失败（产物被删、版本不匹配），退回完整部署再试一次。
+        const fs::path stamp_file = user / L"openime-deploy.stamp";
+        const std::string fingerprint = deploy_fingerprint(data);
+        const fs::path staged = user / L"build";
+        const bool deployed = read_small_file(stamp_file) == fingerprint &&
+                              fs::is_regular_file(staged / L"local_pinyin.schema.yaml", error) &&
+                              fs::is_regular_file(staged / L"pinyin_simp.table.bin", error) &&
+                              fs::is_regular_file(staged / L"pinyin_simp.prism.bin", error);
+        const auto maintain = [&] {
+            if (!RIME_API_AVAILABLE(api, start_maintenance) || !RIME_API_AVAILABLE(api, join_maintenance_thread)) return;
+            if (api->start_maintenance(True)) api->join_maintenance_thread();
+            write_small_file(stamp_file, fingerprint);
+        };
+        if (!deployed) maintain();
+        const auto open = [&] {
+            session_ = api->create_session();
+            return session_ && api->select_schema(session_, "local_pinyin");
+        };
+        if (!open()) {
+            if (!deployed) return;          // 刚完整部署过还打不开，再试也没用
+            if (session_) api->destroy_session(session_), session_ = 0;
+            maintain();
+            if (!open()) return;
+        }
         api_ = api;
     }
 
     bool started() const { return started_; }
 
-    std::vector<Choice> choices(const std::string& input) {
+    // 取 Rime 菜单里的前 want 条（绝对序号 0..want-1）。方案里一页是 kRimePage 条：
+    // 每页都要 Rime 现算候选，打字时只取第一页，翻页时才把后面几页补上。
+    // select_candidate 用的是绝对序号，所以跨页拿到的 index 照样能直接上屏。
+    std::vector<Choice> choices(const std::string& input, size_t want, bool* more) {
         std::vector<Choice> result;
+        if (more) *more = false;
         if (!api_) return result;
         const std::scoped_lock lock(mutex_);
         api_->clear_composition(session_);
@@ -117,13 +192,28 @@ public:
         // The preview is rime's conversion of everything typed; the menu alone
         // is segmented, so the whole phrase gets its own row on top.
         append_unique(result, wide(context.commit_text_preview), {}, -1);
-        const int count = context.menu.candidates ? context.menu.num_candidates : 0;
-        for (int i = 0; i < count && result.size() < 90; ++i) {
-            const auto& candidate = context.menu.candidates[i];
-            append_unique(result, wide(candidate.text),
-                candidate.comment ? wide(candidate.comment) : std::wstring{}, i);
+        size_t taken = 0;
+        while (true) {
+            const int count = context.menu.candidates ? context.menu.num_candidates : 0;
+            const int base = context.menu.page_no * context.menu.page_size;
+            int i = 0;
+            for (; i < count && taken < want && result.size() < 90; ++i, ++taken) {
+                const auto& candidate = context.menu.candidates[i];
+                append_unique(result, wide(candidate.text),
+                    candidate.comment ? wide(candidate.comment) : std::wstring{}, base + i);
+            }
+            const bool last = context.menu.is_last_page || count == 0;
+            api_->free_context(&context);
+            if (taken >= want || last || result.size() >= 90) {
+                // 还有没取的：这一页没取完，或者后面还有页。
+                if (more) *more = i < count || !last;
+                break;
+            }
+            const bool paged = RIME_API_AVAILABLE(api_, change_page) ? api_->change_page(session_, False)
+                                                                     : api_->process_key(session_, 0xff56, 0);
+            RIME_STRUCT_CLEAR(context);
+            if (!paged || !api_->get_context(session_, &context)) break;
         }
-        api_->free_context(&context);
         // 候选里偶尔会有一条和整句预览一模一样的词（rime 的首个 candidate 常常就是
         // 它自己的 commit_text_preview），留着会让两行指向同一个 index。
         std::vector<Choice> unique;
@@ -252,7 +342,11 @@ bool rime_get_option(const std::string& name) {
 }
 
 std::vector<Choice> rime_choices(const std::string& code) {
-    return runtime().choices(code);
+    return runtime().choices(code, kRimeFull, nullptr);
+}
+
+std::vector<Choice> rime_choices(const std::string& code, size_t want, bool* more) {
+    return runtime().choices(code, want, more);
 }
 
 std::vector<std::wstring> rime_preview(const std::string& code, size_t limit) {
