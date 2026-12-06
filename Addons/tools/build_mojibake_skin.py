@@ -1,4 +1,4 @@
-"""锟斤拷 · MOJIBAKE CITY 皮肤生成器（赛博朋克）。
+"""离析 · MOJIBAKE CITY 皮肤生成器（赛博朋克）。
 
 一座靠坏掉的编码运转的城市。每个中国程序员都认识「锟斤拷」「烫烫烫」「屯屯屯」——
 它们是 UTF-8 / GBK 互相读错时留下的尸体。输入法的本职就是编码，所以这块皮肤里：
@@ -235,7 +235,7 @@ assert len(layers) <= 64, len(layers)
 
 skin = {
     "version": 3,
-    "name": "锟斤拷",
+    "name": "离析",
     "modules": "border stars orbit mist seam press embers seal patrol scanlines glitch decode",
     "fade_ms": 0,
     "border_reveal_ms": 900,
@@ -252,6 +252,9 @@ skin = {
     "glow_b": hexc(CYAN),
     "glow_c": hexc(AMBER),
     "glow_hot": hexc(WHITE),
+    # 单形态：浅色那套整体对齐深色。这个皮肤靠一张城市夜景 PNG 撑画面，
+    # 两套配色只差边框红/青，切明暗几乎看不出变化，留着只会误导用户，
+    # 所以干脆做成单形态（gap = 0，面板上不标「双」）。
     # 深色：警报红
     "dark_background": "#0A0507",
     "dark_border": hexc(RED),
@@ -261,22 +264,22 @@ skin = {
     "dark_selected_background": "#4C0A14",
     "dark_badge_background": "#1C0B0F",
     "dark_badge_text": hexc(RED),
-    # 浅色：冷钢（引擎是「亮度即透明度」，浅色主题也得暗底亮字）
-    "light_background": "#0B0F14",
-    "light_border": hexc(CYAN),
-    "light_text": "#F4F6FF",
-    "light_muted_text": "#FF8A95",
+    # 浅色：与深色完全一致（单形态）
+    "light_background": "#0A0507",
+    "light_border": hexc(RED),
+    "light_text": "#F4F1F1",
+    "light_muted_text": "#7FF3F5",
     "light_selected_text": "#FFFFFF",
-    "light_selected_background": "#5A0C18",
-    "light_badge_background": "#121C24",
-    "light_badge_text": hexc(CYAN),
+    "light_selected_background": "#4C0A14",
+    "light_badge_background": "#1C0B0F",
+    "light_badge_text": hexc(RED),
     "layer_count": len(layers),
     "image_png": base64.b64encode(png).decode(),
 }
 for i, layer in enumerate(layers):
     skin[f"layer_{i}"] = layer
 
-out = ROOT / "skins" / "锟斤拷.openime-skin"
+out = ROOT / "skins" / "离析.openime-skin"
 out.write_text(json.dumps(skin, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 print(f"layers: {len(layers)}  skin: {out.stat().st_size / 1024:.1f} KiB  png: {len(png) / 1024:.1f} KiB")
 print("夜市 →", mojibake("夜市"), "| 公共交通 →", mojibake("公共交通"))

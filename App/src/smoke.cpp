@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include "shuangpin.h"
+#include "skin_file.h"
 #include "version.h"
 #include "rime_backend.h"
 #include <windows.h>
@@ -137,6 +138,37 @@ void test_tsf() {
 }
 }
 
+void test_skin() {
+    // 「双形态」判定：两套配色差得明显才算双形态，差几个色号就是单形态。
+    // 设置面板（skin_file.h）读原文、引擎（CandidateSkin::dual）读解析后的调色板，
+    // 规则必须一致，这里用皮肤原文钉住行为，防止有人把阈值改松。
+    const std::string same =
+        R"({"light_background": "#1C222D", "dark_background": "#1C222D",)"
+        R"( "light_text": "#FFFFFF", "dark_text": "#FFFFFF"})";
+    require(!openime::skin_file::dual(same), "identical palettes are single form");
+    require(openime::skin_file::gap(same) == 0, "identical palettes have zero gap");
+
+    // 差 10 个色号人眼看不出来，仍然是单形态。
+    const std::string slight =
+        R"({"light_background": "#101010", "dark_background": "#1A1A1A",)"
+        R"( "light_text": "#FFFFFF", "dark_text": "#F0F0F0"})";
+    require(!openime::skin_file::dual(slight), "10 level difference stays single form");
+
+    // 薄荷那套实测 227，钉住数字，顺便防止解析跑偏。
+    const std::string apart =
+        R"({"light_background": "#F8FCFA", "dark_background": "#1C222D",)"
+        R"( "light_text": "#1B2838", "dark_text": "#E7EEF8"})";
+    require(openime::skin_file::dual(apart), "real palettes are dual form");
+    require(openime::skin_file::gap(apart) == 227, "gap matches the mint skin numbers");
+
+    // 三字符颜色也要能解析，否则作者用 #abc 时会被误判成单形态。
+    require(openime::skin_file::gap(R"({"light_background": "#fff", "dark_background": "#000"})") == 255,
+        "short hex expands");
+
+    // 只有浅色一套时按单形态处理，不抛异常。
+    require(!openime::skin_file::dual(R"({"light_background": "#FFFFFF"})"), "missing dark keys stay single form");
+}
+
 int main(int argc, char** argv) {
     try {
         // The suite owns its own switch, but a previous run may have left it
@@ -214,6 +246,7 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--verify-learning") {
             first("shijian", L"事件", true);
         } else {
+            test_skin();
             first("nihao", L"你好");
             first("nh", L"你好");
             first("zhongg", L"中国");

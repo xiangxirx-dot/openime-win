@@ -33730,7 +33730,7 @@ sort: by_weight
 讲台	jiang tai	410
 讲坛	jiang tan	189
 讲堂	jiang tang	112
-江南	jiang nan	2742
+江南	jiang nan	3000
 江宁	jiang ning	266
 将来	jiang lai	6142
 讲理	jiang li	266
@@ -36253,7 +36253,7 @@ sort: by_weight
 学派	xue pai	333
 血拼	xue pin	150
 血脉	xue mai	403
-雪梅	xue mei	129
+雪梅	xue mei	3000
 学妹	xue mei	235
 学名	xue ming	115
 学法	xue fa	122
@@ -37233,7 +37233,7 @@ sort: by_weight
 消沉	xiao chen	216
 小陈	xiao chen	364
 小城	xiao cheng	473
-小池	xiao chi	124
+小池	xiao chi	3000
 小吃	xiao chi	890
 小丑	xiao chou	411
 小虫	xiao chong	340
@@ -40791,7 +40791,7 @@ sort: by_weight
 肠胃	chang wei	562
 常务	chang wu	844
 长安	chang an	1265
-嫦娥	chang e	750
+嫦娥	chang e	3000
 朝拜	chao bai	117
 超薄	chao bao	379
 抄表	chao biao	110
@@ -48490,7 +48490,7 @@ sort: by_weight
 音节	yin jie	183
 引进	yin jin	3863
 阴茎	yin jing	988
-饮酒	yin jiu	619
+饮酒	yin jiu	3000
 隐居	yin ju	278
 阴气	yin qi	114
 因其	yin qi	724
@@ -49032,7 +49032,7 @@ sort: by_weight
 又因	you yin	151
 诱因	you yin	224
 幽幽	you you	476
-悠悠	you you	936
+悠悠	you you	3000
 又有	you you	4988
 又用	you yong	164
 有用	you yong	2564
@@ -50368,7 +50368,7 @@ sort: by_weight
 误读	wu du	162
 无毒	wu du	245
 舞台	wu tai	3398
-无题	wu ti	116
+无题	wu ti	3000
 物体	wu ti	1440
 五天	wu tian	521
 五条	wu tiao	173
@@ -54146,7 +54146,7 @@ sort: by_weight
 黄老师	huang lao shi	131
 黄光裕	huang guang yu	157
 黄褐斑	huang he ban	111
-黄鹤楼	huang he lou	150
+黄鹤楼	huang he lou	3000
 黄家驹	huang jia ju	152
 黄健翔	huang jian xiang	675
 黄金甲	huang jin jia	305
@@ -80703,7 +80703,7 @@ sort: by_weight
 夔门	kui men	99
 夕照	xi zhao	115
 夕阳红	xi yang hong	99
-夕阳西下	xi yang xi xia	116
+夕阳西下	xi yang xi xia	3000
 外乡	wai xiang	102
 外乡人	wai xiang ren	134
 外事委员会	wai shi wei yuan hui	326
@@ -81319,7 +81319,7 @@ sort: by_weight
 大气物理	da qi wu li	112
 大气磅礴	da qi pang bo	102
 大水法	da shui fa	101
-大江东去	da jiang dong qu	107
+大江东去	da jiang dong qu	8000
 大江健三郎	da jiang jian san lang	98
 大汶口	da wen kou	123
 大沙河	da sha he	99
@@ -91676,7 +91676,7 @@ sort: by_weight
 曲高和寡	qu gao he gua	98
 曲麻莱县	qu ma lai xian	95
 曳光弹	ye guang dan	117
-更上一层楼	geng shang yi ceng lou	133
+更上一层楼	geng shang yi ceng lou	11000
 更上层楼	geng shang ceng lou	96
 更其	geng qi	100
 更动	geng dong	99
@@ -103584,7 +103584,7 @@ sort: by_weight
 络腮胡子	luo sai hu zi	144
 绝代佳人	jue dai jia ren	97
 绝口	jue kou	163
-绝句	jue ju	187
+绝句	jue ju	3000
 绝后	jue hou	121
 绝命诗	jue ming shi	106
 绝品	jue pin	102
@@ -211920,3 +211920,685 @@ sort: by_weight
 帧率低	zhen lv di	12000
 帧率高	zhen lv gao	12000
 锁帧	suo zhen	9600
+
+床前明月光	chuang qian ming yue guang	11000
+疑是地上霜	yi shi di shang shuang	11000
+举头望明月	ju tou wang ming yue	11000
+低头思故乡	di tou si gu xiang	11000
+春眠不觉晓	chun mian bu jue xiao	11000
+处处闻啼鸟	chu chu wen ti niao	11000
+夜来风雨声	ye lai feng yu sheng	11000
+花落知多少	hua luo zhi duo shao	11000
+白日依山尽	bai ri yi shan jin	11000
+黄河入海流	huang he ru hai liu	11000
+欲穷千里目	yu qiong qian li mu	11000
+红豆生南国	hong dou sheng nan guo	11000
+春来发几枝	chun lai fa ji zhi	11000
+愿君多采撷	yuan jun duo cai xie	11000
+此物最相思	ci wu zui xiang si	11000
+海内存知己	hai nei cun zhi ji	11000
+天涯若比邻	tian ya ruo bi lin	11000
+无为在歧路	wu wei zai qi lu	11000
+儿女共沾巾	er nv gong zhan jin	11000
+国破山河在	guo po shan he zai	11000
+城春草木深	cheng chun cao mu shen	11000
+感时花溅泪	gan shi hua jian lei	11000
+恨别鸟惊心	hen bie niao jing xin	11000
+烽火连三月	feng huo lian san yue	11000
+家书抵万金	jia shu di wan jin	11000
+白头搔更短	bai tou sao geng duan	11000
+浑欲不胜簪	hun yu bu sheng zan	11000
+空山不见人	kong shan bu jian ren	11000
+但闻人语响	dan wen ren yu xiang	11000
+返景入深林	fan jing ru shen lin	11000
+复照青苔上	fu zhao qing tai shang	11000
+独坐幽篁里	du zuo you huang li	11000
+弹琴复长啸	tan qin fu chang xiao	11000
+深林人不知	shen lin ren bu zhi	11000
+明月来相照	ming yue lai xiang zhao	11000
+松下问童子	song xia wen tong zi	11000
+言师采药去	yan shi cai yao qu	11000
+只在此山中	zhi zai ci shan zhong	11000
+云深不知处	yun shen bu zhi chu	11000
+千山鸟飞绝	qian shan niao fei jue	11000
+万径人踪灭	wan jing ren zong mie	11000
+孤舟蓑笠翁	gu zhou suo li weng	11000
+独钓寒江雪	du diao han jiang xue	11000
+锄禾日当午	chu he ri dang wu	11000
+汗滴禾下土	han di he xia tu	11000
+谁知盘中餐	shui zhi pan zhong can	11000
+粒粒皆辛苦	li li jie xin ku	11000
+离离原上草	li li yuan shang cao	11000
+一岁一枯荣	yi sui yi ku rong	11000
+野火烧不尽	ye huo shao bu jin	11000
+春风吹又生	chun feng chui you sheng	11000
+远芳侵古道	yuan fang qin gu dao	11000
+晴翠接荒城	qing cui jie huang cheng	11000
+又送王孙去	you song wang sun qu	11000
+萋萋满别情	qi qi man bie qing	11000
+日照香炉生紫烟	ri zhao xiang lu sheng zi yan	11000
+遥看瀑布挂前川	yao kan pu bu gua qian chuan	11000
+飞流直下三千尺	fei liu zhi xia san qian chi	11000
+疑是银河落九天	yi shi yin he luo jiu tian	11000
+众鸟高飞尽	zhong niao gao fei jin	11000
+孤云独去闲	gu yun du qu xian	11000
+相看两不厌	xiang kan liang bu yan	11000
+只有敬亭山	zhi you jing ting shan	11000
+故人西辞黄鹤楼	gu ren xi ci huang he lou	11000
+烟花三月下扬州	yan hua san yue xia yang zhou	11000
+孤帆远影碧空尽	gu fan yuan ying bi kong jin	11000
+唯见长江天际流	wei jian chang jiang tian ji liu	11000
+朝辞白帝彩云间	zhao ci bai di cai yun jian	11000
+千里江陵一日还	qian li jiang ling yi ri huan	11000
+两岸猿声啼不住	liang an yuan sheng ti bu zhu	11000
+轻舟已过万重山	qing zhou yi guo wan chong shan	11000
+月落乌啼霜满天	yue luo wu ti shuang man tian	11000
+江枫渔火对愁眠	jiang feng yu huo dui chou mian	11000
+姑苏城外寒山寺	gu su cheng wai han shan si	11000
+夜半钟声到客船	ye ban zhong sheng dao ke chuan	11000
+好雨知时节	hao yu zhi shi jie	11000
+当春乃发生	dang chun nai fa sheng	11000
+随风潜入夜	sui feng qian ru ye	11000
+润物细无声	run wu xi wu sheng	11000
+野径云俱黑	ye jing yun ju hei	11000
+江船火独明	jiang chuan huo du ming	11000
+晓看红湿处	xiao kan hong shi chu	11000
+花重锦官城	hua zhong jin guan cheng	11000
+两个黄鹂鸣翠柳	liang ge huang li ming cui liu	11000
+一行白鹭上青天	yi hang bai lu shang qing tian	11000
+窗含西岭千秋雪	chuang han xi ling qian qiu xue	11000
+门泊东吴万里船	men bo dong wu wan li chuan	11000
+竹外桃花三两枝	zhu wai tao hua san liang zhi	11000
+春江水暖鸭先知	chun jiang shui nuan ya xian zhi	11000
+落霞与孤鹜齐飞	luo xia yu gu wu qi fei	11000
+秋水共长天一色	qiu shui gong chang tian yi se	11000
+会当凌绝顶	hui dang ling jue ding	11000
+一览众山小	yi lan zhong shan xiao	11000
+东风夜放花千树	dong feng ye fang hua qian shu	11000
+蓦然回首	mo ran hui shou	8000
+灯火阑珊处	deng huo lan shan chu	11000
+但愿人长久	dan yuan ren chang jiu	11000
+千里共婵娟	qian li gong chan juan	11000
+明月几时有	ming yue ji shi you	11000
+把酒问青天	ba jiu wen qing tian	11000
+不知天上宫阙	bu zhi tian shang gong que	11000
+今夕是何年	jin xi shi he nian	11000
+人生若只如初见	ren sheng ruo zhi ru chu jian	11000
+何事秋风悲画扇	he shi qiu feng bei hua shan	11000
+山重水复疑无路	shan chong shui fu yi wu lu	11000
+柳暗花明又一村	liu an hua ming you yi cun	11000
+衣带渐宽终不悔	yi dai jian kuan zhong bu hui	11000
+为伊消得人憔悴	wei yi xiao de ren qiao cui	11000
+曾经沧海难为水	ceng jing cang hai nan wei shui	11000
+除却巫山不是云	chu que wu shan bu shi yun	11000
+春蚕到死丝方尽	chun can dao si si fang jin	11000
+蜡炬成灰泪始干	la ju cheng hui lei shi gan	11000
+相见时难别亦难	xiang jian shi nan bie yi nan	11000
+东风无力百花残	dong feng wu li bai hua can	11000
+身无彩凤双飞翼	shen wu cai feng shuang fei yi	11000
+心有灵犀一点通	xin you ling xi yi dian tong	11000
+天街小雨润如酥	tian jie xiao yu run ru su	11000
+草色遥看近却无	cao se yao kan jin que wu	11000
+最是一年春好处	zui shi yi nian chun hao chu	11000
+绝胜烟柳满皇都	jue sheng yan liu man huang du	11000
+千锤万凿出深山	qian chui wan zao chu shen shan	11000
+烈火焚烧若等闲	lie huo fen shao ruo deng xian	11000
+粉骨碎身浑不怕	fen gu sui shen hun bu pa	11000
+要留清白在人间	yao liu qing bai zai ren jian	11000
+咬定青山不放松	yao ding qing shan bu fang song	11000
+立根原在破岩中	li gen yuan zai po yan zhong	11000
+千磨万击还坚劲	qian mo wan ji hai jian jin	11000
+任尔东西南北风	ren er dong xi nan bei feng	11000
+采菊东篱下	cai ju dong li xia	11000
+悠然见南山	you ran jian nan shan	11000
+山气日夕佳	shan qi ri xi jia	11000
+飞鸟相与还	fei niao xiang yu huan	11000
+此中有真意	ci zhong you zhen yi	11000
+欲辨已忘言	yu bian yi wang yan	11000
+结庐在人境	jie lu zai ren jing	11000
+而无车马喧	er wu che ma xuan	11000
+问君何能尔	wen jun he neng er	11000
+心远地自偏	xin yuan di zi pian	11000
+春风得意马蹄疾	chun feng de yi ma ti ji	11000
+一日看尽长安花	yi ri kan jin chang an hua	11000
+自古逢秋悲寂寥	zi gu feng qiu bei ji liao	11000
+我言秋日胜春朝	wo yan qiu ri sheng chun zhao	11000
+晴空一鹤排云上	qing kong yi he pai yun shang	11000
+便引诗情到碧霄	bian yin shi qing dao bi xiao	11000
+沉舟侧畔千帆过	chen zhou ce pan qian fan guo	11000
+病树前头万木春	bing shu qian tou wan mu chun	11000
+长风破浪会有时	chang feng po lang hui you shi	11000
+直挂云帆济沧海	zhi gua yun fan ji cang hai	11000
+天生我材必有用	tian sheng wo cai bi you yong	11000
+千金散尽还复来	qian jin san jin huan fu lai	11000
+俱怀逸兴壮思飞	ju huai yi xing zhuang si fei	11000
+欲上青天揽明月	yu shang qing tian lan ming yue	11000
+抽刀断水水更流	chou dao duan shui shui geng liu	11000
+举杯消愁愁更愁	ju bei xiao chou chou geng chou	11000
+人生得意须尽欢	ren sheng de yi xu jin huan	11000
+莫使金樽空对月	mo shi jin zun kong dui yue	11000
+独在异乡为异客	du zai yi xiang wei yi ke	11000
+每逢佳节倍思亲	mei feng jia jie bei si qin	11000
+遥知兄弟登高处	yao zhi xiong di deng gao chu	11000
+遍插茱萸少一人	bian cha zhu yu shao yi ren	11000
+清明时节雨纷纷	qing ming shi jie yu fen fen	11000
+路上行人欲断魂	lu shang xing ren yu duan hun	11000
+借问酒家何处有	jie wen jiu jia he chu you	11000
+牧童遥指杏花村	mu tong yao zhi xing hua cun	11000
+爆竹声中一岁除	bao zhu sheng zhong yi sui chu	11000
+春风送暖入屠苏	chun feng song nuan ru tu su	11000
+千门万户曈曈日	qian men wan hu tong tong ri	11000
+总把新桃换旧符	zong ba xin tao huan jiu fu	11000
+空山新雨后	kong shan xin yu hou	11000
+天气晚来秋	tian qi wan lai qiu	11000
+明月松间照	ming yue song jian zhao	11000
+清泉石上流	qing quan shi shang liu	11000
+竹喧归浣女	zhu xuan gui huan nv	11000
+莲动下渔舟	lian dong xia yu zhou	11000
+江流天地外	jiang liu tian di wai	11000
+山色有无中	shan se you wu zhong	11000
+大漠孤烟直	da mo gu yan zhi	11000
+长河落日圆	chang he luo ri yuan	11000
+渭城朝雨浥轻尘	wei cheng zhao yu yi qing chen	11000
+客舍青青柳色新	ke she qing qing liu se xin	11000
+劝君更尽一杯酒	quan jun geng jin yi bei jiu	11000
+西出阳关无故人	xi chu yang guan wu gu ren	11000
+黄河远上白云间	huang he yuan shang bai yun jian	11000
+一片孤城万仞山	yi pian gu cheng wan ren shan	11000
+羌笛何须怨杨柳	qiang di he xu yuan yang liu	11000
+春风不度玉门关	chun feng bu du yu men guan	11000
+秦时明月汉时关	qin shi ming yue han shi guan	11000
+万里长征人未还	wan li chang zheng ren wei huan	11000
+但使龙城飞将在	dan shi long cheng fei jiang zai	11000
+不教胡马度阴山	bu jiao hu ma du yin shan	11000
+葡萄美酒夜光杯	pu tao mei jiu ye guang bei	11000
+欲饮琵琶马上催	yu yin pi pa ma shang cui	11000
+醉卧沙场君莫笑	zui wo sha chang jun mo xiao	11000
+古来征战几人回	gu lai zheng zhan ji ren hui	11000
+寒雨连江夜入吴	han yu lian jiang ye ru wu	11000
+平明送客楚山孤	ping ming song ke chu shan gu	11000
+洛阳亲友如相问	luo yang qin you ru xiang wen	11000
+一片冰心在玉壶	yi pian bing xin zai yu hu	11000
+咏鹅	yong e	3200
+鹅鹅鹅	e e e	5000
+曲项向天歌	qu xiang xiang tian ge	11000
+白毛浮绿水	bai mao fu lv shui	11000
+红掌拨清波	hong zhang bo qing bo	11000
+江南可采莲	jiang nan ke cai lian	11000
+莲叶何田田	lian ye he tian tian	11000
+鱼戏莲叶间	yu xi lian ye jian	11000
+鱼戏莲叶东	yu xi lian ye dong	11000
+鱼戏莲叶西	yu xi lian ye xi	11000
+鱼戏莲叶南	yu xi lian ye nan	11000
+鱼戏莲叶北	yu xi lian ye bei	11000
+远看山有色	yuan kan shan you se	11000
+近听水无声	jin ting shui wu sheng	11000
+春去花还在	chun qu hua hai zai	11000
+人来鸟不惊	ren lai niao bu jing	11000
+池上	chi shang	3200
+小娃撑小艇	xiao wa cheng xiao ting	11000
+偷采白莲回	tou cai bai lian hui	11000
+不解藏踪迹	bu jie cang zong ji	11000
+浮萍一道开	fu ping yi dao kai	11000
+泉眼无声惜细流	quan yan wu sheng xi xi liu	11000
+树阴照水爱晴柔	shu yin zhao shui ai qing rou	11000
+小荷才露尖尖角	xiao he cai lu jian jian jiao	11000
+早有蜻蜓立上头	zao you qing ting li shang tou	11000
+赠汪伦	zeng wang lun	5000
+李白乘舟将欲行	li bai cheng zhou jiang yu xing	11000
+忽闻岸上踏歌声	hu wen an shang ta ge sheng	11000
+桃花潭水深千尺	tao hua tan shui shen qian chi	11000
+不及汪伦送我情	bu ji wang lun song wo qing	11000
+村居	cun ju	3200
+草长莺飞二月天	cao zhang ying fei er yue tian	11000
+拂堤杨柳醉春烟	fu di yang liu zui chun yan	11000
+儿童散学归来早	er tong san xue gui lai zao	11000
+忙趁东风放纸鸢	mang chen dong feng fang zhi yuan	11000
+咏柳	yong liu	3200
+碧玉妆成一树高	bi yu zhuang cheng yi shu gao	11000
+万条垂下绿丝绦	wan tiao chui xia lv si tao	11000
+不知细叶谁裁出	bu zhi xi ye shui cai chu	11000
+二月春风似剪刀	er yue chun feng si jian dao	11000
+赋得古原草送别	fu de gu yuan cao song bie	11000
+晓出净慈寺送林子方	xiao chu jing ci si song lin zi fang	12000
+毕竟西湖六月中	bi jing xi hu liu yue zhong	11000
+风光不与四时同	feng guang bu yu si shi tong	11000
+接天莲叶无穷碧	jie tian lian ye wu qiong bi	11000
+映日荷花别样红	ying ri he hua bie yang hong	11000
+迟日江山丽	chi ri jiang shan li	11000
+春风花草香	chun feng hua cao xiang	11000
+泥融飞燕子	ni rong fei yan zi	11000
+沙暖睡鸳鸯	sha nuan shui yuan yang	11000
+悯农其一	min nong qi yi	8000
+春种一粒粟	chun zhong yi li su	11000
+秋收万颗子	qiu shou wan ke zi	11000
+四海无闲田	si hai wu xian tian	11000
+农夫犹饿死	nong fu you e si	11000
+舟夜书所见	zhou ye shu suo jian	11000
+月黑见渔灯	yue hei jian yu deng	11000
+孤光一点萤	gu guang yi dian ying	11000
+微微风簇浪	wei wei feng cu lang	11000
+散作满河星	san zuo man he xing	11000
+夜宿山寺	ye su shan si	8000
+危楼高百尺	wei lou gao bai chi	11000
+手可摘星辰	shou ke zhai xing chen	11000
+不敢高声语	bu gan gao sheng yu	11000
+恐惊天上人	kong jing tian shang ren	11000
+敕勒歌	chi lei ge	5000
+敕勒川阴山下	chi le chuan yin shan xia	11000
+天似穹庐	tian si qiong lu	8000
+笼盖四野	long gai si ye	8000
+天苍苍野茫茫	tian cang cang ye mang mang	11000
+风吹草低见牛羊	feng chui cao di jian niu yang	11000
+山行	shan xing	3200
+远上寒山石径斜	yuan shang han shan shi jing xia	11000
+白云生处有人家	bai yun sheng chu you ren jia	11000
+停车坐爱枫林晚	ting che zuo ai feng lin wan	11000
+霜叶红于二月花	shuang ye hong yu er yue hua	11000
+赠刘景文	zeng liu jing wen	8000
+荷尽已无擎雨盖	he jin yi wu qing yu gai	11000
+菊残犹有傲霜枝	ju can you you ao shuang zhi	11000
+一年好景君须记	yi nian hao jing jun xu ji	11000
+最是橙黄橘绿时	zui shi cheng huang ju lv shi	11000
+饮湖上初晴后雨	yin hu shang chu qing hou yu	11000
+水光潋滟晴方好	shui guang lian yan qing fang hao	11000
+山色空蒙雨亦奇	shan se kong meng yu yi qi	11000
+欲把西湖比西子	yu ba xi hu bi xi zi	11000
+淡妆浓抹总相宜	dan zhuang nong mo zong xiang yi	11000
+望天门山	wang tian men shan	8000
+天门中断楚江开	tian men zhong duan chu jiang kai	11000
+碧水东流至此回	bi shui dong liu zhi ci hui	11000
+两岸青山相对出	liang an qing shan xiang dui chu	11000
+孤帆一片日边来	gu fan yi pian ri bian lai	11000
+夜书所见	ye shu suo jian	8000
+萧萧梧叶送寒声	xiao xiao wu ye song han sheng	11000
+江上秋风动客情	jiang shang qiu feng dong ke qing	11000
+知有儿童挑促织	zhi you er tong tiao cu zhi	11000
+夜深篱落一灯明	ye shen li luo yi deng ming	11000
+采莲曲	cai lian qu	5000
+荷叶罗裙一色裁	he ye luo qun yi se cai	11000
+芙蓉向脸两边开	fu rong xiang lian liang bian kai	11000
+乱入池中看不见	luan ru chi zhong kan bu jian	11000
+闻歌始觉有人来	wen ge shi jue you ren lai	11000
+三衢道中	san qu dao zhong	8000
+梅子黄时日日晴	mei zi huang shi ri ri qing	11000
+小溪泛尽却山行	xiao xi fan jin que shan xing	11000
+绿阴不减来时路	lv yin bu jian lai shi lu	11000
+添得黄鹂四五声	tian de huang li si wu sheng	11000
+忆江南	yi jiang nan	5000
+江南好	jiang nan hao	5000
+风景旧曾谙	feng jing jiu ceng an	11000
+日出江花红胜火	ri chu jiang hua hong sheng huo	11000
+春来江水绿如蓝	chun lai jiang shui lv ru lan	11000
+能不忆江南	neng bu yi jiang nan	11000
+滁州西涧	chu zhou xi jian	8000
+独怜幽草涧边生	du lian you cao jian bian sheng	11000
+上有黄鹂深树鸣	shang you huang li shen shu ming	11000
+春潮带雨晚来急	chun chao dai yu wan lai ji	11000
+野渡无人舟自横	ye du wu ren zhou zi heng	11000
+大林寺桃花	da lin si tao hua	11000
+人间四月芳菲尽	ren jian si yue fang fei jin	11000
+山寺桃花始盛开	shan si tao hua shi sheng kai	11000
+长恨春归无觅处	chang hen chun gui wu mi chu	11000
+不知转入此中来	bu zhi zhuan ru ci zhong lai	11000
+题西林壁	ti xi lin bi	8000
+横看成岭侧成峰	heng kan cheng ling ce cheng feng	11000
+远近高低各不同	yuan jin gao di ge bu tong	11000
+不识庐山真面目	bu shi lu shan zhen mian mu	11000
+只缘身在此山中	zhi yuan shen zai ci shan zhong	11000
+梅雪争春未肯降	mei xue zheng chun wei ken xiang	11000
+骚人阁笔费评章	sao ren ge bi fei ping zhang	11000
+梅须逊雪三分白	mei xu xun xue san fen bai	11000
+雪却输梅一段香	xue que shu mei yi duan xiang	11000
+夏日绝句	xia ri jue ju	8000
+生当作人杰	sheng dang zuo ren jie	11000
+死亦为鬼雄	si yi wei gui xiong	11000
+至今思项羽	zhi jin si xiang yu	11000
+不肯过江东	bu ken guo jiang dong	11000
+别董大	bie dong da	5000
+千里黄云白日曛	qian li huang yun bai ri xun	11000
+北风吹雁雪纷纷	bei feng chui yan xue fen fen	11000
+莫愁前路无知己	mo chou qian lu wu zhi ji	11000
+天下谁人不识君	tian xia shui ren bu shi jun	11000
+云母屏风烛影深	yun mu ping feng zhu ying shen	11000
+长河渐落晓星沉	chang he jian luo xiao xing chen	11000
+嫦娥应悔偷灵药	chang e ying hui tou ling yao	11000
+碧海青天夜夜心	bi hai qing tian ye ye xin	11000
+四时田园杂兴	si shi tian yuan za xing	11000
+昼出耘田夜绩麻	zhou chu yun tian ye ji ma	11000
+村庄儿女各当家	cun zhuang er nv ge dang jia	11000
+童孙未解供耕织	tong sun wei jie gong geng zhi	11000
+也傍桑阴学种瓜	ye bang sang yin xue zhong gua	11000
+稚子弄冰	zhi zi nong bing	8000
+稚子金盆脱晓冰	zhi zi jin pen tuo xiao bing	11000
+彩丝穿取当银铮	cai si chuan qu dang yin zheng	11000
+敲成玉磬穿林响	qiao cheng yu qing chuan lin xiang	11000
+忽作玻璃碎地声	hu zuo bo li sui di sheng	11000
+村晚	cun wan	3200
+草满池塘水满陂	cao man chi tang shui man bei	11000
+山衔落日浸寒漪	shan xian luo ri jin han yi	11000
+牧童归去横牛背	mu tong gui qu heng niu bei	11000
+短笛无腔信口吹	duan di wu qiang xin kou chui	11000
+游子吟	you zi yin	5000
+慈母手中线	ci mu shou zhong xian	11000
+游子身上衣	you zi shen shang yi	11000
+临行密密缝	lin xing mi mi feng	11000
+意恐迟迟归	yi kong chi chi gui	11000
+谁言寸草心	shui yan cun cao xin	11000
+报得三春晖	bao de san chun hui	11000
+鸟鸣涧	niao ming jian	5000
+人闲桂花落	ren xian gui hua luo	11000
+夜静春山空	ye jing chun shan kong	11000
+月出惊山鸟	yue chu jing shan niao	11000
+时鸣春涧中	shi ming chun jian zhong	11000
+从军行	cong jun xing	5000
+青海长云暗雪山	qing hai chang yun an xue shan	11000
+孤城遥望玉门关	gu cheng yao wang yu men guan	11000
+黄沙百战穿金甲	huang sha bai zhan chuan jin jia	11000
+不破楼兰终不还	bu po lou lan zhong bu huan	11000
+秋夜将晓出篱门迎凉有感	qiu ye jiang xiao chu li men ying liang you gan	12000
+三万里河东入海	san wan li he dong ru hai	11000
+五千仞岳上摩天	wu qian ren yue shang mo tian	11000
+遗民泪尽胡尘里	yi min lei jin hu chen li	11000
+南望王师又一年	nan wang wang shi you yi nian	11000
+闻官军收河南河北	wen guan jun shou he nan he bei	11000
+剑外忽传收蓟北	jian wai hu chuan shou ji bei	11000
+初闻涕泪满衣裳	chu wen ti lei man yi shang	11000
+却看妻子愁何在	que kan qi zi chou he zai	11000
+漫卷诗书喜欲狂	man juan shi shu xi yu kuang	11000
+白日放歌须纵酒	bai ri fang ge xu zong jiu	11000
+青春作伴好还乡	qing chun zuo ban hao huan xiang	11000
+即从巴峡穿巫峡	ji cong ba xia chuan wu xia	11000
+便下襄阳向洛阳	bian xia xiang yang xiang luo yang	11000
+示儿	shi er	3200
+死去元知万事空	si qu yuan zhi wan shi kong	11000
+但悲不见九州同	dan bei bu jian jiu zhou tong	11000
+王师北定中原日	wang shi bei ding zhong yuan ri	11000
+家祭无忘告乃翁	jia ji wu wang gao nai weng	11000
+山居秋暝	shan ju qiu ming	8000
+长相思	zhang xiang si	5000
+山一程水一程	shan yi cheng shui yi cheng	11000
+身向榆关那畔行	shen xiang yu guan na pan xing	11000
+夜深千帐灯	ye shen qian zhang deng	11000
+风一更雪一更	feng yi geng xue yi geng	11000
+聒碎乡心梦不成	guo sui xiang xin meng bu cheng	11000
+故园无此声	gu yuan wu ci sheng	11000
+宿建德江	su jian de jiang	8000
+移舟泊烟渚	yi zhou bo yan zhu	11000
+日暮客愁新	ri mu ke chou xin	11000
+野旷天低树	ye kuang tian di shu	11000
+江清月近人	jiang qing yue jin ren	11000
+六月二十七日望湖楼醉书	liu yue er shi qi ri wang hu lou zui shu	12000
+黑云翻墨未遮山	hei yun fan mo wei zhe shan	11000
+白雨跳珠乱入船	bai yu tiao zhu luan ru chuan	11000
+卷地风来忽吹散	juan di feng lai hu chui san	11000
+望湖楼下水如天	wang hu lou xia shui ru tian	11000
+西江月夜行黄沙道中	xi jiang yue ye xing huang sha dao zhong	12000
+明月别枝惊鹊	ming yue bie zhi jing que	11000
+清风半夜鸣蝉	qing feng ban ye ming chan	11000
+稻花香里说丰年	dao hua xiang li shuo feng nian	11000
+听取蛙声一片	ting qu wa sheng yi pian	11000
+七八个星天外	qi ba ge xing tian wai	11000
+两三点雨山前	liang san dian yu shan qian	11000
+旧时茅店社林边	jiu shi mao dian she lin bian	11000
+路转溪桥忽见	lu zhuan xi qiao hu jian	11000
+浪淘沙	lang tao sha	5000
+九曲黄河万里沙	jiu qu huang he wan li sha	11000
+浪淘风簸自天涯	lang tao feng bo zi tian ya	11000
+如今直上银河去	ru jin zhi shang yin he qu	11000
+同到牵牛织女家	tong dao qian niu zhi nv jia	11000
+马诗	ma shi	3200
+大漠沙如雪	da mo sha ru xue	11000
+燕山月似钩	yan shan yue si gou	11000
+何当金络脑	he dang jin luo nao	11000
+快走踏清秋	kuai zou ta qing qiu	11000
+石灰吟	shi hui yin	5000
+竹石	zhu shi	3200
+早春呈水部张十八员外	zao chun cheng shui bu zhang shi ba yuan wai	12000
+观沧海	guan cang hai	5000
+东临碣石	dong lin jie shi	8000
+以观沧海	yi guan cang hai	8000
+水何澹澹	shui he dan dan	8000
+山岛竦峙	shan dao song zhi	8000
+树木丛生	shu mu cong sheng	8000
+百草丰茂	bai cao feng mao	8000
+秋风萧瑟	qiu feng xiao se	8000
+洪波涌起	hong bo yong qi	8000
+日月之行	ri yue zhi xing	8000
+若出其中	ruo chu qi zhong	8000
+星汉灿烂	xing han can lan	8000
+若出其里	ruo chu qi li	8000
+幸甚至哉	xing shen zhi zai	8000
+歌以咏志	ge yi yong zhi	8000
+闻王昌龄左迁龙标遥有此寄	wen wang chang ling zuo qian long biao yao you ci ji	12000
+杨花落尽子规啼	yang hua luo jin zi gui ti	11000
+闻道龙标过五溪	wen dao long biao guo wu xi	11000
+我寄愁心与明月	wo ji chou xin yu ming yue	11000
+随君直到夜郎西	sui jun zhi dao ye lang xi	11000
+次北固山下	ci bei gu shan xia	11000
+客路青山外	ke lu qing shan wai	11000
+行舟绿水前	xing zhou lv shui qian	11000
+潮平两岸阔	chao ping liang an kuo	11000
+风正一帆悬	feng zheng yi fan xuan	11000
+海日生残夜	hai ri sheng can ye	11000
+江春入旧年	jiang chun ru jiu nian	11000
+乡书何处达	xiang shu he chu da	11000
+归雁洛阳边	gui yan luo yang bian	11000
+天净沙秋思	tian jing sha qiu si	11000
+枯藤老树昏鸦	ku teng lao shu hun ya	11000
+小桥流水人家	xiao qiao liu shui ren jia	11000
+古道西风瘦马	gu dao xi feng shou ma	11000
+断肠人在天涯	duan chang ren zai tian ya	11000
+夜雨寄北	ye yu ji bei	8000
+君问归期未有期	jun wen gui qi wei you qi	11000
+巴山夜雨涨秋池	ba shan ye yu zhang qiu chi	11000
+何当共剪西窗烛	he dang gong jian xi chuang zhu	11000
+却话巴山夜雨时	que hua ba shan ye yu shi	11000
+泊秦淮	po qin huai	5000
+烟笼寒水月笼沙	yan long han shui yue long sha	11000
+夜泊秦淮近酒家	ye bo qin huai jin jiu jia	11000
+商女不知亡国恨	shang nv bu zhi wang guo hen	11000
+隔江犹唱后庭花	ge jiang you chang hou ting hua	11000
+浣溪沙	huan xi sha	5000
+一曲新词酒一杯	yi qu xin ci jiu yi bei	11000
+去年天气旧亭台	qu nian tian qi jiu ting tai	11000
+夕阳西下几时回	xi yang xi xia ji shi hui	11000
+无可奈何花落去	wu ke nai he hua luo qu	11000
+似曾相识燕归来	si ceng xiang shi yan gui lai	11000
+小园香径独徘徊	xiao yuan xiang jing du pai huai	11000
+木兰诗	mu lan shi	5000
+唧唧复唧唧	ji ji fu ji ji	11000
+木兰当户织	mu lan dang hu zhi	11000
+不闻机杼声	bu wen ji zhu sheng	11000
+惟闻女叹息	wei wen nv tan xi	11000
+万里赴戎机	wan li fu rong ji	11000
+关山度若飞	guan shan du ruo fei	11000
+朔气传金柝	shuo qi chuan jin tuo	11000
+寒光照铁衣	han guang zhao tie yi	11000
+将军百战死	jiang jun bai zhan si	11000
+壮士十年归	zhuang shi shi nian gui	11000
+雄兔脚扑朔	xiong tu jiao pu shuo	11000
+雌兔眼迷离	ci tu yan mi li	11000
+双兔傍地走	shuang tu bang di zou	11000
+安能辨我是雄雌	an neng bian wo shi xiong ci	11000
+登幽州台歌	deng you zhou tai ge	11000
+前不见古人	qian bu jian gu ren	11000
+后不见来者	hou bu jian lai zhe	11000
+念天地之悠悠	nian tian di zhi you you	11000
+独怆然而涕下	du chuang ran er ti xia	11000
+望岳	wang yue	3200
+岱宗夫如何	dai zong fu ru he	11000
+齐鲁青未了	qi lu qing wei liao	11000
+造化钟神秀	zao hua zhong shen xiu	11000
+阴阳割昏晓	yin yang ge hun xiao	11000
+荡胸生曾云	dang xiong sheng ceng yun	11000
+决眦入归鸟	jue zi ru gui niao	11000
+使至塞上	shi zhi sai shang	8000
+单车欲问边	dan che yu wen bian	11000
+属国过居延	shu guo guo ju yan	11000
+征蓬出汉塞	zheng peng chu han sai	11000
+归雁入胡天	gui yan ru hu tian	11000
+萧关逢候骑	xiao guan feng hou ji	11000
+都护在燕然	du hu zai yan ran	11000
+游山西村	you shan xi cun	8000
+莫笑农家腊酒浑	mo xiao nong jia la jiu hun	11000
+丰年留客足鸡豚	feng nian liu ke zu ji tun	11000
+箫鼓追随春社近	xiao gu zhui sui chun she jin	11000
+衣冠简朴古风存	yi guan jian pu gu feng cun	11000
+从今若许闲乘月	cong jin ruo xu xian cheng yue	11000
+拄杖无时夜叩门	zhu zhang wu shi ye kou men	11000
+昔人已乘黄鹤去	xi ren yi cheng huang he qu	11000
+此地空余黄鹤楼	ci di kong yu huang he lou	11000
+黄鹤一去不复返	huang he yi qu bu fu fan	11000
+白云千载空悠悠	bai yun qian zai kong you you	11000
+晴川历历汉阳树	qing chuan li li han yang shu	11000
+芳草萋萋鹦鹉洲	fang cao qi qi ying wu zhou	11000
+日暮乡关何处是	ri mu xiang guan he chu shi	11000
+烟波江上使人愁	yan bo jiang shang shi ren chou	11000
+望洞庭湖赠张丞相	wang dong ting hu zeng zhang cheng xiang	11000
+八月湖水平	ba yue hu shui ping	11000
+涵虚混太清	han xu hun tai qing	11000
+气蒸云梦泽	qi zheng yun meng ze	11000
+波撼岳阳城	bo han yue yang cheng	11000
+欲济无舟楫	yu ji wu zhou ji	11000
+端居耻圣明	duan ju chi sheng ming	11000
+坐观垂钓者	zuo guan chui diao zhe	11000
+徒有羡鱼情	tu you xian yu qing	11000
+送友人	song you ren	5000
+青山横北郭	qing shan heng bei guo	11000
+白水绕东城	bai shui rao dong cheng	11000
+此地一为别	ci di yi wei bie	11000
+孤蓬万里征	gu peng wan li zheng	11000
+浮云游子意	fu yun you zi yi	11000
+落日故人情	luo ri gu ren qing	11000
+挥手自兹去	hui shou zi ci qu	11000
+萧萧班马鸣	xiao xiao ban ma ming	11000
+春望	chun wang	3200
+渔家傲	yu jia ao	5000
+天接云涛连晓雾	tian jie yun tao lian xiao wu	11000
+星河欲转千帆舞	xing he yu zhuan qian fan wu	11000
+仿佛梦魂归帝所	fang fu meng hun gui di suo	11000
+闻天语	wen tian yu	5000
+殷勤问我归何处	yin qin wen wo gui he chu	11000
+我报路长嗟日暮	wo bao lu chang jie ri mu	11000
+学诗谩有惊人句	xue shi man you jing ren ju	11000
+九万里风鹏正举	jiu wan li feng peng zheng ju	11000
+风休住	feng xiu zhu	5000
+蓬舟吹取三山去	peng zhou chui qu san shan qu	11000
+渔家傲秋思	yu jia ao qiu si	11000
+塞下秋来风景异	sai xia qiu lai feng jing yi	11000
+衡阳雁去无留意	heng yang yan qu wu liu yi	11000
+四面边声连角起	si mian bian sheng lian jiao qi	11000
+千嶂里	qian zhang li	5000
+长烟落日孤城闭	chang yan luo ri gu cheng bi	11000
+浊酒一杯家万里	zhuo jiu yi bei jia wan li	11000
+燕然未勒归无计	yan ran wei le gui wu ji	11000
+羌管悠悠霜满地	qiang guan you you shuang man di	11000
+人不寐	ren bu mei	5000
+将军白发征夫泪	jiang jun bai fa zheng fu lei	11000
+江城子密州出猎	jiang cheng zi mi zhou chu lie	11000
+老夫聊发少年狂	lao fu liao fa shao nian kuang	11000
+左牵黄右擎苍	zuo qian huang you qing cang	11000
+锦帽貂裘	jin mao diao qiu	8000
+千骑卷平冈	qian ji juan ping gang	11000
+为报倾城随太守	wei bao qing cheng sui tai shou	11000
+亲射虎看孙郎	qin she hu kan sun lang	11000
+酒酣胸胆尚开张	jiu han xiong dan shang kai zhang	11000
+鬓微霜又何妨	bin wei shuang you he fang	11000
+持节云中	chi jie yun zhong	8000
+何日遣冯唐	he ri qian feng tang	11000
+会挽雕弓如满月	hui wan diao gong ru man yue	11000
+西北望射天狼	xi bei wang she tian lang	11000
+破阵子	po zhen zi	5000
+醉里挑灯看剑	zui li tiao deng kan jian	11000
+梦回吹角连营	meng hui chui jiao lian ying	11000
+八百里分麾下炙	ba bai li fen hui xia zhi	11000
+五十弦翻塞外声	wu shi xian fan sai wai sheng	11000
+沙场秋点兵	sha chang qiu dian bing	11000
+马作的卢飞快	ma zuo di lu fei kuai	11000
+弓如霹雳弦惊	gong ru pi li xian jing	11000
+了却君王天下事	liao que jun wang tian xia shi	11000
+赢得生前身后名	ying de sheng qian shen hou ming	11000
+可怜白发生	ke lian bai fa sheng	11000
+南乡子登京口北固亭有怀	nan xiang zi deng jing kou bei gu ting you huai	12000
+何处望神州	he chu wang shen zhou	11000
+满眼风光北固楼	man yan feng guang bei gu lou	11000
+千古兴亡多少事	qian gu xing wang duo shao shi	11000
+不尽长江滚滚流	bu jin chang jiang gun gun liu	11000
+年少万兜鍪	nian shao wan dou mou	11000
+坐断东南战未休	zuo duan dong nan zhan wei xiu	11000
+天下英雄谁敌手	tian xia ying xiong shui di shou	11000
+曹刘	cao liu	3200
+生子当如孙仲谋	sheng zi dang ru sun zhong mou	11000
+过零丁洋	guo ling ding yang	8000
+辛苦遭逢起一经	xin ku zao feng qi yi jing	11000
+干戈寥落四周星	gan ge liao luo si zhou xing	11000
+山河破碎风飘絮	shan he po sui feng piao xu	11000
+身世浮沉雨打萍	shen shi fu chen yu da ping	11000
+惶恐滩头说惶恐	huang kong tan tou shuo huang kong	11000
+零丁洋里叹零丁	ling ding yang li tan ling ding	11000
+人生自古谁无死	ren sheng zi gu shui wu si	11000
+留取丹心照汗青	liu qu dan xin zhao han qing	11000
+山坡羊潼关怀古	shan po yang tong guan huai gu	11000
+峰峦如聚	feng luan ru ju	8000
+波涛如怒	bo tao ru nu	8000
+山河表里潼关路	shan he biao li tong guan lu	11000
+望西都	wang xi du	5000
+意踌躇	yi chou chu	5000
+伤心秦汉经行处	shang xin qin han jing xing chu	11000
+宫阙万间都做了土	gong que wan jian dou zuo le tu	11000
+兴百姓苦	xing bai xing ku	8000
+亡百姓苦	wang bai xing ku	8000
+酬乐天扬州初逢席上见赠	chou le tian yang zhou chu feng xi shang jian zeng	12000
+巴山楚水凄凉地	ba shan chu shui qi liang di	11000
+二十三年弃置身	er shi san nian qi zhi shen	11000
+怀旧空吟闻笛赋	huai jiu kong yin wen di fu	11000
+到乡翻似烂柯人	dao xiang fan si lan ke ren	11000
+今日听君歌一曲	jin ri ting jun ge yi qu	11000
+暂凭杯酒长精神	zan ping bei jiu zhang jing shen	11000
+晓镜但愁云鬓改	xiao jing dan chou yun bin gai	11000
+夜吟应觉月光寒	ye yin ying jue yue guang han	11000
+蓬山此去无多路	peng shan ci qu wu duo lu	11000
+青鸟殷勤为探看	qing niao yin qin wei tan kan	11000
+行路难	xing lu nan	5000
+金樽清酒斗十千	jin zun qing jiu dou shi qian	11000
+玉盘珍羞直万钱	yu pan zhen xiu zhi wan qian	11000
+停杯投箸不能食	ting bei tou zhu bu neng shi	11000
+拔剑四顾心茫然	ba jian si gu xin mang ran	11000
+欲渡黄河冰塞川	yu du huang he bing sai chuan	11000
+将登太行雪满山	jiang deng tai hang xue man shan	11000
+闲来垂钓碧溪上	xian lai chui diao bi xi shang	11000
+忽复乘舟梦日边	hu fu cheng zhou meng ri bian	11000
+白雪歌送武判官归京	bai xue ge song wu pan guan gui jing	12000
+北风卷地白草折	bei feng juan di bai cao zhe	11000
+胡天八月即飞雪	hu tian ba yue ji fei xue	11000
+忽如一夜春风来	hu ru yi ye chun feng lai	11000
+千树万树梨花开	qian shu wan shu li hua kai	11000
+散入珠帘湿罗幕	san ru zhu lian shi luo mu	11000
+狐裘不暖锦衾薄	hu qiu bu nuan jin qin bo	11000
+将军角弓不得控	jiang jun jiao gong bu de kong	11000
+都护铁衣冷难着	du hu tie yi leng nan zhuo	11000
+瀚海阑干百丈冰	han hai lan gan bai zhang bing	11000
+愁云惨淡万里凝	chou yun can dan wan li ning	11000
+山回路转不见君	shan hui lu zhuan bu jian jun	11000
+雪上空留马行处	xue shang kong liu ma xing chu	11000
+别云间	bie yun jian	5000
+三年羁旅客	san nian ji lv ke	11000
+今日又南冠	jin ri you nan guan	11000
+无限山河泪	wu xian shan he lei	11000
+谁言天地宽	shui yan tian di kuan	11000
+已知泉路近	yi zhi quan lu jin	11000
+欲别故乡难	yu bie gu xiang nan	11000
+毅魄归来日	yi po gui lai ri	11000
+灵旗空际看	ling qi kong ji kan	11000
+满江红小住京华	man jiang hong xiao zhu jing hua	11000
+小住京华	xiao zhu jing hua	8000
+早又是中秋佳节	zao you shi zhong qiu jia jie	11000
+为篱下黄花开遍	wei li xia huang hua kai bian	11000
+秋容如拭	qiu rong ru shi	8000
+四面歌残终破楚	si mian ge can zhong po chu	11000
+八年风味徒思浙	ba nian feng wei tu si zhe	11000
+苦将侬强派作蛾眉	ku jiang nong qiang pai zuo e mei	11000
+殊未屑	shu wei xie	5000
+身不得男儿列	shen bu de nan er lie	11000
+心却比男儿烈	xin que bi nan er lie	11000

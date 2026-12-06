@@ -74,6 +74,9 @@ struct CandidateSkin {
     std::string image;
     std::vector<SkinLayer> layers;
     bool on(const char* name) const;
+    // 浅/深两套配色到底有没有区别。几乎一样就按单形态处理：明暗开关不改变它的外观，
+    // 设置面板也不给它挂「双」角标，免得作者明明只设计了一套配色却被当成双形态。
+    bool dual() const;
     // 模块开着就用它的数量参数，没开就是 0——让 `if (x)` 和 `画 n 个` 两种用法
     // 都能直接吃模块列表。
     int amount(const char* name, int legacy) const { return on(name) ? legacy : 0; }

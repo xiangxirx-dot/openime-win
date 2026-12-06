@@ -793,6 +793,9 @@ struct SegIndex {
     // 词 → 条目下标：用来给整句做「分词」，判断它是不是真由常用词拼出来的。
     TextIndex text_index;
     std::unordered_set<std::string> syllables;
+    // 拼写超过 12 个字母的长词（诗句、长自造词）：词图只按 ≤12 字母的片段连边，
+    // 所以它们进不了上面的分段索引；单独留一份精确拼写表，打全了直接提第一位。
+    std::unordered_map<std::string, std::pair<std::wstring, uint32_t>> long_words;
     std::atomic<bool> ready{false};
     double build_ms = 0.0;
 };
@@ -888,11 +891,27 @@ static void build_seg_index(SegIndex& index) {
             }
         }
         // 单字母音节（a / e / o：啊、饿、哦）也收：整句解码的词图要用到，不收的话带「e」的句子拼不出来。
-        if (spelled.empty() || spelled.size() > 12) continue;
+        if (spelled.empty()) continue;
         int score = 0;
         for (size_t i = second + 1; i < end; ++i) {
             if (all[i] < '0' || all[i] > '9') break;
             score = score * 10 + (all[i] - '0');
+        }
+        if (spelled.size() > 12) {
+            // 长词不进分段索引（词图只用短片段），但要留在精确拼写表里：
+            // 用户一个字不差地打全了，就该直接出这个词，而不是被句子合成拆开。
+            if (score >= 5000) {
+                const size_t bytes = first - line_start;
+                std::wstring text(bytes, L'\0');
+                const int wide = MultiByteToWideChar(CP_UTF8, 0, all.data() + line_start, int(bytes),
+                                                     text.data(), int(bytes));
+                if (wide > 0) {
+                    text.resize(size_t(wide));
+                    auto& slot = index.long_words[spelled];
+                    if (slot.second < uint32_t(score)) slot = {std::move(text), uint32_t(score)};
+                }
+            }
+            continue;
         }
         index.key_at.push_back(uint32_t(index.keys.size()));
         index.key_len.push_back(uint16_t(spelled.size()));
@@ -1673,6 +1692,45 @@ static void promote_combo(const std::string& code, size_t syllables, std::vector
     result.insert(result.begin(), std::move(picked));
 }
 
+// 打全了一个整词（「床前明月光」「扫地机器人」「状态栏」）：Rime 的句子合成经常把它拆成
+// 几个更常见的小词（床|签名|月光），整词反而排不到第一。这里按整串拼写回查一次词典，
+// 命中的高权重词直接提到首位——既然一个字不差地打全了，本来就该出它。
+static void promote_dict_phrase(const std::string& code, size_t syllables, std::vector<Choice>& result) {
+    const SegIndex& index = seg_index();
+    if (!index.ready.load(std::memory_order_acquire) || result.size() < 2) return;
+    // 先看长词表（拼写 > 12 字母，诗句基本都是这一档），再看分段索引里的短词。
+    std::wstring word;
+    const auto long_hit = index.long_words.find(code);
+    // 长词表是按「完整拼写」建的索引，命中即等价于整串打全了，不必再拿字数去核对
+    // 音节数（`syllable_count` 是按元音段数的，ying / yue 这种会少数一个）。
+    if (long_hit != index.long_words.end() && long_hit->second.second >= 5000) {
+        word = long_hit->second.first;
+    } else {
+        std::vector<uint32_t> hits;
+        collect_spelled(index, code, hits, 8);
+        uint32_t best = 0;
+        for (const uint32_t entry : hits) {
+            if (index.word_len[entry] != syllables) continue;   // 字数对不上音节数，就不是整词命中
+            if (index.freq[entry] < 5000) continue;             // 低频词不抢位，免得盖掉更常见的整句
+            if (!best || index.freq[entry] > index.freq[best]) best = entry;
+        }
+        if (!best) return;
+        word.assign(index.words.data() + index.word_at[best], index.word_len[best]);
+    }
+    if (std::getenv("OPENIME_DEBUG_PROMOTE"))
+        std::fprintf(stderr, "  [promote?] code=%s syllables=%zu word_len=%zu\n", code.c_str(), syllables,
+                     word.size());
+    auto at = std::find_if(result.begin(), result.end(),
+                           [&word](const Choice& choice) { return choice.word == word; });
+    if (at == result.begin()) return;
+    Choice picked{word, {}, -1};
+    if (at != result.end()) {
+        picked = std::move(*at);
+        result.erase(at);
+    }
+    result.insert(result.begin(), std::move(picked));
+}
+
 // 把英文缩写并进候选：3 字母以上的精确命中插到最前（api/cpu/json），
 // 更短的和前缀匹配一律垫在后面，免得跟「爱/为/过」这些拼音抢位。
 static void merge_latin(const std::string& code, std::vector<Choice>& result) {
@@ -1977,7 +2035,8 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
         }
         merge_latin(code, result);
         name_candidates(code, result);
-        promote_combo(code, syllables, result);   // 用户亲手拼的组合永远第一
+        promote_dict_phrase(code, syllables, result);   // 打全了的整词先占位
+        promote_combo(code, syllables, result);        // 用户亲手拼的组合永远第一
         std::erase_if(result, too_long);
         // 自造词（索引 <= -100）最后再收一次到最前：promote_combo 之后谁也别想
         // 把它们挤下去——用户自己写进词表的词，优先级高于任何自动推断。
@@ -2020,6 +2079,7 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
     }
     merge_latin(code, result);
     name_candidates(code, result);
+    promote_dict_phrase(code, syllable_count(code), result);
     promote_combo(code, syllable_count(code), result);
     std::erase_if(result, too_long);
     return result;

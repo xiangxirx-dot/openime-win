@@ -521,6 +521,17 @@ bool high_contrast() {
         && (contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
 
+// 设置面板里的「明暗」：0 跟随系统 / 1 浅色 / 2 深色。
+// 面板把它写进 HKCU\\Software\\XiangLocalPinyinSettings\\themeMode，这里读完就忘，
+// 所以改完设置下一次弹出候选框就换过来，不用重启输入法。
+int theme_mode() {
+    DWORD value = 0, size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\\\XiangLocalPinyinSettings", L"themeMode",
+            RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+        return 0;
+    return value > 2 ? 0 : static_cast<int>(value);
+}
+
 SkinPalette palette(const CandidateSkin& skin) {
     if (high_contrast()) {
         return {GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
@@ -528,6 +539,9 @@ SkinPalette palette(const CandidateSkin& skin) {
             GetSysColor(COLOR_HIGHLIGHTTEXT), GetSysColor(COLOR_HIGHLIGHT),
             GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)};
     }
+    // 两套配色实际一样（只差几个色号）就按单形态走：明暗开关切了也不变色，
+    // 免得用户以为设置没生效。
+    if (!skin.dual()) return skin.light;
     // 皮肤作者和截图流程要一次看两套明暗，允许用环境变量强制：
     // OPENIME_FORCE_THEME=light / dark（不设就照系统设置）。
     char* forced = nullptr;
@@ -539,6 +553,10 @@ SkinPalette palette(const CandidateSkin& skin) {
         if (light) return skin.light;
         if (dark) return skin.dark;
     }
+    // 设置面板选过的明暗优先于系统设置；0 才是「跟随系统」。
+    const int mode = theme_mode();
+    if (mode == 1) return skin.light;
+    if (mode == 2) return skin.dark;
     DWORD light = 1;
     DWORD size = sizeof(light);
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",

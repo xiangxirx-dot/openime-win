@@ -34,6 +34,7 @@
 #include "../src/shuangpin.h"
 #include "skin_history.h"
 #include "../App/src/version.h"
+#include "../App/src/skin_file.h"
 
 namespace {
 // D2D/DWrite 全局工厂：画笔（含虚线样式）和缩略图都要用到，所以提前声明。
@@ -60,6 +61,7 @@ enum Id {
     kSkinBase = 40,
     kAnimations = 20,
     kTraditional = 21,
+    kThemeBase = 22,   // 22 跟随系统 / 23 浅色 / 24 深色
     kClearWords = 30,
     kOpenDir = 31,
     kOpenSkins = 32,
@@ -88,6 +90,22 @@ bool settings_bool(const wchar_t* name, bool fallback) {
     if (RegGetValueW(HKEY_CURRENT_USER, kSettings, name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) != ERROR_SUCCESS)
         return fallback;
     return value != 0;
+}
+
+int settings_int(const wchar_t* name, int fallback) {
+    DWORD value = 0, bytes = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettings, name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) != ERROR_SUCCESS)
+        return fallback;
+    return static_cast<int>(value);
+}
+
+void write_int(const wchar_t* name, int number) {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettings, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr)
+        != ERROR_SUCCESS) return;
+    const DWORD value = static_cast<DWORD>(number);
+    RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(key);
 }
 
 void write_bool(const wchar_t* name, bool on) {
@@ -191,7 +209,25 @@ std::wstring skin_name(const std::wstring& path) {
     return out;
 }
 
-struct Skin { std::wstring path; std::wstring label; std::wstring thumb; };
+struct Skin { std::wstring path; std::wstring label; std::wstring thumb; bool dual{}; };
+
+// 皮肤文件里写了 dark_* 就说明它自带浅/深两套配色，列表上给它角标。
+// 但只有两套真的不一样才算：作者写了 dark_* 却几乎跟浅色一样，就等于单形态，
+// 挂个「双」会误导，所以按颜色差判定（算法与引擎共用 skin_file.h）。
+bool skin_dual(const std::wstring& path) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    char buffer[65536];
+    DWORD read = 0;
+    std::string text;
+    while (ReadFile(file, buffer, sizeof(buffer), &read, nullptr) && read) {
+        text.append(buffer, read);
+        if (text.size() > 1u << 20) break;
+    }
+    CloseHandle(file);
+    return openime::skin_file::dual(text);
+}
 
 std::wstring exe_dir() {
     wchar_t path[MAX_PATH]{};
@@ -209,7 +245,7 @@ std::vector<Skin> find_skins() {
         std::wstring thumb = bundled;
         thumb.replace(thumb.size() - std::wstring(L".openime-skin").size(),
             std::wstring(L".openime-skin").size(), L".png");
-        skins.push_back({bundled, bundled_label, thumb});
+        skins.push_back({bundled, bundled_label, thumb, skin_dual(bundled)});
     }
     // Resolved from the executable, not the working directory, otherwise the
     // bundled examples vanish when the panel is launched from elsewhere.
@@ -242,7 +278,7 @@ std::vector<Skin> find_skins() {
             std::wstring thumb = path;
             thumb.replace(thumb.size() - std::wstring(L".openime-skin").size(),
                 std::wstring(L".openime-skin").size(), L".png");
-            if (!taken) skins.push_back({path, label, thumb});
+            if (!taken) skins.push_back({path, label, thumb, skin_dual(path)});
         } while (FindNextFileW(find, &data));
         FindClose(find);
     }
@@ -289,7 +325,7 @@ Metrics metrics_for(size_t count) {
     const int rows = std::max(1, static_cast<int>((count + m.columns - 1) / m.columns));
     // 视口最多显示 3 行，超出的用滚轮翻；标签在 +90、网格从 +114 起，每行 108。
     const int visible = std::min(rows, kSkinRows);
-    m.skins_h = 130.0f + visible * 108.0f;
+    m.skins_h = 176.0f + visible * 108.0f;
     m.words_y = m.skins_top + m.skins_h + 10.0f;
     m.maintain_y = m.words_y + 94.0f;
     m.update_y = m.maintain_y + 142.0f;
@@ -328,6 +364,9 @@ struct Ui {
     pinyin::Scheme scheme{pinyin::Scheme::Flypy};
     bool animations{true};
     bool traditional{};
+    // 候选窗明暗：0 跟随系统 / 1 浅色 / 2 深色。面板写进 themeMode，
+    // 输入法每次画候选框都重读，所以选完不用重启。
+    int theme{};
     std::wstring skin;
     std::vector<Skin> skins;
     // 发布里存在、但本地还没装的皮肤：显示成“需下载”，点一下才拉。
@@ -380,6 +419,7 @@ void reload(Ui& ui) {
     }());
     ui.animations = settings_bool(L"animations", true);
     ui.traditional = settings_bool(L"traditional", false);
+    ui.theme = std::max(0, std::min(2, settings_int(L"themeMode", 0)));
     ui.skin = settings_string(L"skin");
     // Nothing chosen yet: name whatever is deployed, so the list shows it as active.
     if (ui.skin.empty()) ui.skin = skin_name(app_dir() + L"\\" + kActiveSkin);
@@ -537,6 +577,30 @@ void button(Ui& ui, Brushes& brushes, int id, D2D1_RECT_F box, const wchar_t* te
     // 按下时文字稍微下移一格，手感就有了。
     const D2D1_RECT_F text_box = down ? D2D1::RectF(box.left, box.top + 1.5f, box.right, box.bottom + 1.5f) : box;
     label(ui, ui.hover == id || down ? brushes.text : brushes.muted, text, text_box, ui.body_center);
+}
+}
+
+// 三格分段控件（「明暗」用）。两格的那个写死在 segment() 里，这里通用一点，
+// 省得为一个控件再复制一份。
+namespace {
+void segment_three(Ui& ui, Brushes& brushes, int id_base, float x, float y, float w, float h,
+                   int active, const wchar_t* const (&texts)[3]) {
+    const float cell = w / 3.0f;
+    for (int i = 0; i < 3; ++i) {
+        const int id = id_base + i;
+        const D2D1_RECT_F box = D2D1::RectF(x + cell * i, y, x + cell * (i + 1), y + h);
+        ui.hit(box, id);
+        const D2D1_ROUNDED_RECT shape{box, h * 0.5f, h * 0.5f};
+        if (i == active) {
+            ui.target->FillRoundedRectangle(shape, brushes.accent);
+        } else if (ui.hover == id) {
+            ui.target->FillRoundedRectangle(shape, brushes.selected);
+        } else {
+            ui.target->FillRoundedRectangle(shape, brushes.pill);
+        }
+        ID2D1Brush* ink = i == active ? static_cast<ID2D1Brush*>(brushes.knob) : brushes.muted;
+        label(ui, ink, texts[i], box, ui.body_center);
+    }
 }
 }
 
@@ -1064,8 +1128,15 @@ void paint(Ui& ui) {
     card(ui, brushes, 24, metrics.skins_top, 832, metrics.skins_h, L"\u5019\u9009\u4e0e\u5916\u89c2");
     toggle(ui, brushes, kAnimations, 48, metrics.skins_top + 46.0f, L"\u52a8\u6548", ui.animations);
     toggle(ui, brushes, kTraditional, 300, metrics.skins_top + 46.0f, L"\u7e41\u4f53\u8f93\u51fa", ui.traditional);
+    // 「明暗」：皮肤都写了 light_* / dark_* 两套配色，这里决定候选窗用哪套。
+    {
+        const wchar_t* const modes[3] = {L"\u8ddf\u968f\u7cfb\u7edf", L"\u6d45\u8272", L"\u6df1\u8272"};
+        label(ui, brushes.muted, L"\u660e\u6697",
+            D2D1::RectF(48, metrics.skins_top + 100.0f, 120, metrics.skins_top + 120.0f), ui.caption);
+        segment_three(ui, brushes, kThemeBase, 128, metrics.skins_top + 92.0f, 264, 34, ui.theme, modes);
+    }
     label(ui, brushes.muted, L"\u76ae\u80a4",
-        D2D1::RectF(48, metrics.skins_top + 90.0f, 200, metrics.skins_top + 110.0f), ui.caption);
+        D2D1::RectF(48, metrics.skins_top + 136.0f, 200, metrics.skins_top + 156.0f), ui.caption);
     {
     const float gap = 10.0f;
     const float chip_w = (760.0f - gap * 3.0f) / 4.0f;
@@ -1076,15 +1147,15 @@ void paint(Ui& ui) {
     const int rows = std::max(1, static_cast<int>((cells + columns - 1) / columns));
     const int max_scroll = std::max(0, (rows - kSkinRows) * columns);
     ui.skin_scroll = std::max(0, std::min(ui.skin_scroll, max_scroll));
-    const D2D1_RECT_F viewport = D2D1::RectF(40.0f, metrics.skins_top + 108.0f, 816.0f,
-        metrics.skins_top + 108.0f + kSkinRows * 108.0f - 6.0f);
+    const D2D1_RECT_F viewport = D2D1::RectF(40.0f, metrics.skins_top + 154.0f, 816.0f,
+        metrics.skins_top + 154.0f + kSkinRows * 108.0f - 6.0f);
     ui.target->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_ALIASED);
     const int first = ui.skin_scroll;
     const int last = std::min(static_cast<int>(cells), ui.skin_scroll + kSkinRows * columns);
     for (int i = first; i < last; ++i) {
         const int slot = i - first;
         const float column = 48.0f + (slot % columns) * (chip_w + gap);
-        const float row = metrics.skins_top + 114.0f + (slot / columns) * 108.0f;
+        const float row = metrics.skins_top + 160.0f + (slot / columns) * 108.0f;
         const D2D1_RECT_F box = D2D1::RectF(column, row, column + chip_w, row + 96);
         const D2D1_RECT_F art = D2D1::RectF(box.left + 8, box.top + 6, box.right - 8, box.top + 64);
         if (i < static_cast<int>(local_count)) {
@@ -1109,6 +1180,12 @@ void paint(Ui& ui) {
                 ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{art, 8, 8}, brushes.pill);
                 label(ui, brushes.edge, L"\u9884\u89c8\u56fe",
                     D2D1::RectF(art.left, art.top + 16, art.right, art.top + 40), ui.caption);
+            }
+            // 双形态角标：皮肤自带浅/深两套配色时，在左上角挂一个「双」。
+            if (ui.skins[i].dual) {
+                const D2D1_RECT_F chip = D2D1::RectF(art.left + 4, art.top + 4, art.left + 30, art.top + 22);
+                ui.target->FillRoundedRectangle(D2D1_ROUNDED_RECT{chip, 7, 7}, brushes.accent);
+                label(ui, brushes.knob, L"\u53cc", chip, ui.caption);
             }
             label(ui, chosen ? brushes.text : brushes.muted, ui.skins[i].label,
                 D2D1::RectF(box.left + 12, box.top + 68, box.right - 12, box.bottom - 4), ui.body);
@@ -1147,7 +1224,7 @@ void paint(Ui& ui) {
         const int pages = max_scroll / columns + 1;
         label(ui, brushes.muted, L"\u6eda\u8f6e\u7ffb\u9875 \u00b7 " + std::to_wstring(page) + L"/"
                 + std::to_wstring(pages),
-            D2D1::RectF(600, metrics.skins_top + 90.0f, 800, metrics.skins_top + 110.0f), ui.caption);
+            D2D1::RectF(600, metrics.skins_top + 136.0f, 800, metrics.skins_top + 156.0f), ui.caption);
     }
     }
 
@@ -1465,6 +1542,9 @@ void act(Ui& ui, int id, HWND hwnd) {
     } else if (id == kTraditional) {
         ui.traditional = !ui.traditional;
         write_bool(L"traditional", ui.traditional);
+    } else if (id >= kThemeBase && id < kThemeBase + 3) {
+        ui.theme = id - kThemeBase;
+        write_int(L"themeMode", ui.theme);
     } else if (id >= kSkinBase && id < kSkinBase + static_cast<int>(ui.skins.size())) {
         const Skin& skin = ui.skins[static_cast<size_t>(id - kSkinBase)];
         const std::wstring target = app_dir() + L"\\" + kActiveSkin;
@@ -1641,7 +1721,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         if (ui->modal) return 0;
         const int delta = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
         const Metrics metrics = metrics_for(ui->skins.size() + ui->remote_skins.size() + 1);
-        const float top = metrics.skins_top + 108.0f;
+        const float top = metrics.skins_top + 154.0f;
         const float bottom = top + kSkinRows * 108.0f;
         if (ui->mouse_y < top - 8 || ui->mouse_y > bottom + 8) return 0;
         const size_t cells = ui->skins.size() + ui->remote_skins.size() + 1;

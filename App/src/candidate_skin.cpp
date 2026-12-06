@@ -373,3 +373,27 @@ CandidateSkin load_candidate_skin(std::string* report) {
 bool CandidateSkin::on(const char* name) const {
     return std::find(modules.begin(), modules.end(), name) != modules.end();
 }
+
+namespace {
+int channel_gap(COLORREF a, COLORREF b) {
+    const int dr = std::abs(static_cast<int>(GetRValue(a)) - static_cast<int>(GetRValue(b)));
+    const int dg = std::abs(static_cast<int>(GetGValue(a)) - static_cast<int>(GetGValue(b)));
+    const int db = std::abs(static_cast<int>(GetBValue(a)) - static_cast<int>(GetBValue(b)));
+    return std::max(dr, std::max(dg, db));
+}
+
+int palette_gap(const SkinPalette& a, const SkinPalette& b) {
+    return std::max({channel_gap(a.surface, b.surface), channel_gap(a.border, b.border),
+        channel_gap(a.primary, b.primary), channel_gap(a.muted, b.muted),
+        channel_gap(a.accent, b.accent), channel_gap(a.selected, b.selected),
+        channel_gap(a.badge, b.badge), channel_gap(a.badge_text, b.badge_text)});
+}
+}
+
+bool CandidateSkin::dual() const {
+    // 16/255 是个宽松阈值：作者写了 dark_* 但只差一两个色号，视觉上没有区别，
+    // 按单形态处理，明暗开关和角标都不掺和。
+    // 设置面板读不了这里解析好的调色板，用的是 skin_file.h 里同一套判定和同一个阈值，
+    // 两边必须改一起改。
+    return palette_gap(light, dark) >= 16;
+}
