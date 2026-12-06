@@ -228,7 +228,8 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
     if (const auto it = fields.find("modules"); it != fields.end()) {
         std::string list(it->second);
         for (char& ch : list) {
-            if (ch == ',' || ch == ';' || ch == '|' || ch == '\t') ch = ' ';
+            // 值是带引号的 JSON 字符串：引号也当分隔符，否则首尾两个模块名会粘上引号而失效。
+            if (ch == ',' || ch == ';' || ch == '|' || ch == '\t' || ch == '"') ch = ' ';
         }
         std::string token;
         const auto flush = [&]() {

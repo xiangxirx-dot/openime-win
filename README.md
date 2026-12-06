@@ -29,7 +29,7 @@ Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通�
 | `settings/` | 独立设置面板 `OpenIMESettings.exe` 及其源码 |
 | `docs/` | 截图 |
 | `resources/` | `rime/include`（头文件，随仓库）、`rime/runtime`（librime 运行时与词库，需下载，见下） |
-| `skins/` | `*.openime-skin` 皮肤文件 + 同名 `.png` 预览图，设置面板直接读取。当前 8 套：OpenIME、墨韵、暮色星云（星云粒子 + 出场动画，主推）、潮汐测绘、简约女巫、薄荷、通电、铸字局 |
+| `skins/` | `*.openime-skin` 皮肤文件 + 同名 `.png` 预览图，设置面板直接读取。当前 10 套：OpenIME、墨韵、暮色星云（星云粒子 + 出场动画，主推）、潮汐测绘、简约女巫、薄荷、通电、铸字局、锟斤拷（赛博朋克：候选以自己的真实乱码出现再逐字解码、乱码霓虹招牌、信号撕裂 + CRT 扫描线，见 `docs/锟斤拷-设计说明.md`）、将进酒（整窗自绘：金河、明月、首选是一只金樽；弹出黄河天上来、上屏千金散尽还复来、关闭奔流到海，每上屏一个字替你写出诗里一个字，写完一句触发那一句的特效，见 `docs/将进酒-设计说明.md`） |
 | `Addons/` | `tools/`（离线预览、性能基准、截图脚本）、`skin-sdk/`（Python 皮肤打包工具）、`skins-archive/`（本地留档，不入库） |
 
 运行时要求 `LocalPinyin.dll`、`rime.dll`、`rime-data` 三者相邻，所以这三样都在 `App/build` 里；注册表指向 `App/build/large-candidates/LocalPinyin.dll`。

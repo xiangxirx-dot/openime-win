@@ -1519,6 +1519,48 @@ void draw(HDC dc, const wchar_t* text, RECT rect, COLORREF color, UINT flags) {
     SetTextColor(dc, color);
     DrawTextW(dc, text, -1, &rect, flags);
 }
+// 乱码解码（decode 模块）：把词按 UTF-8 编码、再当 GBK 读回来——这就是真实世界里
+// 「锟斤拷」「鏂囨湰」那种乱码的来历。敲键后每个候选先以它自己的乱码出现，
+// 再从左到右逐字「解码」成正确的汉字。返回已解出的字数（其余用乱码补齐）。
+std::wstring mojibake_of(const std::wstring& word) {
+    if (word.empty()) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, word.c_str(), static_cast<int>(word.size()), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string utf8(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, word.c_str(), static_cast<int>(word.size()), utf8.data(), bytes, nullptr, nullptr);
+    const int chars = MultiByteToWideChar(936, 0, utf8.data(), bytes, nullptr, 0);
+    if (chars <= 0) return {};
+    std::wstring wide(static_cast<size_t>(chars), L'\0');
+    MultiByteToWideChar(936, 0, utf8.data(), bytes, wide.data(), chars);
+    std::wstring clean;
+    for (const wchar_t ch : wide)
+        if (ch >= 0x4E00 && ch <= 0x9FFF) clean.push_back(ch);   // 只留看起来像字的部分
+    return clean;
+}
+struct Decoding {
+    size_t revealed = 0;       // 已解码的前缀长度
+    std::wstring garbage;      // 尚未解码部分的乱码
+};
+Decoding decoding_of(const std::wstring& word, size_t index, double elapsed_ms, unsigned seed) {
+    Decoding out;
+    const size_t length = word.size();
+    out.revealed = length;
+    if (elapsed_ms < 0 || length == 0) return out;
+    const double begin = 30.0 + 22.0 * index;
+    const double step = std::min(34.0, 170.0 / double(length));
+    if (elapsed_ms >= begin + step * length) return out;
+    out.revealed = elapsed_ms < begin ? 0 : std::min(length, static_cast<size_t>((elapsed_ms - begin) / step));
+    static const wchar_t classic[] = L"锟斤拷烫屯";
+    const std::wstring junk = mojibake_of(word);
+    const unsigned flicker = static_cast<unsigned>(elapsed_ms / 48) * 2654435761u ^ seed ^ static_cast<unsigned>(index * 40503u);
+    for (size_t i = out.revealed; i < length; ++i) {
+        const unsigned roll = (flicker >> ((i * 5) % 27)) + static_cast<unsigned>(i) * 7919u;
+        // 多数时候是这个词自己的乱码，偶尔闪过一下经典的锟斤拷烫烫烫。
+        if (!junk.empty() && roll % 5 != 0) out.garbage.push_back(junk[(i + roll / 5) % junk.size()]);
+        else out.garbage.push_back(classic[roll % 5]);
+    }
+    return out;
+}
 }
 
 namespace {
@@ -1600,8 +1642,8 @@ void CandidatePopup::warm_up_now() {
     if (HWND probe = create_candidate_window(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
             -32000, -32000, 1, 1, nullptr))
         DestroyWindow(probe);
-    if (skin_.on("ink") && !high_contrast()) {
-        if (!ink_) ink_ = std::make_unique<InkScene>();
+    if (scene_skin() && !high_contrast()) {
+        scene();
         LOGFONTW font{};
         const float px = font_ && GetObjectW(font_, sizeof(font), &font) ? static_cast<float>(std::abs(font.lfHeight))
                                                                        : 18.0f * dpi / 96;
@@ -1625,7 +1667,7 @@ void CandidatePopup::warm_up_now() {
         view.code_bounds = {view.padding, view.padding, view.padding + 4 * line, view.padding + line};
         const int y = view.padding + line + 2 * view.gap;
         view.items.push_back({L"你", {view.padding, y, view.padding + 3 * line, y + item}});
-        ink_->warm_up(view);
+        scene().warm_up(view);
     }
 }
 
@@ -1862,7 +1904,7 @@ CandidatePopup::~CandidatePopup() {
 }
 
 void CandidatePopup::confirm_sonar(size_t index, bool closing) {
-    if (skin_.on("ink")) {
+    if (scene_skin()) {
         // 墨韵的上屏：朱砂印砸在选中的词上。
         if (ink_ && effects_enabled_ && window_ && index >= first_index_ && index - first_index_ < candidates_.size()) {
             const auto& choice = candidates_[index - first_index_];
@@ -1888,7 +1930,7 @@ void CandidatePopup::confirm_sonar(size_t index, bool closing) {
 
 void CandidatePopup::hide(bool animate) {
     if (animate && sonar_closing_) return;
-    if (skin_.on("ink") && ink_) {
+    if (scene_skin() && ink_) {
         if (animate && ink_->closing()) return;
         if (animate && window_ && effects_enabled_ && !flashing_ && !candidates_.empty()) {
             // 收卷：窗口改为鼠标穿透，动画放完由定时器 7 真正销毁。
@@ -1984,7 +2026,12 @@ void CandidatePopup::ensure_font(int dpi) {
     if (dpi_ == dpi && font_) return;
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
-        if (skin_.on("ink")) {
+        if (skin_.on("wine")) {
+            // 将进酒用衬线宋体，字号放大四成：排版量宽和 DirectWrite 绘制用同一款字。
+            metrics.lfMessageFont.lfHeight = metrics.lfMessageFont.lfHeight * 7 / 5;
+            metrics.lfMessageFont.lfWidth = 0;
+            wcscpy_s(metrics.lfMessageFont.lfFaceName, wine_font_family());
+        } else if (skin_.on("ink")) {
             // 墨韵用楷体，字号放大一半：排版量宽和 DirectWrite 绘制用同一款字。
             metrics.lfMessageFont.lfHeight = metrics.lfMessageFont.lfHeight * 3 / 2;
             metrics.lfMessageFont.lfWidth = 0;
@@ -2137,7 +2184,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (opening) {
         original_foreground_ = dismiss_ ? GetForegroundWindow() : nullptr;
         if (original_foreground_) SetTimer(window_, 3, 50, nullptr);
-        if (!(skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)) && !skin_.on("ink")) start_fade();
+        if (!(skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)) && !scene_skin()) start_fade();
     }
     update_effects(opening, code_changed);
     if (skin_.on("sonar") && effects_enabled_ && !code.empty() &&
@@ -2170,7 +2217,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     const int panel_width = resize_started_ ? std::min(maximum, std::max(width, resize_from_)) : width;
     effect_margin_ = particle_panel && effects_enabled_ ? scale(49, dpi) : 0;
     // 墨韵：卷轴的轴头、溅出的墨点和收卷的墨烟都画在面板外，留一圈边。
-    if (skin_.on("ink")) effect_margin_ = scale(34, dpi);
+    if (scene_skin()) effect_margin_ = scale(skin_.on("wine") ? 40 : 34, dpi);
     // stage 皮肤把窗口铺满虚拟屏幕：图层坐标就是屏幕坐标，面板自己决定落在哪。
     int window_x = point.x;
     int window_y = point.y;
@@ -2193,7 +2240,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     margin_right_ = std::max(0, window_width - margin_left_ - panel_width);
     margin_bottom_ = std::max(0, window_height - margin_top_ - height);
     const int radius = scale(2 * skin_.radius, dpi);
-    if (!particle_panel && !skin_.on("ink")) {
+    if (!particle_panel && !scene_skin()) {
         if (HRGN shape = radius > 0 ? CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
                                    : CreateRectRgn(0, 0, width, height)) {
             if (!SetWindowRgn(window_, shape, FALSE)) DeleteObject(shape);
@@ -2262,6 +2309,9 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
     if (skin_.on("embers") && changed) embers_until_ = now + 6000;
     if (skin_.on("patrol") && changed) { patrol_start_ = now; patrol_until_ = now + 1200; }
     if (skin_.on("seal") && changed) { seal_start_ = now; seal_until_ = now + 640; }
+    // 撕裂：开屏和每次敲键各抖一下，信号接通的那一瞬。
+    if (skin_.on("decode") && (opening || changed)) { decode_start_ = now; decode_until_ = now + 420; }
+    if (skin_.on("glitch") && (opening || changed)) { glitch_start_ = now; glitch_until_ = now + (opening ? 340 : 230); }
     if (skin_.on("seam") && changed && now >= flow_until_) {
         flow_start_ = now;
         flow_until_ = now + 1500;
@@ -2271,7 +2321,7 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
         press_until_ = now + pour_duration_ms;
     }
     if ((opening && border_start_) || stars_until_ > now || flow_until_ > now || press_until_ > now
-        || embers_until_ > now || patrol_until_ > now || seal_until_ > now)
+        || embers_until_ > now || patrol_until_ > now || seal_until_ > now || glitch_until_ > now || decode_until_ > now)
         pacer().start(window_, 2, kSlowFrameMs);
 }
 void CandidatePopup::make_star_field() {
@@ -2647,6 +2697,13 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         const wchar_t number[] = {static_cast<wchar_t>(L'1' + i), L'\0'};
         draw(dc, number, badge, first ? colors.accent : colors.badge_text, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
         const RECT text{badge.right + inset, box.top, box.right - inset, box.bottom};
+        double decode_ms = -1;
+        if (skin_.on("decode") && effects_enabled_ && decode_start_ && now < decode_until_)
+            decode_ms = double(now - decode_start_);
+        if (const char* freeze = std::getenv("OPENIME_DECODE_FREEZE"))  // 调试：定格解码（毫秒）
+            decode_ms = std::atof(freeze);
+        const Decoding decoding = decoding_of(choice.word, i, decode_ms, star_seed_);
+        const std::wstring shown = choice.word.substr(0, decoding.revealed) + decoding.garbage;
         if (glow) {
             const POINT directions[]{{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,1},{-1,1},{1,-1}};
             const int stroke = std::max(1, scale(1, dpi_));
@@ -2661,12 +2718,27 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             for (const POINT direction : directions) {
                 RECT outline = text;
                 OffsetRect(&outline, direction.x * stroke, direction.y * stroke);
-                draw(dc, choice.word.c_str(), outline, halo,
+                draw(dc, shown.c_str(), outline, halo,
                     DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
             }
         }
-        draw(dc, choice.word.c_str(), text, first ? colors.accent : colors.primary,
-            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (decoding.garbage.empty()) {
+            draw(dc, choice.word.c_str(), text, first ? colors.accent : colors.primary,
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        } else {
+            // 已解出的前缀用正常字色，后面还在乱码的部分用主题主色，像信号还没校验过。
+            const std::wstring head = choice.word.substr(0, decoding.revealed);
+            SIZE extent{};
+            if (!head.empty()) {
+                draw(dc, head.c_str(), text, first ? colors.accent : colors.primary,
+                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+                GetTextExtentPoint32W(dc, head.c_str(), static_cast<int>(head.size()), &extent);
+            }
+            RECT tail = text;
+            tail.left += extent.cx;
+            draw(dc, decoding.garbage.c_str(), tail, skin_.glow.a,
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
     }
     SetBkMode(dc, old_mode);
     SelectObject(dc, old_font);
@@ -2723,6 +2795,113 @@ void parallel_for(int count, int parts, const std::function<void(int, int)>& bod
     job.run();
     WaitForThreadpoolWorkCallbacks(work, FALSE);
     CloseThreadpoolWork(work);
+}
+// 赛博后期：直接在合成好的预乘 BGRA 帧上做，两张图层都画完以后才跑，所以对
+// 别的模块零侵入。scanlines = CRT 扫描线 + 一道缓慢滚过的刷新光带；
+// glitch = 敲键那一瞬的信号撕裂：横向错位的条带 + 红蓝通道分离 + 霓虹染色。
+// 预乘格式下只要每个通道都不超过 alpha 就合法：变暗是乘系数（alpha 不动），
+// 加光是加到通道上再把 alpha 抬到最亮通道。
+struct CyberPost {
+    DWORD* pixels = nullptr;
+    int stride = 0, left = 0, top = 0, width = 0, height = 0, dpi = 96;
+    bool scanlines = false, roll = false;
+    double glitch = -1;          // 0..1，<0 表示不在撕裂窗口里
+    unsigned seed = 0;
+    ULONGLONG now = 0, glitch_age = 0;
+    COLORREF tint_a{}, tint_b{}, tint_hot{};
+};
+inline DWORD add_light(DWORD pixel, double r, double g, double b) {
+    const unsigned pr = std::min(255u, static_cast<unsigned>((pixel >> 16) & 255) + static_cast<unsigned>(r));
+    const unsigned pg = std::min(255u, static_cast<unsigned>((pixel >> 8) & 255) + static_cast<unsigned>(g));
+    const unsigned pb = std::min(255u, static_cast<unsigned>(pixel & 255) + static_cast<unsigned>(b));
+    const unsigned pa = std::max(static_cast<unsigned>(pixel >> 24), brightest(pr, pg, pb));
+    return (pa << 24) | (pr << 16) | (pg << 8) | pb;
+}
+void cyber_post(const CyberPost& post) {
+    if (!post.pixels || post.width <= 0 || post.height <= 0) return;
+    const int unit = std::max(1, scale(1, post.dpi));
+    // 撕裂条带：每 45ms 换一组，看起来是信号在抖，而不是一帧一个样的雪花。
+    struct Band { int y0, y1, shift; int tint; };
+    Band bands[6]{};
+    int band_count = 0;
+    int split = 0;
+    double strength = 0;
+    if (post.glitch >= 0 && post.glitch < 1) {
+        strength = std::pow(1.0 - post.glitch, 1.4);
+        unsigned random = post.seed ^ static_cast<unsigned>((post.glitch_age / 45 + 1) * 2654435761u);
+        const auto next = [&] {
+            random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+            return random;
+        };
+        band_count = 3 + static_cast<int>(next() % 4);
+        for (int i = 0; i < band_count; ++i) {
+            const int h = scale(2 + static_cast<int>(next() % 11), post.dpi);
+            const int y0 = static_cast<int>(next() % static_cast<unsigned>(std::max(1, post.height)));
+            const int magnitude = scale(3 + static_cast<int>(next() % 13), post.dpi);
+            const int shift = static_cast<int>(std::lround(magnitude * strength)) * ((next() & 1) ? 1 : -1);
+            bands[i] = {y0, std::min(post.height, y0 + h), shift, static_cast<int>(next() % 3)};
+        }
+        split = std::max(post.glitch < 0.55 ? 1 : 0, static_cast<int>(std::lround(scale(4, post.dpi) * strength)));
+    }
+    // 刷新光带：4.2 秒从上到下扫一遍，带着一条极细的亮前沿。
+    const double period = 4200.0;
+    const double reach = std::max(6.0, post.height * 0.22);
+    const double phase = std::fmod(double(post.now), period) / period;
+    const double band_center = -reach + phase * (post.height + 2 * reach);
+    const double tr = GetRValue(post.tint_b), tg = GetGValue(post.tint_b), tb = GetBValue(post.tint_b);
+    parallel_for(post.height, parallel_lanes(), [&](int first, int end) {
+        std::vector<DWORD> row(static_cast<size_t>(post.width));
+        for (int y = first; y < end; ++y) {
+            DWORD* line = post.pixels + static_cast<size_t>(y + post.top) * post.stride + post.left;
+            const Band* band = nullptr;
+            for (int i = 0; i < band_count; ++i)
+                if (y >= bands[i].y0 && y < bands[i].y1) band = &bands[i];
+            if (band || split) {
+                std::copy(line, line + post.width, row.begin());
+                const int shift = band ? band->shift : 0;
+                const int spread = band ? split * 2 : split;
+                const auto at = [&](int x) {
+                    return row[static_cast<size_t>(std::clamp(x, 0, post.width - 1))];
+                };
+                for (int x = 0; x < post.width; ++x) {
+                    const DWORD red = at(x - shift + spread), green = at(x - shift), blue = at(x - shift - spread);
+                    const unsigned r = (red >> 16) & 255, g = (green >> 8) & 255, b = blue & 255;
+                    const unsigned a = std::max({static_cast<unsigned>(red >> 24), static_cast<unsigned>(green >> 24),
+                        static_cast<unsigned>(blue >> 24), r, g, b});
+                    // 原像素是透明的（圆角外）就别让错位把东西拖出去。
+                    if (!(row[static_cast<size_t>(x)] >> 24)) continue;
+                    line[x] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+                if (band) {
+                    const COLORREF tint = band->tint == 0 ? post.tint_a : band->tint == 1 ? post.tint_b : post.tint_hot;
+                    const double k = 0.30 * strength;
+                    for (int x = 0; x < post.width; ++x) {
+                        if (!(line[x] >> 24)) continue;
+                        line[x] = add_light(line[x], GetRValue(tint) * k, GetGValue(tint) * k, GetBValue(tint) * k);
+                    }
+                }
+            }
+            if (post.roll) {
+                const double d = std::abs(y - band_center) / reach;
+                if (d < 1) {
+                    double k = 0.075 * (1 - d) * (1 - d);
+                    if (y - band_center > 0 && y - band_center < unit) k += 0.16;   // 亮前沿
+                    for (int x = 0; x < post.width; ++x) {
+                        if ((line[x] >> 24) < 8) continue;
+                        line[x] = add_light(line[x], tr * k, tg * k, tb * k);
+                    }
+                }
+            }
+            if (post.scanlines && (y / unit) % 3 == 2) {
+                for (int x = 0; x < post.width; ++x) {
+                    const DWORD p = line[x];
+                    if ((p >> 24) < 8) continue;
+                    const unsigned r = ((p >> 16) & 255) * 13 / 16, g = ((p >> 8) & 255) * 13 / 16, b = (p & 255) * 13 / 16;
+                    line[x] = (p & 0xFF000000u) | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+    });
 }
 // side 交给线程池，here 在调用线程上做，两件都做完才返回（here 里可以放只能在本线程用的东西，比如 D2D）。
 void CALLBACK side_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
@@ -3022,14 +3201,50 @@ bool CandidatePopup::present(const RECT* frame) {
         }
     }
     });
+    if (!high_contrast() && (skin_.on("scanlines") || skin_.on("glitch"))) {
+        CyberPost post;
+        post.pixels = base.pixels;
+        post.stride = w;
+        post.left = left;
+        post.top = top;
+        post.width = std::min(panel_width, w - left);
+        post.height = std::min(panel_height, h - top);
+        post.dpi = dpi_;
+        post.scanlines = skin_.on("scanlines");
+        post.roll = post.scanlines && effects_enabled_;
+        post.now = frame_time;
+        if (skin_.on("glitch") && effects_enabled_ && frame_time < glitch_until_) {
+            post.glitch_age = frame_time - glitch_start_;
+            post.glitch = double(post.glitch_age) / double(glitch_until_ - glitch_start_);
+        }
+        if (const char* freeze = std::getenv("OPENIME_GLITCH_FREEZE")) {  // 调试：定格撕裂
+            post.glitch = std::atof(freeze);
+            post.glitch_age = 0;
+        }
+        post.seed = star_seed_ ^ static_cast<unsigned>(glitch_start_);
+        post.tint_a = skin_.glow.a;
+        post.tint_b = skin_.glow.b;
+        post.tint_hot = skin_.glow.hot;
+        cyber_post(post);
+    }
     POINT position{screen.left, screen.top}, origin{};
     SIZE size{w, h};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     return UpdateLayeredWindow(window_, nullptr, &position, &size, base.dc, &origin, 0, &blend, ULW_ALPHA);
 }
+PopupScene& CandidatePopup::scene() {
+    const bool wine = skin_.on("wine");
+    if (!ink_ || ink_is_wine_ != wine) {
+        if (wine) ink_ = std::make_unique<WineScene>();
+        else ink_ = std::make_unique<InkScene>();
+        ink_is_wine_ = wine;
+    }
+    return *ink_;
+}
+
 void CandidatePopup::present_ink() {
     if (!window_) return;
-    if (!ink_) ink_ = std::make_unique<InkScene>();
+    scene();
     RECT client{};
     GetClientRect(window_, &client);
     InkView view;
@@ -3055,7 +3270,7 @@ void CandidatePopup::present_ink() {
     view.items.reserve(candidates_.size());
     for (const auto& choice : candidates_) view.items.push_back({choice.word, choice.bounds});
     const auto now = frame_clock();
-    ink_->present(window_, view, now);
+    scene().present(window_, view, now);
     // ink 自己给的是旧的 16/33 ms 两档（忙/闲），按同样的规则翻倍。
     if (const UINT interval = ink_->interval(now)) pacer().start(window_, 7, interval <= 16 ? kFastFrameMs : kSlowFrameMs);
 }
@@ -3159,6 +3374,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
                 && now >= self->stars_until_ && now >= self->flow_until_ && now >= self->press_until_
+                && now >= self->glitch_until_ && now >= self->decode_until_
                 && !self->resize_started_ && !self->skin_.on("orbit")) pacer().stop(window, 2);
             return 0;
         }
@@ -3186,7 +3402,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
         } rest_after_frame{window};
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
-        if (self->skin_.on("ink") && !self->exit_started_) {
+        if (self->scene_skin() && !self->exit_started_) {
             EndPaint(window, &ps);
             self->present_ink();
             return 0;

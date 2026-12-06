@@ -32,23 +32,38 @@ struct InkView {
     std::vector<InkItem> items;
 };
 
-class InkScene {
+// 整窗自绘的候选框场景（墨韵、将进酒……）共用的接口：弹出、上屏、关闭都由
+// CandidatePopup 转发进来，场景自己决定画什么、什么时候停下定时器。
+class PopupScene {
+public:
+    virtual ~PopupScene() = default;
+    virtual void reset() = 0;
+    virtual void warm_up(const InkView& view) = 0;
+    virtual void commit(ULONGLONG now, RECT box, const std::wstring& word, bool closing) = 0;
+    virtual void close(ULONGLONG now) = 0;
+    virtual bool closing() const = 0;
+    virtual bool exit_done(ULONGLONG now) const = 0;
+    virtual UINT interval(ULONGLONG now) const = 0;
+    virtual bool present(HWND window, const InkView& view, ULONGLONG now) = 0;
+};
+
+class InkScene : public PopupScene {
 public:
     InkScene() = default;
-    ~InkScene();
+    ~InkScene() override;
     InkScene(const InkScene&) = delete;
     InkScene& operator=(const InkScene&) = delete;
 
-    void reset();
+    void reset() override;
     // 激活后空闲时调用：把第一帧的一次性初始化提前做掉。
-    void warm_up(const InkView& view);
-    void commit(ULONGLONG now, RECT box, const std::wstring& word, bool closing);
-    void close(ULONGLONG now);
-    bool closing() const { return close_start_ != 0; }
-    bool exit_done(ULONGLONG now) const;
+    void warm_up(const InkView& view) override;
+    void commit(ULONGLONG now, RECT box, const std::wstring& word, bool closing) override;
+    void close(ULONGLONG now) override;
+    bool closing() const override { return close_start_ != 0; }
+    bool exit_done(ULONGLONG now) const override;
     // 下一帧要隔多久；0 表示画面已经静止，可以停掉定时器。
-    UINT interval(ULONGLONG now) const;
-    bool present(HWND window, const InkView& view, ULONGLONG now);
+    UINT interval(ULONGLONG now) const override;
+    bool present(HWND window, const InkView& view, ULONGLONG now) override;
 
 private:
     struct Drop { ULONGLONG start; float x, y; unsigned seed; bool absorb; };

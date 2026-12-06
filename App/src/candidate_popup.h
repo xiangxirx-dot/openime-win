@@ -2,6 +2,7 @@
 #include "candidate_skin.h"
 #include "choice.h"
 #include "ink_scene.h"
+#include "wine_scene.h"
 #include <d2d1.h>
 #include <wrl/client.h>
 #include <functional>
@@ -112,7 +113,11 @@ private:
     void paint_sonar(HDC dc, RECT bounds, ULONGLONG now) const;
     // 墨韵皮肤（skin.ink）走自己的整窗 Direct2D 合成。
     void present_ink();
-    std::unique_ptr<InkScene> ink_;
+    // 整窗自绘场景：墨韵（ink）或将进酒（wine）。皮肤换了种类就重建。
+    std::unique_ptr<PopupScene> ink_;
+    bool ink_is_wine_ = false;
+    bool scene_skin() const { return skin_.on("ink") || skin_.on("wine"); }
+    PopupScene& scene();
     void start_fade();
     void start_resize_echo();
     void update_effects(bool opening, bool changed);
@@ -143,6 +148,10 @@ private:
     ULONGLONG flow_start_{}, flow_until_{};
     ULONGLONG press_start_{}, press_until_{};
     ULONGLONG embers_until_{}, patrol_start_{}, patrol_until_{}, seal_start_{}, seal_until_{};
+    // 赛博后期（glitch 模块）：信号撕裂只在敲键后两百来毫秒里跑。
+    ULONGLONG glitch_start_{}, glitch_until_{};
+    // 乱码解码（decode 模块）：候选先以自己的乱码出现，再逐字解出。
+    ULONGLONG decode_start_{}, decode_until_{};
     ULONGLONG sonar_scan_start_{}, sonar_scan_until_{}, sonar_echo_start_{};
     size_t sonar_code_length_{};
     int sonar_direction_ = 1;

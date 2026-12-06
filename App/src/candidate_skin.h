@@ -68,6 +68,7 @@ struct CandidateSkin {
     // 这套皮肤要装哪些效果模块。写了 modules: 就完全按它来（没列出的模块
     // 一律不跑），没写则按下面这些老开关推导，老皮肤一个键都不用改。
     // 可用名字：stars orbit border mist sonar ink solid seam press embers seal patrol
+    //           scanlines（CRT 扫描线 + 刷新光带） glitch（敲键信号撕裂 + 色散） decode（候选乱码逐字解码）
     std::vector<std::string> modules;
     SkinGlow glow;
     std::string image;
