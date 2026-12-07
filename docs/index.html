@@ -1,530 +1,453 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenIME 拼音 — 离线的 Windows 拼音输入法</title>
-<meta name="description" content="OpenIME 拼音是一个离线的 Windows x64 拼音输入法：21 万词纯文本词典、10 套候选窗皮肤、不联网、不收集输入内容。安装包 11.4 MB。">
+<title>开源！拼音 OpenIME · 皮肤可改、词库是插件</title>
+<meta name="description" content="OpenIME 拼音是开源的 Windows x64 拼音输入法。源码用 MIT 授权，皮肤是纯文本文件，词库是能自己往里扔的插件。离线，不联网。">
+<link rel="icon" href="assets/panel.png">
 <style>
   :root {
     --ground: #ebe5e3;
     --ink: #2b2622;
     --muted: #4a4038;
     --accent: #0f7d45;
-    --field: #dfd7d4;
-    --field-deep: #2b2622;
+    --deep: #1b1714;
     --paper: #f6f2f0;
-    --step: 4px;
     --pad: clamp(20px, 5vw, 88px);
-    --display: clamp(38px, 5.2vw, 78px);
-    --head: clamp(24px, 2.5vw, 36px);
-    --body: 17px;
+    --display: clamp(34px, 5.2vw, 84px);
+    --head: clamp(26px, 3vw, 40px);
+    --lead: 20px;
+    --body: 16px;
     --small: 14px;
-    --note: 14px;
-    --ease: cubic-bezier(.2,.7,.2,1);
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
   body {
-    margin: 0;
-    background: var(--ground);
-    color: var(--ink);
-    font-family: "Switzer", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-    font-size: var(--body);
-    line-height: 1.55;
-    letter-spacing: -0.005em;
-    text-rendering: optimizeLegibility;
+    margin: 0; background: var(--ground); color: var(--ink);
+    font: 400 var(--body)/1.55 "Switzer", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    overflow-x: hidden;
   }
-  h1, h2, h3 { margin: 0; font-weight: 700; letter-spacing: -0.025em; line-height: 0.98; text-wrap: balance; }
-  p { margin: 0; max-width: 62ch; }
   a { color: inherit; }
   img { display: block; max-width: 100%; }
-  button, input { font: inherit; color: inherit; }
-  :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-  ::selection { background: var(--accent); color: var(--paper); }
+  h1, h2, h3, p, figure, blockquote { margin: 0; }
+  code, pre { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
 
-  .wrap { width: 100%; max-width: 1360px; margin: 0 auto; padding: 0 var(--pad); }
-  .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 24px; }
+  .wrap { width: 100%; max-width: 1360px; margin: 0 auto; padding-left: var(--pad); padding-right: var(--pad); }
+  .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: 24px; }
 
-  /* ---------- 顶部 ---------- */
-  .top { padding-top: 26px; }
-  .top .grid { align-items: center; }
-  .mark { grid-column: 1 / span 4; display: flex; align-items: baseline; gap: 10px; text-decoration: none; }
-  .mark b { font-size: 20px; letter-spacing: -0.02em; }
-  .mark span { font-size: var(--small); color: var(--muted); }
+  /* 顶栏 */
+  .top { padding-top: 26px; align-items: center; }
+  .mark { grid-column: 1 / span 4; font-size: var(--body); font-weight: 700; letter-spacing: -.01em; }
+  .mark span { font-weight: 400; color: var(--muted); margin-left: 10px; }
   .nav { grid-column: 5 / span 5; display: flex; gap: 26px; font-size: var(--small); }
   .nav a { text-decoration: none; color: var(--muted); }
   .nav a:hover { color: var(--ink); }
   .top-act { grid-column: 10 / span 3; justify-self: end; }
 
-  .dl {
+  .btn {
     display: inline-flex; align-items: center; gap: 10px;
-    background: var(--accent); color: var(--paper);
-    padding: 14px 22px; border: 0; border-radius: 2px;
-    font-size: 16px; font-weight: 500; text-decoration: none;
-    cursor: pointer; transition: background .18s var(--ease), transform .18s var(--ease);
+    background: var(--accent); color: #fff; text-decoration: none;
+    padding: 15px 24px; font-size: var(--body); font-weight: 500;
+    border-radius: 3px; transition: transform .18s ease, background .18s ease;
   }
-  .dl:hover { background: #0b6a3a; }
-  .dl:active { transform: translateY(1px); }
-  .dl--small { padding: 11px 16px; font-size: var(--small); }
+  .btn:hover { background: #0c6637; transform: translateY(-1px); }
+  .btn--ghost {
+    background: rgba(43, 38, 34, .1); color: var(--ink);
+    padding: 15px 22px;
+  }
+  .btn--ghost:hover { background: rgba(43, 38, 34, .06); color: var(--ink); }
 
-  /* ---------- 首屏 ---------- */
-  .hero { padding-top: clamp(48px, 7vw, 108px); }
-  .hero h1 { grid-column: 1 / span 6; font-size: var(--display); }
-  .hero .lede { grid-column: 1 / span 6; margin-top: 26px; color: var(--ink); max-width: 46ch; font-size: 20px; line-height: 1.45; }
-  .hero .act { grid-column: 1 / span 6; margin-top: 34px; display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
-  .meta { font-size: var(--small); color: var(--muted); }
-  .meta b { font-weight: 500; color: var(--ink); }
-  .stage { grid-column: 7 / span 6; align-self: end; background: #17131c; padding: 26px; position: relative; }
-  .stage img { width: 100%; height: auto; }
-  .stage .cap { display: block; margin-top: 14px; font-size: 16px; color: #cfc4bd; }
+  /* 首屏 */
+  .hero { padding-top: clamp(40px, 5.6vw, 84px); align-items: end; }
+  .hero h1 { grid-column: 1 / span 12; font-size: var(--display); font-weight: 700; line-height: .96; letter-spacing: -.035em; }
+  .hero .lede { grid-column: 1 / span 6; margin-top: 26px; font-size: var(--lead); line-height: 1.45; max-width: 40ch; }
+  .hero .act { grid-column: 1 / span 7; margin-top: 34px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .hero .act .note { font-size: var(--small); color: var(--muted); }
+  .stage {
+    grid-column: 8 / span 5; align-self: end; background: var(--deep);
+    padding: 30px 26px 22px; position: relative;
+  }
+  .stage img { width: 100%; height: auto; transition: transform 6s ease-out; }
+  .stage.in img { transform: scale(1.04); }
+  .stage .cap { margin-top: 14px; font-size: var(--small); color: #b9aca4; }
 
-  /* 签名动效：图从边缘展开，图内轻微回缩 */
-  .shutter { clip-path: inset(0 0 0 100%); transition: clip-path 1.1s var(--ease); }
-  .shutter.in { clip-path: inset(0 0 0 0); }
-  .shutter img { transform: scale(1.12); transition: transform 1.6s var(--ease); }
-  .shutter.in img { transform: scale(1); }
+  section { padding-top: clamp(64px, 7.4vw, 132px); }
+  h2 { font-size: var(--head); font-weight: 700; line-height: 1.08; letter-spacing: -.02em; }
+  .kicker-src { font-size: var(--small); color: var(--muted); }
 
-  /* ---------- 通用节 ---------- */
-  section { padding-top: clamp(64px, 7vw, 124px); }
-  .lede-s { color: var(--muted); }
-  .rise { opacity: 0; transform: translateY(22px); transition: opacity .6s var(--ease), transform .6s var(--ease); }
-  .rise.in { opacity: 1; transform: none; }
-  .sep { grid-column: 1 / span 12; height: 0; }
-  .d1 { transition-delay: 80ms; }
-  .d2 { transition-delay: 160ms; }
-  .d3 { transition-delay: 240ms; }
+  /* 三根支柱 */
+  .pillar h2 { max-width: 22ch; }
+  .pillar .say { grid-column: 1 / span 4; margin-top: 22px; font-size: var(--lead); line-height: 1.45; }
+  .pillar .say + .say { margin-top: 14px; color: var(--muted); font-size: var(--body); }
+  .pillar .side { grid-column: 6 / span 7; }
 
-  /* ---------- 带页边注的面板 ---------- */
-  .notes { align-items: start; }
-  .notes h2 { grid-column: 1 / span 4; font-size: var(--head); text-align: right; }
-  .notes .shot { grid-column: 4 / span 6; background: var(--field-deep); padding: 14px; justify-self: center; }
-  .notes .shot img { width: 100%; max-height: 540px; width: auto; max-width: 100%; }
-  .note { grid-column: 10 / span 3; font-size: var(--small); color: var(--muted); padding-left: 14px; }
-  .note b { display: block; color: var(--ink); font-size: 16px; font-weight: 500; margin-bottom: 4px; }
-  .note--l { grid-column: 1 / span 3; padding-left: 0; padding-right: 14px; text-align: right; }
-  .note--l b { text-align: right; }
-  .notes .stack-l, .notes .stack-r { display: contents; }
+  pre {
+    background: var(--deep); color: #e9e2dd; padding: 22px 24px;
+    font-size: var(--small); line-height: 1.7; overflow-x: auto; border-radius: 3px;
+  }
+  pre b { color: #8fe3b8; font-weight: 400; }
+  pre i { color: #9d8f86; font-style: normal; }
 
-  /* ---------- 能打字的标题 ---------- */
-  .try h2 { grid-column: 1 / span 8; font-size: var(--head); margin-bottom: 20px; }
-  .try .field { grid-column: 1 / span 7; margin-top: 30px; }
+  .facts { grid-column: 1 / span 12; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: rgba(43,38,34,.18); margin-top: 40px; }
+  .fact { background: var(--ground); padding: 22px 20px 24px; }
+  .fact b { display: block; font-size: clamp(26px, 2.6vw, 38px); font-weight: 700; letter-spacing: -.02em; }
+  .fact span { display: block; margin-top: 6px; font-size: var(--small); color: var(--muted); }
+
+  /* 深色带：开源 */
+  .oshi { background: var(--deep); color: #efe7e2; margin-top: clamp(64px, 7.4vw, 132px); padding: 0; }
+  .oshi .inner { padding-top: clamp(56px, 6vw, 96px); padding-bottom: clamp(56px, 6vw, 96px); }
+  .oshi h2 { grid-column: 1 / span 6; color: #fff; }
+  .oshi .say { grid-column: 1 / span 5; margin-top: 22px; color: #cdc0b8; font-size: var(--lead); line-height: 1.45; }
+  .oshi .say + .say { font-size: var(--body); margin-top: 14px; color: #a9998f; }
+  .oshi pre { grid-column: 7 / span 6; background: #0f0c0a; color: #d8cfc9; margin-top: 6px; }
+  .oshi .btn { margin-top: 28px; }
+  .oshi .row { grid-column: 1 / span 12; display: flex; gap: 26px; flex-wrap: wrap; margin-top: 34px; font-size: var(--small); color: #a9998f; }
+  .oshi .row b { color: #efe7e2; font-weight: 500; }
+
+  /* 皮肤 */
+  .skins .gal { grid-column: 1 / span 7; display: grid; gap: 20px; }
+  .plate { background: var(--deep); padding: 24px; }
+  .plate--light { background: #fff; }
+  .skins .side { grid-column: 8 / span 5; }
+  .skins h2 { max-width: 18ch; margin-bottom: 34px; }
+  .skin-name { display: flex; justify-content: space-between; margin-top: 12px; font-size: var(--small); color: var(--muted); }
+
+  /* 词库 */
+  .lex h2 { max-width: 20ch; margin-bottom: 34px; }
+  .lex .say { grid-column: 1 / span 5; margin-top: 22px; font-size: var(--lead); line-height: 1.45; }
+  .lex .say + .say { font-size: var(--body); color: var(--muted); }
+  .lex pre { grid-column: 7 / span 6; margin-top: 6px; }
+  .lex .flows { grid-column: 1 / span 12; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-top: 44px; }
+  .flow { border-top: 2px solid var(--ink); padding-top: 14px; }
+  .flow b { display: block; font-size: var(--body); font-weight: 500; }
+  .flow span { display: block; margin-top: 8px; color: var(--muted); font-size: var(--small); }
+
+  /* 试打 */
+  .try h2 { max-width: 14ch; margin-bottom: 26px; }
+  .try .field { grid-column: 1 / span 7; margin-top: 26px; }
   .typebox {
-    width: 100%;
-    background: transparent; border: 0; border-bottom: 3px solid var(--ink);
-    padding: 6px 0 12px;
-    font-size: clamp(30px, 5.6vw, 86px); font-weight: 700; letter-spacing: -0.03em;
-    line-height: 1.05;
+    width: 100%; background: transparent; border: 0; border-bottom: 3px solid var(--ink);
+    padding: 6px 0 12px; color: var(--ink);
+    font: 700 clamp(28px, 4.6vw, 72px)/1.05 "Switzer", "Segoe UI", system-ui, sans-serif;
+    letter-spacing: -.02em;
   }
+  .typebox:focus { outline: none; border-color: var(--accent); }
   .typebox::placeholder { color: #b3a49c; }
-  .answer { grid-column: 1 / span 7; margin-top: 26px; font-size: var(--body); color: var(--ink); min-height: 3.2em; }
-  .answer .cand { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
-  .cand span {
-    background: var(--paper); padding: 9px 14px; border-radius: 2px; font-size: 16px;
-  }
-  .cand span i { font-style: normal; color: var(--muted); margin-right: 7px; font-size: 14px; }
-  .try .shot { grid-column: 8 / span 5; align-self: end; background: #17131c; padding: 22px; }
-  .try .shot img { width: 100%; }
-  .try .shot span { display: block; margin-top: 12px; color: #d8cdc7; font-size: var(--small); }
-  .try-note { grid-column: 1 / span 7; margin-top: 18px; color: var(--ink); font-size: 16px; }
-  .samples { grid-column: 1 / span 8; margin-top: 26px; display: flex; gap: 22px; flex-wrap: wrap; }
+  .answer { grid-column: 1 / span 7; margin-top: 24px; font-size: var(--body); min-height: 4em; }
+  .answer .meta { color: var(--muted); }
+  .cand { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .cand span { display: inline-flex; align-items: baseline; gap: 8px; background: var(--paper); padding: 10px 16px; font-size: var(--lead); }
+  .cand i { font-style: normal; font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .samples { grid-column: 1 / span 12; display: flex; gap: 8px; flex-wrap: wrap; margin-top: 26px; }
   .samples button {
-    background: none; border: 0; padding: 0; cursor: pointer; font-size: var(--small);
-    color: var(--muted); text-decoration: underline; text-underline-offset: 4px;
-    transition: color .16s var(--ease);
+    background: rgba(43,38,34,.09); border: 0; color: var(--muted);
+    font: 400 var(--small)/1 "Switzer", "Segoe UI", system-ui, sans-serif;
+    padding: 9px 13px; cursor: pointer;
   }
-  .samples button:hover { color: var(--ink); }
+  .samples button:hover { border-color: var(--ink); color: var(--ink); }
+  .try .shot { grid-column: 9 / span 4; align-self: end; background: var(--deep); padding: 20px; }
+  .try .shot span { display: block; margin-top: 12px; color: #b9aca4; font-size: var(--small); }
 
-  /* ---------- 全宽图带 ---------- */
-  .band { padding-top: clamp(96px, 11vw, 200px); }
-  .band .field { background: var(--field-deep); padding: clamp(20px, 4vw, 56px) var(--pad); }
-  .band .field img { width: 100%; height: auto; }
-  .band .cap { margin-top: 18px; color: #d8cdc7; font-size: var(--small); max-width: 60ch; }
+  /* 数字带 */
+  .scale { background: var(--deep); color: #efe7e2; margin-top: clamp(64px, 7.4vw, 132px); }
+  .scale .inner { padding-top: clamp(48px, 5vw, 80px); padding-bottom: clamp(48px, 5vw, 80px); }
+  .scale h2 { grid-column: 1 / span 5; color: #fff; }
+  .scale .slider { grid-column: 1 / span 5; margin-top: 28px; }
+  .scale input[type=range] { width: 100%; accent-color: #8fe3b8; }
+  .scale .big { grid-column: 6 / span 7; justify-self: end; text-align: right; font-size: clamp(72px, 11vw, 168px); font-weight: 700; line-height: .84; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+  .scale .explain { grid-column: 1 / span 6; margin-top: 26px; color: #b9aca4; font-size: var(--body); max-width: 40ch; }
 
-  /* ---------- 皮肤砖 ---------- */
-  .wall h2 { grid-column: 1 / span 6; font-size: var(--head); }
-  .wall .count { grid-column: 7 / span 6; justify-self: end; align-self: end; font-size: var(--small); color: var(--muted); max-width: 34ch; }
-  .bricks { row-gap: 28px; margin-top: 40px; }
-  .wall-note { grid-column: 1 / span 12; margin-top: 30px; font-size: 20px; color: var(--ink); }
-  .brick { grid-column: span 4; }
-  .brick .plate { background: #17131c; display: grid; place-items: center; padding: clamp(18px, 2.6vw, 38px); }
-  .brick .plate img { width: 100%; height: auto; }
-  .brick .bar { background: var(--paper); padding: 16px 20px 18px; }
-  .brick .bar b { display: block; font-size: 16px; font-weight: 500; }
-  .brick .bar span { display: block; margin-top: 6px; font-size: 16px; color: var(--muted); }
-
-  /* ---------- 装法 ---------- */
-  .steps .left { grid-column: 1 / span 5; }
-  .steps h2 { font-size: var(--head); margin-bottom: 40px; }
-  .step { padding: 26px 0; border-top: 0; }
-  .step h3 { font-size: 24px; line-height: 1.15; margin-bottom: 10px; }
-  .step p { color: var(--ink); font-size: 16px; max-width: 40ch; }
-  .steps .right { grid-column: 7 / span 6; }
-  .pinned { position: sticky; top: 12vh; background: var(--field-deep); padding: 18px; }
-  .pinned img { width: 100%; }
-  .pinned .cap { color: #cfc4bd; font-size: var(--note); margin-top: 12px; }
-
-  /* ---------- 数字 ---------- */
-  .num h2 { grid-column: 1 / span 6; font-size: clamp(24px, 2.2vw, 36px); }
-  .num .slider { grid-column: 1 / span 5; margin-top: 34px; }
-  .num input[type=range] { width: 100%; accent-color: var(--accent); }
-    .num { overflow: hidden; }
-  .num { padding-bottom: 56px; }
-  .num .big { grid-column: 1 / span 7; margin-top: 30px; font-size: clamp(96px, 13.5vw, 196px); font-weight: 700; letter-spacing: -0.03em; line-height: .86; font-variant-numeric: tabular-nums; }
-  .num .explain { grid-column: 8 / span 5; align-self: end; font-size: 16px; color: var(--muted); max-width: 34ch; }
-
-  /* ---------- 问题 ---------- */
-  .faq .side { grid-column: 1 / span 4; }
-  .faq h2 { font-size: var(--head); }
-  .faq .side p { margin-top: 18px; color: var(--muted); font-size: var(--small); }
+  /* 问题 */
+  .faq h2 { max-width: 10ch; margin-bottom: 30px; }
+  .faq .side p { color: var(--muted); font-size: var(--small); max-width: 26ch; }
   .faq .list { grid-column: 5 / span 8; }
-  .faq details { background: var(--paper); margin-bottom: 4px; }
+  .faq details { background: var(--paper); margin-bottom: 3px; }
   .faq summary {
-    list-style: none; cursor: pointer; padding: 22px 24px; font-size: 20px; font-weight: 500;
-    display: flex; justify-content: space-between; align-items: center; gap: 20px;
+    list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 20px;
+    padding: 22px 24px; font-size: var(--lead); cursor: pointer;
   }
   .faq summary::-webkit-details-marker { display: none; }
-  .faq summary::after { content: "+"; font-size: 24px; font-weight: 400; color: var(--muted); }
-  .faq details[open] { background: var(--accent); color: var(--paper); }
-  .faq details[open] summary::after { content: "–"; color: var(--paper); }
-  .faq details p { padding: 0 24px 24px; font-size: 16px; max-width: 56ch; color: inherit; }
+  .faq summary::after { content: "+"; font-size: 24px; color: var(--muted); }
+  .faq details[open] { background: var(--accent); color: #fff; }
+  .faq details[open] summary::after { content: "−"; color: #fff; }
+  .faq details p { padding: 0 24px 24px; font-size: var(--body); max-width: 58ch; color: inherit; }
+  .faq details p code { background: rgba(255,255,255,.16); padding: 1px 5px; }
 
-  /* ---------- 页脚 ---------- */
-  footer { margin-top: clamp(96px, 11vw, 180px); }
-  .foot-top { row-gap: 26px; padding-bottom: 40px; }
-  .foot-top .say { grid-column: 1 / span 4; font-size: var(--small); color: var(--muted); max-width: 30ch; }
-  .foot-top .col { grid-column: span 2; font-size: var(--small); }
-  .foot-top .col b { display: block; font-weight: 500; margin-bottom: 8px; }
-  .foot-top .col a { display: block; color: var(--muted); text-decoration: none; padding: 2px 0; }
-  .foot-top .col a:hover { color: var(--ink); }
-  .foot-top .where { grid-column: 10 / span 3; font-size: var(--small); color: var(--muted); }
-  .foot-bottom { background: var(--field-deep); color: var(--paper); padding: 34px 0 40px; }
-  .foot-bottom .grid { align-items: end; }
-  .foot-bottom .sig { grid-column: 1 / span 6; font-size: clamp(26px, 2.6vw, 40px); font-weight: 700; letter-spacing: -0.03em; }
-  .foot-bottom .hash { grid-column: 7 / span 6; font-size: 14px; line-height: 1.7; color: #b9aca6; word-break: break-all; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
-  .foot-bottom .go {
-    grid-column: 1 / span 12; margin-top: 26px; display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap;
-    font-size: var(--small); color: #b9aca6;
-  }
-  .foot-bottom a { color: var(--paper); text-decoration: none; }
-  .foot-bottom a:hover { text-decoration: underline; text-underline-offset: 4px; }
+  /* 页脚 */
+  footer { background: var(--deep); color: #efe7e2; margin-top: clamp(64px, 7.4vw, 132px); }
+  .foot { padding-top: 52px; padding-bottom: 44px; }
+  .foot .say { grid-column: 1 / span 4; font-size: var(--lead); line-height: 1.4; }
+  .foot .col { grid-column: 6 / span 2; font-size: var(--small); }
+  .foot .col b { display: block; color: #a9998f; font-weight: 400; margin-bottom: 10px; }
+  .foot .col a { display: block; text-decoration: none; color: #efe7e2; margin-bottom: 8px; }
+  .foot .col a:hover { color: #8fe3b8; }
+  .foot .cta { grid-column: 9 / span 4; justify-self: end; text-align: right; }
+  .foot .cta a { font-size: var(--lead); text-decoration: none; border-bottom: 2px solid #8fe3b8; padding-bottom: 3px; }
+  .foot-bottom { grid-column: 1 / span 12; display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-top: 54px; font-size: var(--small); color: #a9998f; }
+  .foot-bottom .hash { font-variant-numeric: tabular-nums; word-break: break-all; max-width: 52ch; }
+
+  /* 入场 */
+  .rise { opacity: 0; transform: translateY(22px); transition: opacity .5s ease, transform .5s ease; }
+  .rise.in { opacity: 1; transform: none; }
+  .d1 { transition-delay: .08s; } .d2 { transition-delay: .16s; } .d3 { transition-delay: .24s; }
+  .shutter { clip-path: inset(0 100% 0 0); transition: clip-path 1.1s cubic-bezier(.2,.7,.2,1); }
+  .shutter.in { clip-path: inset(0 0 0 0); }
+  .sep { grid-column: 1 / span 12; height: 0; }
+  .standfirst { margin: 16px 0 26px; font-size: var(--lead); }
+  .standfirst b { font-weight: 700; }
+  .close { grid-column: 1 / span 12; margin-top: 34px; font-size: var(--lead); color: var(--muted); max-width: 56ch; }
 
   @media (max-width: 1080px) {
     .mark, .nav, .top-act { grid-column: span 12; justify-self: start; }
     .nav { margin-top: 14px; gap: 20px; }
     .top-act { margin-top: 16px; }
     .hero h1, .hero .lede, .hero .act { grid-column: 1 / span 12; }
-    .stage, .hero .shot-cap { grid-column: 1 / span 12; }
-    .notes h2 { grid-column: 1 / span 12; text-align: left; margin-bottom: 26px; }
-    .notes .shot { grid-column: 1 / span 12; }
-    .note, .note--l { grid-column: 1 / span 12; text-align: left; padding: 0; margin-top: 18px; }
-    .note--l b { text-align: left; }
-    .wall h2 { grid-column: 1 / span 7; }
-    .brick { grid-column: span 4; }
-    .wall .count { grid-column: 8 / span 5; justify-self: end; margin-top: 0; }
-    .try h2, .try .answer, .samples, .try-note, .try .shot { grid-column: 1 / span 12; }
+    .stage { grid-column: 1 / span 12; margin-top: 34px; }
+    .pillar h2, .pillar .say { grid-column: 1 / span 12; }
+    .pillar .side { grid-column: 1 / span 12; margin-top: 28px; }
+    .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .oshi h2, .oshi .say, .oshi pre { grid-column: 1 / span 12; }
+    .oshi pre { margin-top: 28px; }
+    .skins .gal, .skins .side { grid-column: 1 / span 12; }
+    .skins .side { margin-top: 30px; }
+    .lex h2, .lex .say, .lex pre { grid-column: 1 / span 12; }
+    .lex pre { margin-top: 26px; }
+    .lex .flows { grid-template-columns: 1fr; gap: 18px; }
+    .try h2, .try .field, .answer, .samples, .try .shot { grid-column: 1 / span 12; }
     .try .shot { margin-top: 26px; }
-    .steps .left, .steps .right { grid-column: 1 / span 12; }
-    .pinned { position: static; margin-top: 30px; }
-    .num .big { grid-column: 1 / span 7; }
-    .num .explain { grid-column: 8 / span 5; margin-top: 28px; }
-    .faq .side, .faq .list { grid-column: 1 / span 12; }
-    .faq .side { margin-bottom: 24px; }
-    .foot-top .say, .foot-top .where { grid-column: 1 / span 12; }
-    .foot-top .col { grid-column: span 4; }
-    .foot-bottom .sig, .foot-bottom .hash { grid-column: 1 / span 12; }
-    .foot-bottom .hash { margin-top: 20px; }
+    .scale h2, .scale .slider, .scale .explain { grid-column: 1 / span 12; }
+    .scale .big { grid-column: 1 / span 12; justify-self: start; text-align: left; margin-top: 26px; }
+    .faq h2, .faq .side p, .faq .list { grid-column: 1 / span 12; }
+    .faq .list { margin-top: 24px; }
+    .foot .say, .foot .col, .foot .cta { grid-column: 1 / span 12; }
+    .foot .col { margin-top: 28px; }
+    .foot .cta { justify-self: start; text-align: left; margin-top: 28px; }
   }
   @media (max-width: 620px) {
-    :root { --body: 16px; }
-    .top-act { display: none; }
     .grid > * { grid-column: 1 / span 12; }
-    .wall .count { justify-self: start; margin-top: 10px; }
-    .brick .plate { padding: 14px; }
+    .facts { grid-template-columns: 1fr; }
+    .top-act { display: none; }
+    .skins .gal { gap: 14px; }
   }
   @media (prefers-reduced-motion: reduce) {
     * { transition-duration: .01ms !important; animation-duration: .01ms !important; }
     .rise { opacity: 1; transform: none; }
     .shutter { clip-path: inset(0 0 0 0); }
-    .shutter img { transform: none; }
   }
 </style>
 </head>
 <body>
 
-<header class="top wrap">
-  <div class="grid">
-    <a class="mark" href="#top"><b>OpenIME 拼音</b><span>离线的 Windows 输入法</span></a>
-    <nav class="nav">
-      <a href="#what">它管什么</a>
-      <a href="#try">试一下</a>
-      <a href="#skins">皮肤</a>
-      <a href="#how">怎么装</a>
-      <a href="#faq">问题</a>
-    </nav>
-    <div class="top-act">
-      <a class="dl dl--small" href="https://github.com/xiangxirx-dot/openime-win/releases/latest/download/OpenIME-Setup-x64.exe">下载 11.4 MB</a>
-    </div>
-  </div>
+<header class="top wrap grid">
+  <p class="mark">OpenIME 拼音<span>Windows x64 · 离线</span></p>
+  <nav class="nav">
+    <a href="#source">开源</a>
+    <a href="#skins">皮肤</a>
+    <a href="#lexicon">词库</a>
+    <a href="#try">试打</a>
+    <a href="#faq">问题</a>
+  </nav>
+  <div class="top-act"><a class="btn" href="https://github.com/xiangxirx-dot/openime-win/releases/latest/download/OpenIME-Setup-x64.exe" download>下载 11.4 MB</a></div>
 </header>
 
-<main id="top">
+<main>
+<section class="hero wrap grid">
+  <div class="sep" aria-hidden="true"></div>
+  <h1>开源！拼音 OpenIME</h1>
+  <p class="lede">OpenIME 拼音是一个开源的 Windows x64 拼音输入法。MIT 授权，源码在 GitHub 上；皮肤是一个纯文本文件；词库是插件，想加什么就丢什么进去。全程离线，输入内容不出本机。安装包 11,996,013 字节，Windows 10 / 11 x64。</p>
+  <div class="act">
+    <a class="btn" href="https://github.com/xiangxirx-dot/openime-win/releases/latest/download/OpenIME-Setup-x64.exe" download>下载安装包 ↓</a>
+    <a class="btn btn--ghost" href="https://github.com/xiangxirx-dot/openime-win">看源码</a>
+  </div>
+  <div class="stage shutter" id="heroShot">
+    <img src="assets/skin-6.png" width="700" height="209" alt="OpenIME 候选窗实拍：键入 gonggongjiaotong，候选为公共交通、公共、公交、公共汽车">
+    <span class="cap">候选窗按真实尺寸截的。这身是「潮汐测绘」，装在 skins\ 里就行。</span>
+  </div>
+</section>
 
-  <section class="hero wrap">
-    <div class="grid">
-      <div class="sep" aria-hidden="true"></div>
-      <h1>打字不该联网</h1>
-      <p class="lede">OpenIME 拼音是一个 Windows x64 的拼音输入法。21 万词的词典躺在你自己的硬盘上，候选窗由本机 librime 算出来，输入内容一个字都不往外发。</p>
-      <div class="act">
-        <a class="dl" href="https://github.com/xiangxirx-dot/openime-win/releases/latest/download/OpenIME-Setup-x64.exe" download>
-          下载安装包
-          <span aria-hidden="true">↓</span>
-        </a>
-        <span class="meta"><b>11,996,013 字节</b> · v0.1.2 · Windows 10 / 11 x64</span>
-      </div>
-      <div class="stage shutter" id="heroShot"><img src="assets/skin-6.png" width="700" height="209" alt="OpenIME 候选窗实拍：键入 gonggongjiaotong，候选为公共交通、公共、公交、公共汽车"><span class="cap">候选窗按真实尺寸截的，一字未改。四个候选按 1–4 选。</span></div>
+<section class="pillar wrap" id="source">
+  <h2>整个输入法都在仓库里</h2>
+  <div class="grid">
+    <div class="facts">
+      <div class="fact"><b>MIT</b><span>授权，商用、改、闭源分发都行</span></div>
+      <div class="fact"><b>42</b><span>个源文件，TSF 到词库脚本一应俱全</span></div>
+      <div class="fact"><b>librime</b><span>候选由本地引擎算，不联网</span></div>
+      <div class="fact"><b>0</b><span>行代码需要联网才能跑</span></div>
     </div>
-  </section>
+、核心是二进制」。TSF 接入、候选窗绘制、皮肤解析、排序与记忆、词库合并脚本，全都是仓库里的 C++ 和 Python。</p>
+    <p class="say">想看哪一步怎么算出来的，就翻到那个文件；想改，就改完 <code>build.cmd</code> 重编。</p>
+    <div class="side">
+      <a class="btn btn--ghost" href="https://github.com/xiangxirx-dot/openime-win">打开仓库 →</a>
+      <pre><i># 克隆、编译、装上</i>
+git clone https://github.com/xiangxirx-dot/openime-win
+cd openime-win\App
+build.cmd            <i># 出 LocalPinyin.dll + 两组 smoke 自测</i>
+build.cmd /install   <i># 注册到当前用户</i>
 
-  <section class="notes wrap" id="what">
-    <div class="grid">
-      <div class="sep" aria-hidden="true"></div>
-      <h2>装完就在那儿<br>不吵不弹</h2>
-      <div class="shot">
-        <img src="assets/panel.png" width="1000" height="899" alt="OpenIME 设置面板：输入模式、明暗三选、皮肤列表、词频学习、维护与更新">
-      </div>
-      <p class="note note--l rise"><b>两种键盘</b>全拼、双拼并存，双拼可选自然码、小鹤、微软等键位方案，关掉就回到全拼。</p>
-      <p class="note note--l rise d1"><b>明暗三选</b>跟随系统、浅色、深色。皮肤自己决定这两套配色差多少，差得太少的就只留一套。</p>
-      <p class="note note--l rise d2"><b>行内拼音</b>拼音直接写进输入框里再上屏，不是只在候选窗里显示。浏览器、记事本、地址栏都一样。</p>
-      <p class="note rise"><b>词频学习</b>哪个词你上屏过，就往前挪；连字带拼音一起记，不是只记一个词干。</p>
-      <p class="note rise d1"><b>自造词</b>亲手拼出来的组合单独一条路：整串一次打完的排第一，逐字拼的按权重加分。</p>
-      <p class="note rise d2"><b>不装服务</b>没有开机自启的守护进程，没有账号，没有云同步。设置全在注册表，卸载不带走。</p>
+<i># 目录里有 42 个源文件，按职责分开</i>
+tsf.cpp              <b>TSF 接入、组合、上屏</b>
+candidate_popup.cpp  <b>候选窗绘制与定位</b>
+candidate_skin.cpp   <b>皮肤解析</b>
+engine.cpp           <b>候选合成：记忆、搭配、分段凑、姓名</b></pre>
     </div>
-  </section>
+    <p class="close">仓库里还带着构建脚本、自测、回归语料与安装包脚本，克隆下来就能复现这里说的每一件事。</p>
+  </div>
+</section>
+
+  <section class="skins wrap" id="skins">
+  <h2>皮肤就是一个文本文件</h2>
+  <p class="standfirst"><b>十套现成，改一行颜色就成你的</b></p>
+  <div class="grid">
+    <div class="gal">
+      <figure class="rise">
+        <div class="plate"><img src="assets/skin-4.png" width="676" height="165" alt="薄荷皮肤：浅绿圆角的候选窗"></div>
+        <figcaption class="skin-name"><span>薄荷：浅色底、12px 圆角，八个颜色全在文件里</span></figcaption>
+      </figure>
+      <figure class="rise d1">
+        <div class="plate plate--light"><img src="assets/skin-5.png" width="676" height="165" alt="简约女巫皮肤：白底加一笔薰衣草色的候选窗"></div>
+        <figcaption class="skin-name"><span>简约女巫：白底，只给选中项留一笔薰衣草色</span></figcaption>
+      </figure>
+    </div>
+    <div class="side">
+      <p class="say">没有设计软件、没有导出流程。<code>.openime-skin</code> 是 JSON：颜色、字号、圆角、内边距、背景图都在里面，明暗两套各写一遍。</p>
+      <pre>{
+  "name": <b>"薄荷"</b>,
+  "corner_radius": 12,
+  "light_background": <b>"#F4FBF7"</b>,
+  "light_text": <b>"#1B2A23"</b>,
+  "light_selected_background": <b>"#CFF3E1"</b>,
+  "dark_background": <b>"#101915"</b>,
+  "dark_text": <b>"#E8F6EE"</b>
+}</pre>
+      <p class="say">存进 <code>skins\</code>，面板里点一下就用上；两套配色一样的话，面板会把它当成单形态，不给你假的深浅切换。</p>
+    </div>
+    <div class="close">一套皮肤就是几十行 JSON，仓库里已经放了十套可以直接抄的。</div>
+  </div>
+</section>
+
+  <section class="lex wrap" id="lexicon">
+  <h2>词库是插件，丢进去就生效</h2>
+  <p class="standfirst"><b>纯文本，二十一万行，diff 得出来</b></p>
+  <div class="grid">
+    <p class="say">词条就是「词 + 拼音 + 权重」三列纯文本。整份主词典 212,604 行，可以直接改；不想动主词典，就再放一份进去当插件。</p>
+    <p class="say">仓库里带了几条现成的路子：教材古诗词 465 句、自己打出来的词、以及上文搭配。</p>
+    <pre><i># resources/rime/runtime/rime-data/pinyin_simp.dict.yaml</i>
+---
+name: pinyin_simp
+sort: by_weight
+...
+床前明月光	chuang qian ming yue guang	<b>11000</b>
+草长莺飞二月天	cao zhang ying fei er yue tian	<b>11000</b>
+大模型	da mo xing	<b>12000</b>
+公共交通	gong gong jiao tong	<b>9600</b></pre>
+    <div class="flows">
+      <div class="flow rise"><b>打过的词自己进来</b><span>一次打完整串就记一条，分段拼出来的字面不记。存在 phrases.txt，一行三列，可以手改。</span></div>
+      <div class="flow rise"><b>搭配影响下一条候选</b><span>context.tsv 记二元、trigram.tsv 记三元，第 4 位起按搭配重排，纯文本可审计。</span></div>
+      <div class="flow rise"><b>改完还能带走</b><span>词库可以导出成 Rime 词典、纯文本、CSV，格式和权重都留在文件里，换个输入法也不作废。</span></div>
+    </div>
+    <p class="close">没有加密、没有专有数据库格式，全是 diff 得出来的文本。</p>
+  </div>
+</section>
 
   <section class="try wrap" id="try">
-    <div class="grid">
-      <div class="sep" aria-hidden="true"></div>
-      <h2>在这儿先打一句</h2>
-      <div class="field" style="grid-column: 1 / span 7">
-        <label for="pinyin" class="meta">拼音（只用字母，不要空格）</label>
-        <input id="pinyin" class="typebox" value="gonggongjiaotong" spellcheck="false" autocomplete="off" aria-describedby="answer" placeholder="输入拼音">
-      </div>
-      <div class="answer" id="answer" aria-live="polite"></div>
-      <p class="try-note">演示用的是词典里的真实词条与真实顺序，只带了 22 组；装上之后随便打。</p>
-      <div class="shot">
-        <img src="assets/skin-4.png" width="676" height="165" alt="墨韵皮肤的候选窗实拍：键入 gonggongjiaotong，候选为公共交通、公共、公交、公共汽车">
-        <span>真实候选窗是这样落的：上面一行是你打的键，下面是候选，按 1–9 选。</span>
-      </div>
-      <div class="samples">
-        <button type="button" data-code="nihao">nihao</button>
-        <button type="button" data-code="jintiantianqibucuo">jintiantianqibucuo</button>
-        <button type="button" data-code="caozhangyingfeieryuetian">caozhangyingfeieryuetian</button>
-        <button type="button" data-code="zhangqixue">zhangqixue</button>
-        <button type="button" data-code="lan">lan</button>
-      </div>
+  <h2>先打一句试试</h2>
+  <div class="grid">
+    <div class="field">
+      <input id="pinyin" class="typebox" type="text" value="gonggongjiaotong" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="输入拼音试试候选">
     </div>
-  </section>
-
-  <section class="wall wrap" id="skins">
-    <div class="grid">
-      <div class="sep" aria-hidden="true"></div>
-      <h2>三套皮肤，同一个候选窗</h2>
-      <p class="count">皮肤是纯文本的 .openime-skin，改颜色、换字体、挪位置都在文件里</p>
-      <div class="grid bricks">
-        <figure class="brick rise" style="margin:0">
-          <div class="plate"><img src="assets/skin-6.png" width="700" height="209" alt="潮汐测绘皮肤：深蓝等高线的候选窗，四号位是公共汽车"></div>
-          <figcaption class="bar"><b>潮汐测绘</b><span>深蓝底，等高线跟着选中的号走；数字键 1–9 直接选。</span></figcaption>
-        </figure>
-        <figure class="brick rise d1" style="margin:0">
-          <div class="plate"><img src="assets/skin-4.png" width="676" height="165" alt="薄荷皮肤：浅绿圆角的候选窗"></div>
-          <figcaption class="bar"><b>薄荷</b><span>最素的一套，放在浅色窗口里几乎没有边界。</span></figcaption>
-        </figure>
-        <figure class="brick rise d2" style="margin:0">
-          <div class="plate"><img src="assets/skin-5.png" width="676" height="165" alt="简约女巫皮肤：白底加一笔薰衣草色的候选窗"></div>
-          <figcaption class="bar"><b>简约女巫</b><span>白底，只留一笔薰衣草色标记选中的那个。</span></figcaption>
-        </figure>
-      </div>
-      <p class="wall-note">这三套都在 <code>skins\</code> 里，改一行颜色就是你自己的一套；面板里点一下就能换。</p>
+    <div class="answer" id="answer" aria-live="polite"></div>
+    <div class="shot">
+      <img src="assets/panel.png" width="1000" height="899" alt="OpenIME 设置面板：输入模式、明暗、皮肤、词频学习、维护、更新">
+      <span>面板里能换皮肤、切明暗、看学了多少词，也能一键清空或导入自造词。</span>
     </div>
-  </section>
-
-  <section class="steps wrap" id="how">
-    <div class="grid">
-      <div class="sep" aria-hidden="true"></div>
-      <div class="left">
-        <div class="sep" aria-hidden="true"></div>
-      <h2>装一次，三分钟</h2>
-        <div class="step rise"><h3>双击安装包</h3><p>11.4 MB。Windows 会问一次管理员权限，注册输入法必须写系统目录，只这一次，卸载也只要一次。</p></div>
-        <div class="step rise"><h3>按 Win + 空格</h3><p>语言列表里多出一项「OpenIME 拼音」。它和微软拼音、搜狗是并列关系，不抢你的默认输入法。</p></div>
-        <div class="step rise"><h3>想换样子进设置</h3><p>候选窗上的齿轮、或开始菜单里的「OpenIME 设置」。明暗、皮肤、双拼、繁体都在这一个面板里。</p></div>
-      </div>
-      <div class="right">
-        <div class="pinned">
-          <img src="assets/skin-5.png" width="676" height="165" alt="将进酒皮肤的候选窗，四字诗写在候选条上方">
-          <p class="cap">皮肤决定的不只是颜色。将进酒把首选的四个字写进候选条上方的金字，墨韵会画一卷慢慢展开的水墨。</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="num wrap" id="scale">
-    <div class="grid">
-      <div class="sep" aria-hidden="true"></div>
-      <h2>词库是一份你能改的纯文本</h2>
-      <div class="slider">
-        <input id="mynum" type="range" min="0" max="5000" step="100" value="0" aria-label="往词库里加多少条自造词，0 到 5000 条">
-      </div>
-      <div class="sep" aria-hidden="true"></div>
-      <p class="big" id="total" aria-live="polite">212574</p>
-      <p class="explain">拖动滑块，看合并之后的行数。每行三个字段——词、无声调拼音、权重，按 Tab 分隔，导出文件约 <span id="bytes">5.6 MB</span>。你可以 diff 它，也可以直接手改。</p>
-    </div>
-  </section>
-
-  <section class="faq wrap" id="faq">
-    <div class="grid">
-      <div class="side">
-        <div class="sep" aria-hidden="true"></div>
-      <h2>装之前会问的事</h2>
-        <p>下面每条都对得上这台机器上的实测，不是宣传口径。</p>
-      </div>
-      <div class="list">
-        <details open>
-          <summary>它需要联网吗？</summary>
-          <p>不需要。词典、引擎、皮肤都在安装包里，拼音解码全在本机做。面板里的「检查更新」只是去 GitHub 读一下最新 Tag，不点它就不会有任何网络请求。</p>
-        </details>
-        <details>
-          <summary>杀毒软件会拦吗？</summary>
-          <p>安装包没有代码签名证书。Windows 可能弹「已保护你的电脑」，点「更多信息 → 仍要运行」即可。签名证书的年度费用对个人项目偏高，这一点没做。</p>
-        </details>
-        <details>
-          <summary>装完为什么打不出字？</summary>
-          <p>输入法装上了，但当前窗口还挂在旧的输入法上。按 Win + 空格切到「OpenIME 拼音」，或者关掉那个程序重开一次。</p>
-        </details>
-        <details>
-          <summary>和搜狗、微软拼音能一起装吗？</summary>
-          <p>能。TSF 输入法是并列的，语言列表里各自一项，随时切换，互不改对方的词库。</p>
-        </details>
-        <details>
-          <summary>卸载会删掉我的词库吗？</summary>
-          <p>不会。程序文件会删干净，你学到的词、搭配、自造词、皮肤选择留在 %LOCALAPPDATA%\OpenIME 里，重装即接着用。</p>
-        </details>
-        <details>
-          <summary>第一次打字为什么要等一下？</summary>
-          <p>librime 要把 21 万词的文本词典编译成二进制索引。安装包里已经带了编译产物，正常情况是瞬间的；只有你换了词典才会重编，实测约 8 秒。</p>
-        </details>
-        <details>
-          <summary>能自己加词吗？</summary>
-          <p>能。词典是 pinyin_simp.dict.yaml，一行一个「词 + 拼音 + 权重」；面板里也有「导入自造词」，可以喂 .scel 或纯文本词表。</p>
-        </details>
-      </div>
-    </div>
-  </section>
-
-</main>
-
-<footer>
-  <div class="wrap">
-    <div class="grid foot-top">
-      <p class="say">OpenIME 拼音 · 一个不联网、词库可改的 Windows 输入法。</p>
-      <div class="col"><b>关于</b><a href="https://github.com/xiangxirx-dot/openime-win">源码仓库</a><a href="https://github.com/xiangxirx-dot/openime-win/releases">更新记录</a></div>
-      <div class="col"><b>文档</b><a href="https://github.com/xiangxirx-dot/openime-win/tree/main/docs">记忆与排序</a><a href="https://github.com/xiangxirx-dot/openime-win/tree/main/docs">皮肤格式</a></div>
-      <div class="col"><b>许可</b><a href="https://github.com/xiangxirx-dot/openime-win/blob/main/LICENSE">MIT</a><a href="https://github.com/xiangxirx-dot/openime-win/blob/main/THIRD-PARTY-NOTICES.md">第三方声明</a></div>
-      <p class="where">引擎 librime（BSD-3），词库 rime-pinyin-simp（Apache-2.0）。界面字体用系统自带的，不分发字体文件。</p>
+    <div class="samples">
+      <button type="button" data-code="nihao">nihao</button>
+      <button type="button" data-code="woshiyishi">woshiyishi</button>
+      <button type="button" data-code="lan">lan</button>
+      <button type="button" data-code="zhenque">zhenque</button>
+      <button type="button" data-code="shurulan">shurulan</button>
+      <button type="button" data-code="damoxing">damoxing</button>
+      <button type="button" data-code="wangzixuan">wangzixuan</button>
+      <button type="button" data-code="caozhangyingfeieryuetian">caozhangyingfeieryuetian</button>
     </div>
   </div>
-  <div class="foot-bottom">
-    <div class="wrap">
-      <div class="grid">
-        <p class="sig">OpenIME 拼音 v0.1.2</p>
-        <p class="hash">SHA-256 · OpenIME-Setup-x64.exe · d5b89fa340563aac41560abd689a8d64c74c9a5419c480a73790aee8dcbcccb4</p>
-        <div class="go">
-          <span>Windows 10 1809 及以上、Windows 11，x64。安装包 11,996,013 字节。</span>
-          <a class="dl" href="https://github.com/xiangxirx-dot/openime-win/releases/latest/download/OpenIME-Setup-x64.exe" download>下载安装包 ↓</a>
-        </div>
-      </div>
+</section>
+
+  <section class="scale" id="scale">
+  <div class="inner wrap grid">
+    <div class="sep" aria-hidden="true"></div>
+    <h2>词库现在有多少</h2>
+    <div class="slider"><input id="mynum" type="range" min="0" max="20000" step="500" value="0" aria-label="往词库再加多少条"></div>
+    <p class="big" id="total" aria-live="polite">212 604</p>
+    <p class="explain">拖动滑块，看上这个数量从哪儿来：每行三个字段、词、无声调拼音、权重，按 Tab 分隔，导出文件约 <span id="bytes">5.31 MB</span>。你可以 diff 它，也可以直接手改。</p>
+  </div>
+</section>
+
+<section class="faq wrap" id="faq">
+  <h2>装机问题</h2>
+  <p class="standfirst"><b>每条都在本机测过</b></p>
+  <div class="grid">
+    <div class="side">
+      <p>下面每条都是在这台机器上测过的，不是宣传口径。</p>
+    </div>
+    <div class="list">
+      <details open class="rise">
+        <summary>能自己改皮肤吗，要会设计吗</summary>
+        <p>不用。皮肤是 JSON：八个颜色、圆角、内边距、字号，明暗各写一遍。把 <code>skins\薄荷.openime-skin</code> 复制一份改颜色，存回去，面板里就能选到。改坏了删掉即可，不影响输入。</p>
+      </details>
+      <details>
+        <summary>词库怎么加自己的词</summary>
+        <p>两条路：面板「导入自造词」读一个 <code>词\t全拼\t权重</code> 的文本；或者把 <code>.dict.yaml</code> 放进 <code>rime-data\</code>，下次启动引擎会读。主词典也能直接编辑，改完删一次 <code>%LOCALAPPDATA%\XiangLocalPinyin\Rime\build</code> 让它重新编译。</p>
+      </details>
+      <details>
+        <summary>和系统输入法能一起装吗</summary>
+        <p>能。输入法是并列关系，装完在「语言和区域 → 中文 → 键盘」里多出一项「OpenIME 拼音」，Win+空格 切换，不动你的默认输入法。</p>
+      </details>
+      <details>
+        <summary>需要联网吗</summary>
+        <p>不需要。词典、引擎、皮肤、面板全在安装包里（11.4 MB），拼音解码全在本机做。面板里的「检查更新」只是去 GitHub 读一下最新 tag，不点它就没有任何网络请求。</p>
+      </details>
+      <details>
+        <summary>能商用吗，能改了闭源发吗</summary>
+        <p>MIT 授权，可以。唯一要求是保留版权声明；librime 是 BSD-3、rime-pinyin-simp 是 Apache-2.0，第三方许可列在 <code>licenses\</code> 里。</p>
+      </details>
+      <details>
+        <summary>第一次打字为什么要等一下</summary>
+        <p>安装包里已经带了预编译好的词典表，正常是秒开。如果你自己换了大词库，第一次启动要现场编译，21 万行那档大约 8 秒，之后每次 55 毫秒。</p>
+      </details>
+      <details>
+        <summary>卸载会删掉我的词库吗</summary>
+        <p>不会。程序文件会删掉，<code>phrases.txt</code>、<code>context.tsv</code>、<code>trigram.tsv</code>、皮肤和你选的明暗都留着，重装接着用。</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+  <footer>
+  <div class="foot wrap grid">
+    <div class="sep" aria-hidden="true"></div>
+    <p class="say">OpenIME 拼音 — 一个不联网、词库可改的 Windows 输入法。MIT 授权。</p>
+    <div class="col">
+      <b>仓库</b>
+      <a href="https://github.com/xiangxirx-dot/openime-win">源码</a>
+      <a href="https://github.com/xiangxirx-dot/openime-win/releases">版本记录</a>
+      <a href="https://github.com/xiangxirx-dot/openime-win/tree/main/docs">文档</a>
+    </div>
+    <div class="col">
+      <b>折腾</b>
+      <a href="https://github.com/xiangxirx-dot/openime-win/blob/main/docs/记忆与上文搭配.md">记忆与排序</a>
+      <a href="https://github.com/xiangxirx-dot/openime-win/tree/main/skins">皮肤格式</a>
+      <a href="https://github.com/xiangxirx-dot/openime-win/blob/main/LICENSE">MIT 全文</a>
+    </div>
+    <div class="cta"><a href="https://github.com/xiangxirx-dot/openime-win/releases/latest/download/OpenIME-Setup-x64.exe" download>下载安装包 →</a></div>
+    <div class="foot-bottom">
+      <span>OpenIME 拼音 · 当前版本 v0.1.2 · 安装包 11,996,013 字节</span>
+      <span class="hash">SHA-256 d5b89fa340563aac41560abd689a8d64c74c9a5419c480a73790aee8dcbcccb</span>
     </div>
   </div>
 </footer>
 
-<script>
-(() => {
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  // 入场：每节标题→正文→图，错开出现
-  const io = new IntersectionObserver((entries) => {
-    for (const e of entries) {
-      if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
-    }
-  }, { rootMargin: "-8% 0px -12% 0px", threshold: 0.05 });
-
-  for (const el of document.querySelectorAll(".rise, .shutter")) io.observe(el);
-  // 首屏的图不等滚动
-  requestAnimationFrame(() => document.getElementById("heroShot").classList.add("in"));
-
-  // 分词切片：全部取自词典里的真实词条与真实顺序
-  const slice = {
-    gonggongjiaotong: ["公共交通", "公共", "公交", "公共汽车"],
-    nihao: ["你好", "拟好", "你", "拟", "尼"],
-    shi: ["是", "时", "事", "使", "市", "式"],
-    women: ["我们", "我没", "我妈", "我吗"],
-    jintiantianqibucuo: ["今天天气不错", "今天", "进", "金", "近"],
-    caozhangyingfeieryuetian: ["草长莺飞二月天", "草长", "操作", "草"],
-    zhangqixue: ["张祈雪", "张琪学", "张琪雪", "张琦"],
-    lan: ["蓝", "烂", "栏", "兰", "懒", "岚"],
-    nan: ["男", "难", "南", "喃", "楠", "囡"],
-    shurulan: ["输入栏", "输入", "书", "输"],
-    liaotianlan: ["聊天栏", "聊天", "廖天兰"],
-    kafeiji: ["咖啡机", "开机", "咖啡"],
-    damoxing: ["大模型", "打模型", "大", "达"],
-    api: ["api", "阿婆", "挨批"],
-    woshiyishi: ["我试一试", "我是意识", "我是", "我市"],
-    woshizhongguoren: ["我市中国人", "我是中国人", "我是", "我市"],
-    zhengque: ["正确", "证却", "整缺"],
-    zhenque: ["正确", "真确", "珍却"],
-    penyou: ["朋友", "盆友", "喷油"],
-    wimen: ["我们", "微门"],
-    liuyang: ["留言", "留洋", "浏阳"],
-    zhangli: ["站立", "张力", "张立", "张丽"],
-    chenmo: ["沉默", "沉没", "陈默"]
-  };
-
-  const input = document.getElementById("pinyin");
-  const answer = document.getElementById("answer");
-  const total = document.getElementById("total");
-  const bytesEl = document.getElementById("bytes");
-  const slider = document.getElementById("mynum");
-
-  function render() {
-    const code = input.value.trim().toLowerCase().replace(/[^a-z]/g, "");
-    if (!code) { answer.innerHTML = '<span class="meta">输入拼音，这里是候选窗会给出的词。</span>'; return; }
-    const words = slice[code];
-    if (!words) {
-      answer.innerHTML = '<span class="meta">这段拼音不在演示切片里（页面只带了 22 组真实词条）。用下面几个例子试试，或装上之后随便打。</span>';
-      return;
-    }
-    answer.innerHTML = '<span class="meta">候选，按 1–9 选：</span><span class="cand">' +
-      words.map((w, i) => `<span><i>${i + 1}</i>${w}</span>`).join("") + "</span>";
-  }
-
-  input.addEventListener("input", render);
-  for (const btn of document.querySelectorAll(".samples button")) {
-    btn.addEventListener("click", () => { input.value = btn.dataset.code; input.focus(); render(); });
-  }
-  render();
-
-  const base = 212574;
-  const perLine = 26.2;
-  function paint() {
-    const extra = Number(slider.value);
-    const rows = base + extra;
-    total.textContent = rows.toLocaleString("en-US").replace(/,/g, " ");
-    const mb = (rows * perLine) / 1024 / 1024;
-    bytesEl.textContent = mb.toFixed(2) + " MB";
-  }
-  slider.addEventListener("input", paint);
-  paint();
-})();
-</script>
+<script src="assets/demo.js"></script>
 </body>
 </html>
