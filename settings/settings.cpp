@@ -61,6 +61,7 @@ enum Id {
     kSkinBase = 40,
     kAnimations = 20,
     kTraditional = 21,
+    kInlinePreedit = 25,   // 25 行内拼音开关
     kThemeBase = 22,   // 22 跟随系统 / 23 浅色 / 24 深色
     kClearWords = 30,
     kOpenDir = 31,
@@ -369,6 +370,8 @@ struct Ui {
     // 候选窗明暗：0 跟随系统 / 1 浅色 / 2 深色。面板写进 themeMode，
     // 输入法每次画候选框都重读，所以选完不用重启。
     int theme{};
+    // 行内拼音：打字时把字母写进文档里（不再只显示在候选框）。
+    bool inline_preedit{true};
     std::wstring skin;
     std::vector<Skin> skins;
     // 发布里存在、但本地还没装的皮肤：显示成“需下载”，点一下才拉。
@@ -422,6 +425,7 @@ void reload(Ui& ui) {
     ui.animations = settings_bool(L"animations", true);
     ui.traditional = settings_bool(L"traditional", false);
     ui.theme = std::max(0, std::min(2, settings_int(L"themeMode", 0)));
+    ui.inline_preedit = settings_bool(L"inline_preedit", true);
     ui.skin = settings_string(L"skin");
     // Nothing chosen yet: name whatever is deployed, so the list shows it as active.
     if (ui.skin.empty()) ui.skin = skin_name(app_dir() + L"\\" + kActiveSkin);
@@ -1137,6 +1141,8 @@ void paint(Ui& ui) {
         label(ui, brushes.muted, L"\u660e\u6697",
             D2D1::RectF(48, metrics.skins_top + 100.0f, 120, metrics.skins_top + 120.0f), ui.caption);
         segment_three(ui, brushes, kThemeBase, 128, metrics.skins_top + 92.0f, 264, 34, ui.theme, modes);
+        toggle(ui, brushes, kInlinePreedit, 430, metrics.skins_top + 92.0f, L"\u884c\u5185\u62fc\u97f3",
+            ui.inline_preedit);
     }
     label(ui, brushes.muted, L"\u76ae\u80a4",
         D2D1::RectF(48, metrics.skins_top + 136.0f, 200, metrics.skins_top + 156.0f), ui.caption);
@@ -1545,6 +1551,9 @@ void act(Ui& ui, int id, HWND hwnd) {
     } else if (id == kTraditional) {
         ui.traditional = !ui.traditional;
         write_bool(L"traditional", ui.traditional);
+    } else if (id == kInlinePreedit) {
+        ui.inline_preedit = !ui.inline_preedit;
+        write_bool(L"inline_preedit", ui.inline_preedit);
     } else if (id >= kThemeBase && id < kThemeBase + 3) {
         ui.theme = id - kThemeBase;
         write_int(L"themeMode", ui.theme);

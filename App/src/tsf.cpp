@@ -869,7 +869,15 @@ private:
         }
         // 有自己写进去的字母：原地换成词，光标自然落到词后面。
         bool committed_now = true;
-        if (inserted_) {
+        if (composition_) {
+            // 组合态：把拼音换成选中的词再 EndComposition，学习在组合内部完成一次。
+            const HRESULT hr = edit_composition(resolution.text, true, !literal, learn_code);
+            committed_now = hr == S_OK || hr == TF_S_ASYNC;
+            composition_.Reset();
+            composition_lifetime_.Reset();
+            composition_text_.clear();
+            if (!committed_now) return false;
+        } else if (inserted_) {
             if (!compose(resolution.text, !literal, learn_code)) return false;
             inserted_ = 0;
             written_.clear();
@@ -1199,15 +1207,16 @@ private:
     }
 
     bool inline_preedit() const {
-        // 行内组字默认关闭：宿主把退格/方向键交给"正在组字"的输入法，我们并没有
-        // 处理这些键，键就凭空消失（Explorer 重命名里最明显）。拼音仍然显示在
-        // 候选框里，选完一次性上屏。想要老行为就把 inline_preedit 设成 1。
+        // 行内拼音默认开启：打字时字母直接写进文档（走 Replace 的纯文本改写，不是
+        // ITfComposition），所以宿主不会把退格/方向键吞掉，退格由我们自己删字母。
+        // 遇到不吃 SetText 的宿主会自动降级（inline_ok_ = false）并记 inline-off。
+        // 设置面板的「行内拼音」开关，或注册表 inline_preedit=0，可以关掉它。
         static const bool enabled = [] {
             DWORD value = 0;
             DWORD size = sizeof(value);
             if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\XiangLocalPinyinSettings", L"inline_preedit",
                     RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
-                return false;
+                return true;
             return value != 0;
         }();
         return enabled;
@@ -1224,16 +1233,10 @@ private:
         bool truncated = false;
         choices_ = pinyin::quick_candidates(code_, truncated);
         choices_complete_ = !truncated;
-        // 从前这里会顺手 StartComposition。问题是宿主一旦看到"正在组字"，就会把
-        // 退格/方向键交给输入法处理，而我们并没有处理，键就凭空消失了（资源管理器
-        // 重命名里最明显）。现在统一走 Replace 的纯文本改写，不再开组合态。
-        if (composition_) {
-            edit_composition(L"", true);
-            composition_.Reset();
-            composition_lifetime_.Reset();
-            composition_text_.clear();
-        }
-        if (inline_preedit() && (inserted_ || !immersive_)) compose(display_code());
+        // 行内拼音走 ITfComposition：文本归输入法所有，宿主不会自己再插一份，
+        // 也就不会出现「n你好」那种重影（Replace 方案是在宿主文本上做偏移替换，
+        // 宿主抢先插一个字符就对不上了）。退格/空格/回车/Esc/数字都由 OnKeyDown 吃掉。
+        if (inline_preedit()) edit_composition(display_code(), false);
         update_popup_caret();
         popup_.show(code_, choices_, 0, code_hint());
     }

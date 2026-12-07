@@ -2271,15 +2271,36 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
 
     const int gap = scale(7, dpi);
     if (!skin_.stage) {
-        point.x -= effect_margin_;
-        point.y += gap - effect_margin_;
+        // 工作区四条边取成 int：rcWork 的字段是 LONG，直接和 int 混用会推导不出 max/clamp 的模板参数。
+        const int work_left = have_monitor ? static_cast<int>(monitor.rcWork.left) : 0;
+        const int work_top = have_monitor ? static_cast<int>(monitor.rcWork.top) : 0;
+        const int work_right = have_monitor ? static_cast<int>(monitor.rcWork.right) : 0;
+        const int work_bottom = have_monitor ? static_cast<int>(monitor.rcWork.bottom) : 0;
+        const int window_height_total = height + 2 * effect_margin_;
+        window_x = point.x - effect_margin_;
+        // 上翻的判据看的是「整个窗口」而不是面板：特效边距有 34-69 px，只看面板会算出贴着
+        // 屏幕顶边、把地址栏整个盖住的位置（资源管理器里就是这么被盖住的）。
+        int anchor_y = point.y;
+        // 有些宿主给的光标坐标落在工作区外（地址栏那种非客户区），这时别拿它当基准，
+        // 退回到工作区上沿，至少不会把输入位置压在候选窗底下。
+        if (have_monitor && (anchor_y < work_top || anchor_y > work_bottom)) anchor_y = work_top;
+        // 宿主没给光标（资源管理器地址栏那种非客户区编辑框）时，锚点会被压到窗口顶边，
+        // 候选窗就正好盖住地址栏。这种情况往下让出一条工具带的高度。
+        if (have_monitor && !has_caret_position_)
+            anchor_y = std::max(anchor_y, work_top + scale(52, dpi));
+        const int below = anchor_y + gap - effect_margin_;                        // 面板顶边贴光标下方
+        const int above = anchor_y - gap - window_height_total + effect_margin_;  // 面板底边贴光标上方
+        int y = below;
         if (have_monitor) {
-            point.x = std::clamp(point.x, monitor.rcWork.left - effect_margin_, monitor.rcWork.right + effect_margin_ - window_width);
-            if (point.y + effect_margin_ + height > monitor.rcWork.bottom) point.y -= height + 2 * gap;
-            point.y = std::max(point.y, monitor.rcWork.top - effect_margin_);
+            const int lowest = work_bottom - window_height_total;
+            if (below > lowest) {
+                // 下面放不下：上面放得下就上翻，两边都放不下就压到能放下的最低位置。
+                y = above >= work_top - effect_margin_ ? above : std::max(lowest, work_top - effect_margin_);
+            }
+            window_x = std::clamp(window_x, work_left - effect_margin_, work_right + effect_margin_ - window_width);
+            y = std::max(y, work_top - effect_margin_);
         }
-        window_x = point.x;
-        window_y = point.y;
+        window_y = y;
     }
     const POINT panel_origin{window_x + margin_left_, window_y + margin_top_};
     if (particle_panel) {
