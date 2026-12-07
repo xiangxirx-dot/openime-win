@@ -1973,8 +1973,21 @@ bool render_shot(const std::wstring& path, int press, float hover_x = -1.0f, flo
     return ok;
 }
 
+// lpCmdLine 是「程序名之后」那一段，开头常常带一个空格（PowerShell 的
+// Start-Process、Inno 的 Exec 都是这样）。原来直接 wcscmp，参数永远对不上，
+// 结果 --enable-profile 被当成「打开设置面板」，装包脚本等的是一个永远不退出
+// 的 GUI，等于把安装挂死。
+static bool has_switch(PCWSTR command, PCWSTR name) {
+    if (!command) return false;
+    while (*command == L' ' || *command == L'\t') ++command;
+    const size_t length = wcslen(name);
+    if (_wcsnicmp(command, name, length) != 0) return false;
+    const wchar_t rest = command[length];
+    return rest == L'\0' || rest == L' ' || rest == L'\t';
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
-    if (wcscmp(command, L"--enable-profile") == 0 || wcscmp(command, L"--disable-profile") == 0) {
+    if (has_switch(command, L"--enable-profile") || has_switch(command, L"--disable-profile")) {
         HMODULE input = LoadLibraryExW(L"input.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!input) return 1;
         using LayoutAction = BOOL (WINAPI*)(LPCWSTR, DWORD);

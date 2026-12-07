@@ -17,6 +17,10 @@ PrivilegesRequired=admin
 DefaultDirName={autopf}\\OpenIME
 #endif
 DisableDirPage=yes
+; 升级时老 DLL 往往还被记事本/浏览器/搜索宿主占用，关掉自动关程序：
+; 让 Inno 走 restartreplace 排进重启队列，而不是直接 "unable to close all applications" 中止安装。
+CloseApplications=no
+RestartApplications=no
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 DisableReadyPage=yes
@@ -77,9 +81,6 @@ Root: HKLM64; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; Val
 [Icons]
 Name: "{commonprograms}\OpenIME 设置"; Filename: "{app}\settings\OpenIMESettings.exe"
 
-[UninstallRun]
-Filename: "{app}\settings\OpenIMESettings.exe"; Parameters: "--disable-profile"; Flags: runhidden waituntilterminated; RunOnceId: DisableOpenIME
-
 [Code]
 const
   TipProfileKey = 'Software\Microsoft\CTF\TIP\{#Service}\LanguageProfile\0x00000804\{9CC05222-FB72-425E-9002-AE6ACDAF94F6}';
@@ -106,9 +107,17 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Exe: String;
+  ResultCode: Integer;
 begin
-  // 卸载时只关掉当前用户的这条，别走 InstallLayoutOrTip（可能阻塞，卸载器会卡住）。
-  if CurUninstallStep = usUninstall then
-    if RegKeyExists(HKEY_CURRENT_USER, TipProfileKey) then
-      RegWriteDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', 0);
+  if CurUninstallStep <> usUninstall then exit;
+  // 先把输入法从语言列表里摘掉（--disable-profile 走 InstallLayoutOrTip，参数解析修好之后
+  // 是毫秒级返回；之前它被当成「打开设置面板」，会让卸载卡住）。
+  Exe := ExpandConstant('{app}\settings\OpenIMESettings.exe');
+  if FileExists(Exe) then
+    Exec(Exe, '--disable-profile', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // 兜底：就算上面那步失败，也要把当前用户这条关掉。
+  if RegKeyExists(HKEY_CURRENT_USER, TipProfileKey) then
+    RegWriteDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', 0);
 end;
