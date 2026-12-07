@@ -53,6 +53,9 @@ Source: "..\App\build\rime.dll"; DestDir: "{app}"; Flags: ignoreversion restartr
 Source: "..\settings\OpenIMESettings.exe"; DestDir: "{app}\settings"; Flags: ignoreversion
 Source: "..\skins\*.openime-skin"; DestDir: "{app}\skins"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\rime-data\*.yaml"; DestDir: "{app}\rime-data"; Excludes: "*.bak-*"; Flags: ignoreversion
+; 预编译好的 *.bin：rime_backend.cpp 把 prebuilt_data_dir 指到 {app}\rime-data\build，
+; 带上它们，首次激活就不用现场编译 21 万词的词典（实测省下 8 秒）。
+Source: "..\App\build\rime-data\build\*"; DestDir: "{app}\rime-data\build"; Flags: ignoreversion recursesubdirs
 Source: "..\resources\rime\runtime\rime-data\*.txt"; DestDir: "{app}\rime-data"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\rime-data\openime_lm.bin"; DestDir: "{app}\rime-data"; Flags: ignoreversion
 Source: "..\App\data\base-phrases.txt"; DestDir: "{app}"; Flags: ignoreversion
