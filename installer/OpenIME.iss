@@ -6,10 +6,16 @@ AppName=OpenIME 拼音
 AppVersion=0.1.2
 AppPublisher=OpenIME
 AppPublisherURL=https://github.com/xiangxirx-dot/openime-win
-DefaultDirName={autopf}\OpenIME
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
+#ifdef PerUser
+; 用户级安装：不弹 UAC、不写 HKLM、目录落在 %LOCALAPPDATA%，用来验证安装链路。
+PrivilegesRequired=lowest
+DefaultDirName={localappdata}\OpenIME
+#else
 PrivilegesRequired=admin
+DefaultDirName={autopf}\\OpenIME
+#endif
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
@@ -17,7 +23,11 @@ DisableReadyPage=yes
 DisableFinishedPage=no
 WizardStyle=modern
 OutputDir=..\App\build\installer
+#ifdef PerUser
+OutputBaseFilename=OpenIME-Setup-x64-peruser
+#else
 OutputBaseFilename=OpenIME-Setup-x64
+#endif
 UninstallDisplayIcon={app}\LocalPinyin.dll,0
 Compression=lzma2
 SolidCompression=yes
@@ -38,7 +48,7 @@ FinishedLabel=按 Win + 空格选择「OpenIME 拼音」，然后输入拼音。
 Source: "..\App\build\rime.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "..\settings\OpenIMESettings.exe"; DestDir: "{app}\settings"; Flags: ignoreversion
 Source: "..\skins\*.openime-skin"; DestDir: "{app}\skins"; Flags: ignoreversion
-Source: "..\resources\rime\runtime\rime-data\*.yaml"; DestDir: "{app}\rime-data"; Flags: ignoreversion
+Source: "..\resources\rime\runtime\rime-data\*.yaml"; DestDir: "{app}\rime-data"; Excludes: "*.bak-*"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\rime-data\*.txt"; DestDir: "{app}\rime-data"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\rime-data\openime_lm.bin"; DestDir: "{app}\rime-data"; Flags: ignoreversion
 Source: "..\App\data\base-phrases.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -46,13 +56,23 @@ Source: "..\resources\rime\runtime\rime-data\opencc\*"; DestDir: "{app}\rime-dat
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\LICENSE-librime.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+#ifdef PerUser
+; 普通用户跑 regsvr32 写不了 HKCR（0x5 拒绝访问），COM 注册靠上面 [Registry] 里的 HKCU 项。
+Source: "..\App\build\LocalPinyin.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+#else
 Source: "..\App\build\LocalPinyin.dll"; DestDir: "{app}"; Flags: ignoreversion regserver restartreplace uninsrestartdelete
+#endif
 
 [Registry]
 ; The development DLL also registers a per-user COM class. Supply a machine
 ; class so activation works when a different administrator approves the UAC prompt.
+#ifdef PerUser
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; ValueType: string; ValueData: "{app}\LocalPinyin.dll"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+#else
 Root: HKLM64; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; ValueType: string; ValueData: "{app}\LocalPinyin.dll"; Flags: uninsdeletekey
 Root: HKLM64; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+#endif
 
 [Icons]
 Name: "{commonprograms}\OpenIME 设置"; Filename: "{app}\settings\OpenIMESettings.exe"
@@ -61,12 +81,34 @@ Name: "{commonprograms}\OpenIME 设置"; Filename: "{app}\settings\OpenIMESettin
 Filename: "{app}\settings\OpenIMESettings.exe"; Parameters: "--disable-profile"; Flags: runhidden waituntilterminated; RunOnceId: DisableOpenIME
 
 [Code]
+const
+  TipProfileKey = 'Software\Microsoft\CTF\TIP\{#Service}\LanguageProfile\0x00000804\{9CC05222-FB72-425E-9002-AE6ACDAF94F6}';
+
+function TipRegistered(): Boolean;
+begin
+  Result := RegKeyExists(HKLM64, TipProfileKey) or RegKeyExists(HKEY_CURRENT_USER, TipProfileKey);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
 begin
-  if CurStep = ssPostInstall then
-    if not ExecAsOriginalUser(ExpandConstant('{app}\settings\OpenIMESettings.exe'),
-        '--enable-profile', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-      SuppressibleMsgBox('Windows 未能启用当前用户的输入法。请在开始菜单打开「OpenIME 设置」的安装目录，运行 OpenIMESettings.exe --enable-profile，或在 Windows 的中文语言选项中添加 OpenIME 拼音。', mbInformation, MB_OK, IDOK);
+  if CurStep <> ssPostInstall then exit;
+  // TIP 已经在这台机器上注册过（重装、升级都是这种情况）时只改当前用户的 Enable 值。
+  // 这时候再调 --enable-profile 会卡在 InstallLayoutOrTip 里，安装程序就永远不返回。
+  if TipRegistered() then begin
+    RegWriteDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', 1);
+    exit;
+  end;
+  if not ExecAsOriginalUser(ExpandConstant('{app}\settings\OpenIMESettings.exe'),
+      '--enable-profile', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    SuppressibleMsgBox('Windows 未能启用当前用户的输入法。请在开始菜单打开「OpenIME 设置」的安装目录，运行 OpenIMESettings.exe --enable-profile，或在 Windows 的中文语言选项中添加 OpenIME 拼音。', mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  // 卸载时只关掉当前用户的这条，别走 InstallLayoutOrTip（可能阻塞，卸载器会卡住）。
+  if CurUninstallStep = usUninstall then
+    if RegKeyExists(HKEY_CURRENT_USER, TipProfileKey) then
+      RegWriteDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', 0);
 end;
