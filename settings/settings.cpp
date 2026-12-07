@@ -301,7 +301,9 @@ constexpr float kPanelHeight = 900.0f;
 float g_panel_height = kPanelHeight;
 
 // 皮肤网格一屏显示几行；超出的行靠滚轮翻。
-constexpr int kSkinRows = 3;
+// 只显示两行：三行时面板高 1150，200% 缩放下要压到 0.63 才装得下，字小到看不清；
+// 两行是 1042，能按 0.70 显示，其余皮肤靠滚轮翻页。
+constexpr int kSkinRows = 2;
 
 struct Metrics {
     float skins_top{240.0f};
@@ -860,6 +862,7 @@ void start_check(HWND hwnd, Ui& ui) {
 }
 
 bool ensure_device(Ui& ui, HWND hwnd);
+void fit_panel(HWND hwnd);
 
 void resize_panel(HWND hwnd, Ui& ui) {
     g_panel_height = metrics_for(ui.skins.size() + ui.remote_skins.size() + 1).height;
@@ -1596,7 +1599,22 @@ void act(Ui& ui, int id, HWND hwnd) {
             start_check(hwnd, ui);
         }
     }
+    // 装好皮肤后格子数量变了，面板要重新适配高度，否则新加的那一行露不出来。
+    fit_panel(hwnd);
     InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+// 按当前皮肤数量把面板调到该有的高度。
+void fit_panel(HWND hwnd) {
+    if (!g_ui) return;
+    const UINT dpi = GetDpiForWindow(hwnd);
+    g_panel_height = metrics_for(g_ui->skins.size() + g_ui->remote_skins.size() + 1).height;
+    g_ui->scale = layout_scale(dpi);
+    RECT frame{0, 0, static_cast<LONG>(kPanelWidth * g_ui->scale),
+        static_cast<LONG>(g_panel_height * g_ui->scale)};
+    AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE)), FALSE, 0, dpi);
+    SetWindowPos(hwnd, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -1604,18 +1622,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     switch (message) {
     case WM_CREATE:
         g_main_window = hwnd; {
-        // GetDpiForSystem can answer before the window exists and disagree with
-        // GetDpiForWindow on a per-monitor setup, so the window is sized here,
-        // once, from the DPI it actually landed on.
-        const UINT dpi = GetDpiForWindow(hwnd);
-        g_ui->scale = layout_scale(dpi);
-        RECT frame{0, 0, static_cast<LONG>(kPanelWidth * g_ui->scale),
-            static_cast<LONG>(g_panel_height * g_ui->scale)};
-        AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE)), FALSE, 0, dpi);
-        SetWindowPos(hwnd, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // 皮肤先扫完（reload）才知道面板到底该多高：默认 900 对 11 套皮肤不够，
+        // 按旧高度定完尺寸再画，下面一行皮肤就被裁在窗口外面，滚轮也翻不到。
         create_formats(*g_ui);
         reload(*g_ui);
+        fit_panel(hwnd);
         ensure_device(*g_ui, hwnd);
         // \u8fdb\u9762\u677f\u5c31\u67e5\u4e00\u6b21\uff1a\u4e0d\u5360\u4e3b\u7ebf\u7a0b\uff0c\u754c\u9762\u5148\u51fa\u6765\u3002
         start_check(hwnd, *g_ui);
@@ -1725,9 +1736,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         const float bottom = top + kSkinRows * 108.0f;
         if (ui->mouse_y < top - 8 || ui->mouse_y > bottom + 8) return 0;
         const size_t cells = ui->skins.size() + ui->remote_skins.size() + 1;
-        const int rows = std::max(1, static_cast<int>((cells + 3) / 4));
-        const int max_scroll = std::max(0, (rows - kSkinRows) * 4);
-        ui->skin_scroll = std::max(0, std::min(ui->skin_scroll - delta * 4, max_scroll));
+        const int columns = metrics.columns;
+        const int rows = std::max(1, static_cast<int>((cells + columns - 1) / columns));
+        const int max_scroll = std::max(0, (rows - kSkinRows) * columns);
+        ui->skin_scroll = std::max(0, std::min(ui->skin_scroll - delta * columns, max_scroll));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
