@@ -1,4 +1,4 @@
-; Build App/build.cmd first, then compile with Inno Setup 6.4 or newer.
+﻿; Build App/build.cmd first, then compile with Inno Setup 6.4 or newer.
 #define Service "D82DB557-F1DE-4FAD-9EB9-EC300FFC059A"
 [Setup]
 AppId=OpenIME.Pinyin.Windows.x64
@@ -67,7 +67,7 @@ Source: "..\resources\rime\runtime\LICENSE-librime.txt"; DestDir: "{app}\license
 ; 普通用户跑 regsvr32 写不了 HKCR（0x5 拒绝访问），COM 注册靠上面 [Registry] 里的 HKCU 项。
 Source: "..\App\build\LocalPinyin.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 #else
-Source: "..\App\build\LocalPinyin.dll"; DestDir: "{app}"; Flags: ignoreversion regserver restartreplace uninsrestartdelete
+Source: "..\App\build\LocalPinyin.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 #endif
 
 [Registry]
@@ -85,6 +85,11 @@ Root: HKLM64; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; Val
 Name: "{commonprograms}\OpenIME 设置"; Filename: "{app}\settings\OpenIMESettings.exe"
 
 [Code]
+// 注册动作直接在 setup 进程里做：Inno 的 regserver 会另起 regsvr32.exe，
+// 那是 requireAdministrator + autoElevate 的程序，装一次就多一次 UAC。
+procedure RegisterLp(); external 'DllRegisterServer@files:LocalPinyin.dll stdcall delayload';
+procedure UnregisterLp(); external 'DllUnregisterServer@files:LocalPinyin.dll stdcall delayload';
+
 const
   TipProfileKey = 'Software\Microsoft\CTF\TIP\{#Service}\LanguageProfile\0x00000804\{9CC05222-FB72-425E-9002-AE6ACDAF94F6}';
 
@@ -98,6 +103,11 @@ var
   ResultCode: Integer;
 begin
   if CurStep <> ssPostInstall then exit;
+  try
+    RegisterLp();
+  except
+    Log('DllRegisterServer 没跑通，输入法可能不会出现在语言列表里');
+  end;
   // TIP 已经在这台机器上注册过（重装、升级都是这种情况）时只改当前用户的 Enable 值。
   // 这时候再调 --enable-profile 会卡在 InstallLayoutOrTip 里，安装程序就永远不返回。
   if TipRegistered() then begin
@@ -120,6 +130,11 @@ begin
   Exe := ExpandConstant('{app}\settings\OpenIMESettings.exe');
   if FileExists(Exe) then
     Exec(Exe, '--disable-profile', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  try
+    UnregisterLp();
+  except
+    Log('DllUnregisterServer 没跑通，类注册可能残留');
+  end;
   // 兜底：就算上面那步失败，也要把当前用户这条关掉。
   if RegKeyExists(HKEY_CURRENT_USER, TipProfileKey) then
     RegWriteDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', 0);
