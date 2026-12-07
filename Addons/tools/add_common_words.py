@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """把 common_words.txt 里的常用词补进 pinyin_simp.dict.yaml。

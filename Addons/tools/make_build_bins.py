@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """把 Rime 的编译产物预置进安装包，消掉首启那 8 秒空窗。
 
 做法：清掉用户目录里的 build/，让 smoke.exe 真编译一次 21 万词的词典，

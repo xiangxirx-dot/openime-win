@@ -1,6 +1,6 @@
 # 第三方组件
 
-本项目自身的源码按 [MIT](LICENSE) 发布。运行和构建还会用到下列第三方组件，它们各自保留原许可证。
+本项目自身的源码、皮肤与词库按 [GPL-3.0-or-later](LICENSE) 发布（皮肤 SDK 例外，见 [LICENSE-MIT](LICENSE-MIT)）。运行和构建还会用到下列第三方组件，它们各自保留原许可证。
 
 | 组件 | 用途 | 许可证 | 来源 |
 | --- | --- | --- | --- |
@@ -16,6 +16,17 @@
 ## 为什么仓库里没有二进制
 
 `resources/rime/runtime/`（librime 运行时、已编译词库、OpenCC 数据）和 `App/build/` 都是构建产物，体积大且属于上游发布物，因此不纳入版本库。请按 README 的「获取依赖」一节下载 librime 发布包并放置到对应目录，然后运行 `App/build.cmd`。
+
+## 词库文件的许可构成
+
+`resources/rime/runtime/rime-data/` 下的两份词典来源不同，分发时请注意：
+
+| 文件 | 构成 | 许可 |
+| --- | --- | --- |
+| `pinyin_simp.dict.yaml` | 上游 rime-pinyin-simp 的 6.5 万条 + 本项目追加的词（jieba、THUOCL、语料统计、诗词、领域词） | 整体按 GPL-3.0-or-later 分发；其中来自上游的词条仍属 Apache-2.0，署名与条款见上表 |
+| `openime_extra.dict.yaml` | 本项目自行整理的补充词集 | GPL-3.0-or-later |
+
+诗词、成语等条目本身属公有领域，本项目的贡献仅在于选目、注音与格式。
 
 ## 字体
 

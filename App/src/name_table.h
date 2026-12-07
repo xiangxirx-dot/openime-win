@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 由 Addons/tools/make_name_table.py 生成，别手改。
 // 单字姓名拼装用：姓（含复姓）+ 常用名用字，引擎按「姓 + 名」当场拼成候选。
 #pragma once

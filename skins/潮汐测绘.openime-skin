@@ -1,4 +1,5 @@
 {
+  "license": "GPL-3.0-or-later",
   "name": "潮汐测绘",
   "version": 3,
   "corner_radius": 12,

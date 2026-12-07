@@ -285,11 +285,27 @@ Addons\tools\out\preview.exe nihao
 
 Build: download the librime 1.18.0 Windows MSVC x64 package into `resources/rime/`, then run `App/build.cmd` (Visual Studio C++ x64 + Windows SDK). See the Chinese section above for details.
 
-License: MIT for this project. Third-party notices in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+License: GPL-3.0-or-later for the core, skins and word lists; MIT for the skin SDK ([LICENSE-MIT](LICENSE-MIT)). Trademarks are not licensed — see [TRADEMARK.md](TRADEMARK.md). Third-party notices in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## 许可证
 
-代码按 [MIT](LICENSE) 发布。运行时依赖 librime、OpenCC 等上游组件，各自许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+核心代码、`skins/` 下的皮肤与 `rime-data/` 下的词库按 **[GPL-3.0-or-later](LICENSE)** 发布：
+改了再分发就得给出对应源码与词库原文件——这也意味着别人做的好词库可以合法地并回主词库。
+
+| 部分 | 许可证 |
+| --- | --- |
+| `App/src/`、`settings/`、`build.cmd`、`Addons/tools/` | GPL-3.0-or-later |
+| `skins/*.openime-skin`、`rime-data/*.dict.yaml` | GPL-3.0-or-later |
+| `Addons/skin-sdk/`（皮肤 SDK 与示例） | [MIT](LICENSE-MIT) |
+| 名称、图标、logo | 不授权，见 [TRADEMARK.md](TRADEMARK.md) |
+
+两条常见误解，先说清楚：
+
+- **你自己打出来的词不用公开**。`phrases.txt`、`context.tsv` 是你本机的数据，GPL 只管分发程序本身。
+- **公司内部用自己的词库不用公开**。GPL 的义务在「分发」时触发，内部部署不构成分发。
+
+运行时依赖 librime、OpenCC 等上游组件，各自许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+v0.1.x 曾按 MIT 发布，那些版本对已获得副本的人仍然有效；从 v0.2.0 起按 GPLv3。
 
 ## 已知限制
 

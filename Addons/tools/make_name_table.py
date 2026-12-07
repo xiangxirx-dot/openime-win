@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """生成 App/src/name_table.h（单字姓名拼装用的姓 + 名用字表）。
 
 改词表就改下面两个列表，然后 `python Addons/tools/make_name_table.py` 重新生成。

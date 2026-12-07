@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """通电 · POWER ON 皮肤生成器。
 
 把候选框做成一块正在工作的印制电路板：每一次敲键都是一次真实的电流脉冲，

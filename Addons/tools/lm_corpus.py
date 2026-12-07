@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """让 DeepSeek Flash 按场景写日常口语短句，攒一份可以商用的语料，给 lm_eval.py 训练 n-gram 语言模型。

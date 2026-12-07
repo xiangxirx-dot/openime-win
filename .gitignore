@@ -29,3 +29,6 @@ Addons/skin-sdk/dist/
 home.lnk
 settings/update-*.png
 settings/update-check.txt
+
+# 设计检查的临时产物
+.taste-skill/

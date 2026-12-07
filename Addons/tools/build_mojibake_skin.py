@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """离析 · MOJIBAKE CITY 皮肤生成器（赛博朋克）。
 
 一座靠坏掉的编码运转的城市。每个中国程序员都认识「锟斤拷」「烫烫烫」「屯屯屯」——

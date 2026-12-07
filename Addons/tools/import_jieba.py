@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """把 jieba 词典（MIT，约 35 万条带词频的词）里 pinyin_simp 没有的词补进去。

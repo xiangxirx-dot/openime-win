@@ -3,7 +3,7 @@
 [Setup]
 AppId=OpenIME.Pinyin.Windows.x64
 AppName=OpenIME 拼音
-AppVersion=0.1.2
+AppVersion=0.2.0
 AppPublisher=OpenIME
 AppPublisherURL=https://github.com/xiangxirx-dot/openime-win
 ArchitecturesAllowed=x64os
@@ -63,6 +63,8 @@ Source: "..\resources\rime\runtime\rime-data\opencc\*"; DestDir: "{app}\rime-dat
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\resources\rime\runtime\LICENSE-librime.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\LICENSE-MIT"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\TRADEMARK.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 #ifdef PerUser
 ; 普通用户跑 regsvr32 写不了 HKCR（0x5 拒绝访问），COM 注册靠上面 [Registry] 里的 HKCU 项。
 Source: "..\App\build\LocalPinyin.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete

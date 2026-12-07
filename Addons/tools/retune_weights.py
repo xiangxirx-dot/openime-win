@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """把人名/地名在词典里的权重调回「合理区间」。

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "rime_backend.h"
 #include <windows.h>
 #include <shlobj.h>

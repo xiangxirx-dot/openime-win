@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """铸字局 · TYPE FOUNDRY 皮肤生成器。
 
 皮肤的每一个数字都在这里，改完直接重跑就能得到 skins/铸字局.openime-skin：

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """把常用古诗词句子并进主词典。
 
 为什么不直接交给 `learn_from_text.py`：那一套用 pypinyin 自动注音，而古诗词里

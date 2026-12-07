@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本项目整理的补充词集，可自由改用、传播，再分发请保持同一许可。
 # 由 Addons/tools/make_lexicon.py 生成，别手改；改词请改脚本里的词表。
 ---
 name: openime_extra

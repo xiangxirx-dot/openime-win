@@ -1,0 +1,12 @@
+﻿SPDX-License-Identifier: GPL-3.0-or-later
+
+本目录下的词典文件：
+
+- pinyin_simp.dict.yaml —— 上游 rime-pinyin-simp 的 6.5 万条词项（Apache-2.0），
+  加上本项目追加的词（jieba、THUOCL、语料统计、诗词、领域词）。整个文件按
+  GPL-3.0-or-later 分发；其中来自上游的词条仍适用 Apache-2.0，署名见仓库根目录
+  THIRD-PARTY-NOTICES.md 与 LICENSE-pinyin-simp.txt。
+- openime_extra.dict.yaml —— 本项目整理的补充词集，GPL-3.0-or-later。
+
+诗词、成语句子本身属公有领域，本项目的贡献仅在于选目、注音与格式。
+改了再分发请保持同一许可，这样别人做的词库也能合法并回主词库。

@@ -1,0 +1,10 @@
+start
+found
+anim cpu 46 ms / 40 frames = 1.15 ms per frame
+frames n=40 min=0 avg=0 max=16 ms
+settled frame 0 ms
+steady cpu 110 ms / 40 frames = 2.75 ms per frame
+steady n=40 min=0 avg=1 max=16 ms
+idle cpu 0 ms over 2000 ms (0.0%)
+saved C:\Users\Xiang\Desktop\ ‰»Î∑®≤‚ ‘\Addons\tools\out\lic_test.bmp 676x165
+done

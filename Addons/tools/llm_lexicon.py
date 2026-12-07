@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """穷举拼音，让 DeepSeek Flash 给每个拼音串列出用户最可能想打的 5 个词，校验后并进词库。

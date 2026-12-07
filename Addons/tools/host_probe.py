@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """宿主矩阵探针：在 Chromium（Edge）与资源管理器地址栏里敲拼音，确认候选窗出现、上屏正确。
 
 用法：

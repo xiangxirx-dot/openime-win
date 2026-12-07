@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "wine_scene.h"
 #include <algorithm>
 #include <cmath>

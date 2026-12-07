@@ -1,4 +1,5 @@
 {
+  "license": "GPL-3.0-or-later",
   "version": 1,
   "name": "OpenIME",
   "corner_radius": 12,

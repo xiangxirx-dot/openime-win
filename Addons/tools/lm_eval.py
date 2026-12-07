@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """离线实验：用 n-gram 语言模型给整句候选打分，看首选准确率能不能追上微软拼音。

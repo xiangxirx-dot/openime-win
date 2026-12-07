@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """抓设置面板窗口（PrintWindow），并可选地往客户区坐标发一次点击。"""
 
 import ctypes

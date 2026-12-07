@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """给皮肤各拍一张明/暗预览图。
 
 用法（在仓库根目录）：

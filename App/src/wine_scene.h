@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // 「将进酒」皮肤的候选框渲染：整窗 Direct2D 自绘，和墨韵共用 PopupScene 接口。
 // 每个特效对应李白《将进酒》里的一句，并且都由一次输入事件触发：

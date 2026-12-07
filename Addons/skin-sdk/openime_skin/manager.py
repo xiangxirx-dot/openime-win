@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Preview and manage skins from the command line or a small Windows window."""
 
 import argparse

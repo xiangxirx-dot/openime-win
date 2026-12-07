@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Python skin authoring for OpenIME Pinyin."""
 
 from dataclasses import asdict, dataclass, field

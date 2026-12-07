@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """量「首次激活」耗时：从按下第一个键到候选窗出现。
 
 用法：python measure_first_activation.py

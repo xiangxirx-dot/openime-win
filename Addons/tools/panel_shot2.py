@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """DPI 感知的设置面板截图（之前的版本没声明 DPI 感知，抓到的是虚拟化坐标）。"""
 
 import ctypes

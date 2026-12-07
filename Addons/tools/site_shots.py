@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """在纯色背上给每个皮肤拍候选窗，让半透明皮肤不再带着桌面。
 
 跑法（仓库根目录）：python Addons/tools/_site_shots.py

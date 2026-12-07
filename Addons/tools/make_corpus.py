@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """生成 App/tests/corpus.txt：`code<TAB>期望首位词`。
 
 两部分：

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """将进酒 · 金樽对月 皮肤生成器。
 
 整块候选框由引擎里的 `wine` 场景（App/src/wine_scene.cpp）用 Direct2D 自绘，

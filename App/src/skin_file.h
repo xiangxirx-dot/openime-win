@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // 皮肤文件里 light_/dark_ 两套配色的比较工具。
 // 设置面板（settings/settings.cpp）和引擎（candidate_skin.cpp）都要判断

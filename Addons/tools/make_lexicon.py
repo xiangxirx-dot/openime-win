@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """生成 openime_extra.dict.yaml：一套人工挑过的补充词集。
 
 词是我按「打字时真会用、而 Rime 自带词库常常没有」挑的：口语搭配、四字短语、

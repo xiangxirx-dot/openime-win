@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // 「墨韵」皮肤的候选框渲染：整幅画卷用 Direct2D 画进一张预乘 alpha 的 DIB，
 // 再整块 UpdateLayeredWindow。所有特效都由输入事件触发——

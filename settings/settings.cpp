@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // OpenIME 设置：一个独立的可视化配置面板。
 //
 // 它只做一件事 —— 把注册表里那些只能靠热键切换的开关，变成看得见、点得动的控件。

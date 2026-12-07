@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """在设置面板上做一次真实鼠标点击（屏幕坐标），用完把光标放回原处。"""
 
 import ctypes

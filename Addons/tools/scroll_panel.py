@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """把设置面板的皮肤列表往下滚 N 格并截图，用来看下半部分的皮肤卡片。"""
 
 import ctypes

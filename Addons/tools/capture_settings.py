@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes, ctypes.wintypes as wt, subprocess, sys, time
 from PIL import Image, ImageGrab
 

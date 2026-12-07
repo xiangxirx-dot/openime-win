@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """把 wine_shot 的逐帧 BMP 拼成一张对照表（预乘 alpha 合成到底色上）。
     python contact.py <帧目录> <输出.png> [每行几张] [起始帧] [张数] [底色 #RRGGBB]"""
 import sys

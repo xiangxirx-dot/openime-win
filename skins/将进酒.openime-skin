@@ -1,4 +1,5 @@
 {
+  "license": "GPL-3.0-or-later",
   "version": 3,
   "name": "将进酒",
   "modules": "wine",
