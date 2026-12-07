@@ -13,6 +13,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 void first(const char* code, std::wstring_view expected, bool personalized = false) {
     const auto result = pinyin::candidates(code, personalized);
@@ -224,6 +225,54 @@ int main(int argc, char** argv) {
             std::cout << "get_context " << choices_us << " us | preview " << preview_us << " us | per call "
                       << per_call << " ms\n";
             for (const auto& word : preview) std::cout << "  preview: " << utf8(word) << '\n';
+        } else if (argc == 3 && std::string_view(argv[1]) == "--corpus") {
+            // 回归语料：每行 `code<TAB>期望的首位候选`，# 开头是注释。
+            // 排序规则是一堆补丁摞出来的，这里钉住“哪些输入的首位不许动”。
+            // 分段索引是后台建的，没建好时姓名拼装、长词提升都不生效，
+            // 第一批用例会拿到半成品结果；先把引擎焐热再开始比对。
+            (void)pinyin::candidates("warm", false);
+            for (int i = 0; i < 100 && !pinyin::lexicon_ready(0); ++i) Sleep(50);
+            std::ifstream file(argv[2], std::ios::binary);
+            require(file.good(), "open corpus file");
+            auto narrow = [](const std::wstring& text) {
+                if (text.empty()) return std::string();
+                const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                std::string out(length ? length - 1 : 0, '\0');
+                if (length > 1) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out.data(), length, nullptr, nullptr);
+                return out;
+            };
+            auto widen = [](const std::string& text) {
+                if (text.empty()) return std::wstring();
+                const int length = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+                std::wstring out(length ? length - 1 : 0, L'\0');
+                if (length > 1) MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, out.data(), length);
+                return out;
+            };
+            std::string line;
+            size_t total = 0, ok = 0;
+            std::vector<std::string> failures;
+            while (std::getline(file, line)) {
+                // 文件是 CRLF；用 write_text 生成时可能留下双写回车，一次删干净。
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+                if (line.empty() || line[0] == '#') continue;
+                const size_t tab = line.find('\t');
+                if (tab == std::string::npos) continue;
+                const std::string code = line.substr(0, tab);
+                const std::wstring want = widen(line.substr(tab + 1));
+                const auto got = pinyin::candidates(code, false);
+                ++total;
+                const std::wstring top = got.empty() ? std::wstring() : got.front().word;
+                if (top == want) {
+                    ++ok;
+                } else {
+                    failures.push_back(code + "  期望 " + narrow(want) + "  实际 " + narrow(top));
+                }
+            }
+            for (const auto& item : failures) std::cout << "FAIL " << item << '\n';
+            const double rate = total ? 100.0 * double(ok) / double(total) : 0.0;
+            std::cout << "corpus " << ok << '/' << total << " ok (" << rate << "%)\n";
+            require(rate >= 95.0, "corpus accuracy at or above 95%");
+        } else if (argc == 3 && std::string_view(argv[1]) == "--trad") {
         } else if (argc == 3 && std::string_view(argv[1]) == "--trad") {
             // Exercised by hand while wiring the simplifier filter: the whole
             // point is that the switch flips the visible output.
