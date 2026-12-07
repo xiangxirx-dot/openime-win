@@ -80,6 +80,10 @@ Root: HKCU; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; Value
 Root: HKLM64; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; ValueType: string; ValueData: "{app}\LocalPinyin.dll"; Flags: uninsdeletekey
 Root: HKLM64; Subkey: "Software\Classes\CLSID\{{{#Service}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
 #endif
+; CTF 的 TIP 项由注册函数写入，卸载时也由它们清理最稳；但实测 DllUnregisterServer
+; 有机会失败（DLL 正被宿主加载），所以这里再让 Inno 显式删一遍。
+Root: HKLM64; Subkey: "Software\Microsoft\CTF\TIP\{{{#Service}}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\CTF\TIP\{{{#Service}}"; Flags: uninsdeletekey
 
 [Icons]
 Name: "{commonprograms}\OpenIME 设置"; Filename: "{app}\settings\OpenIMESettings.exe"
@@ -98,6 +102,17 @@ begin
   Result := RegKeyExists(HKLM64, TipProfileKey) or RegKeyExists(HKEY_CURRENT_USER, TipProfileKey);
 end;
 
+// 「注册过」不等于「当前用户能用」：卸载会把语言列表里的条目摘掉，但 TIP 键可能还在，
+// 这时再装一次必须重新走 --enable-profile，否则新用户的语言列表里根本没这一项。
+function ProfileEnabled(): Boolean;
+var
+  Value: Cardinal;
+begin
+  Result := False;
+  if RegQueryDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', Value) then
+    Result := Value = 1;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
@@ -110,7 +125,7 @@ begin
   end;
   // TIP 已经在这台机器上注册过（重装、升级都是这种情况）时只改当前用户的 Enable 值。
   // 这时候再调 --enable-profile 会卡在 InstallLayoutOrTip 里，安装程序就永远不返回。
-  if TipRegistered() then begin
+  if TipRegistered() and ProfileEnabled() then begin
     RegWriteDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', 1);
     exit;
   end;
