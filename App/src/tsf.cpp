@@ -4,6 +4,7 @@
 #include "rime_backend.h"
 #include "version.h"
 #include "skin_history.h"
+#include "crash_log.h"
 #include <windows.h>
 #include <msctf.h>
 #include <ctffunc.h>
@@ -1371,7 +1372,12 @@ public:
 }
 
 extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) module = instance;
+    if (reason == DLL_PROCESS_ATTACH) {
+        module = instance;
+        crash::install(instance);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        crash::uninstall();
+    }
     return TRUE;
 }
 extern "C" HRESULT WINAPI DllCanUnloadNow() {

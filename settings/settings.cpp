@@ -69,6 +69,7 @@ enum Id {
     kOpenSkins = 32,
     kImportWords = 33,
     kCheckUpdate = 34,
+    kOpenCrashLog = 35,
     kReregister = 36,
     kAddSkin = 37,
     kModalCancel = 38,
@@ -1300,6 +1301,9 @@ void paint(Ui& ui) {
     button(ui, brushes, kImportWords,
         D2D1::RectF(224, metrics.maintain_y + 74.0f, 384, metrics.maintain_y + 110.0f),
         L"\u5bfc\u5165\u81ea\u9020\u8bcd", false);
+    button(ui, brushes, kOpenCrashLog,
+        D2D1::RectF(400, metrics.maintain_y + 74.0f, 560, metrics.maintain_y + 110.0f),
+        L"\u5d29\u6e83\u65e5\u5fd7", false);
     label(ui, brushes.muted, L"\u76ae\u80a4\u3001\u65e5\u5fd7\u3001\u5b57\u5178\u90fd\u5728\u6570\u636e\u76ee\u5f55\u91cc",
         D2D1::RectF(224, metrics.maintain_y + 36.0f, 700, metrics.maintain_y + 62.0f), ui.caption);
     // ---- \u66f4\u65b0
@@ -1632,6 +1636,14 @@ void act(Ui& ui, int id, HWND hwnd) {
         const std::wstring folder = app_dir() + L"\\skins";
         CreateDirectoryW(folder.c_str(), nullptr);
         ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (id == kOpenCrashLog) {
+        // 输入法 DLL 出事时写的 crash.log（只有异常码和调用栈，没有打过的字），反馈问题时附上它。
+        const std::wstring log = app_dir() + L"\\crash.log";
+        if (GetFileAttributesW(log.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            ui.status = L"没有崩溃记录";
+        } else {
+            ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + log + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        }
     } else if (id == kImportWords) {
         CreateDirectoryW(app_dir().c_str(), nullptr);
         int added = 0;

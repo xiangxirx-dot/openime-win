@@ -328,6 +328,21 @@ v0.1.x 曾按 MIT 发布，那些版本对已获得副本的人仍然有效；�
 - 没有云候选、emoji 面板、图形化造词。
 - 候选右侧的拼音注释（`Choice::hint`）链路已通，但 librime 1.18 的 `script_translator` 对本方案不吐 `comment`，目前恒为空。
 
+## 崩溃日志
+
+输入法 DLL 在宿主程序里出错时，会往 `%LOCALAPPDATA%\OpenIME\crash.log` 记一条：时间、版本、宿主程序名、
+系统版本、异常码和 `LocalPinyin.dll+0x…` 形式的调用栈。**不记任何打过的字**，也不改变宿主程序的行为
+（只旁听，不拦截、不弹窗）。设置面板「维护 → 崩溃日志」可以直接打开它，反馈问题时把它贴进 Issue。
+
+- 只记故障地址在本 DLL 里、或调用栈里有本 DLL 的异常；每个进程最多 3 条，文件过 256 KB 挪成 `crash.old.log`。
+- 栈溢出、`/GS` 检测到的缓冲区溢出、堆损坏这几类由系统直接终止进程，记不到。
+- 还原成函数名和行号：用**同一次构建**的 `LocalPinyin.dll` + `LocalPinyin.pdb`（构建时生成在 `App\build\`，
+  不进安装包，发版时要一起留档）：
+
+```powershell
+python Addons\tools\symbolize.py crash.log --dll App\build\LocalPinyin.dll
+```
+
 ## 版本与更新
 
 面板右上角显示当前版本，打开面板时会自动向 GitHub Releases 查一次最新版本；
