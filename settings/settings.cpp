@@ -979,6 +979,46 @@ std::string github_api(const std::wstring& input) {
     return "https://api.github.com/repos/" + owner + "/" + repo + "/releases/latest";
 }
 
+constexpr size_t kUrlMax = 512;
+
+// 地址框的粘贴：剪贴板里的文本去掉首尾空白，换行和制表符丢掉（从网页复制常带尾巴），
+// 接在已输入内容后面。
+void paste_url(HWND hwnd, Ui& ui) {
+    if (!OpenClipboard(hwnd)) return;
+    std::wstring text;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* chars = static_cast<const wchar_t*>(GlobalLock(data))) {
+            text = chars;
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    std::wstring clean;
+    for (const wchar_t c : text)
+        if (c >= 32 && c != 127) clean.push_back(c);
+    const size_t first = clean.find_first_not_of(L' ');
+    if (first == std::wstring::npos) return;
+    clean = clean.substr(first, clean.find_last_not_of(L' ') - first + 1);
+    ui.url_input += clean.substr(0, kUrlMax - std::min(kUrlMax, ui.url_input.size()));
+    ui.modal_note.clear();
+}
+
+void copy_text(HWND hwnd, const std::wstring& text) {
+    if (text.empty() || !OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+        if (void* target = GlobalLock(memory)) {
+            std::memcpy(target, text.c_str(), bytes);
+            GlobalUnlock(memory);
+            if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+        } else {
+            GlobalFree(memory);
+        }
+    }
+    CloseClipboard();
+}
+
 void start_skin_probe(HWND hwnd, Ui& ui) {
     if (ui.modal_busy) return;
     const std::wstring input = ui.url_input;
@@ -1759,7 +1799,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             if (!ui->url_input.empty()) ui->url_input.pop_back();
         } else if (wparam == VK_RETURN) {
             // Enter is handled by WM_KEYDOWN.
-        } else if (wparam >= 32 && wparam < 127 && ui->url_input.size() < 200) {
+        } else if (wparam == 0x16) {           // Ctrl+V
+            paste_url(hwnd, *ui);
+        } else if (wparam == 0x03) {           // Ctrl+C：整框复制
+            copy_text(hwnd, ui->url_input);
+        } else if (wparam >= 32 && wparam < 127 && ui->url_input.size() < kUrlMax) {
             ui->url_input.push_back(static_cast<wchar_t>(wparam));
         }
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -1863,6 +1907,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         if (ui->modal) {
             // TranslateMessage delivers Backspace as WM_CHAR.
             if (wparam == VK_BACK) return 0;
+            if (wparam == VK_INSERT && GetKeyState(VK_SHIFT) < 0) {   // Shift+Insert 不产生 WM_CHAR
+                paste_url(hwnd, *ui);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (wparam == VK_DELETE) {
                 ui->url_input.clear();
                 InvalidateRect(hwnd, nullptr, FALSE);

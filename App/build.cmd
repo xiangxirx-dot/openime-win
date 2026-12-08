@@ -31,10 +31,10 @@ if not errorlevel 1 (
 rem smoke test writes real commits; keep it away from the user phrase file
 set "OPENIME_PHRASES=%TEMP%\openime_smoke_phrases.txt"
 if exist "%OPENIME_PHRASES%" del /q "%OPENIME_PHRASES%"
-smoke.exe --tsf || exit /b 1
-smoke.exe --rime || exit /b 1
+.\smoke.exe --tsf || exit /b 1
+.\smoke.exe --rime || exit /b 1
 rem 候选排序回归语料：钉住哪些输入的首位不许动，改排序规则先跑这个
-if exist "..\tests\corpus.txt" smoke.exe --corpus "..\tests\corpus.txt" || exit /b 1
+if exist "..\tests\corpus.txt" .\smoke.exe --corpus "..\tests\corpus.txt" || exit /b 1
 popd
 if /I "%~1"=="--reload" goto publish_reload
 call "%~dp0..\settings\settings.cmd" || exit /b 1
