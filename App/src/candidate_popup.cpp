@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "candidate_popup.h"
+#include "gpu_stars.h"
 #include <cstdio>
 #include <filesystem>
 
@@ -236,13 +237,22 @@ inline unsigned brightest(unsigned r, unsigned g, unsigned b) { return std::max(
 }
 
 bool StarRenderer::initialize() {
-    if (target_ && glow_ && violet_ && teal_ && red_ && pink_ && line_) return true;
+    if (target_ && brushes_.ready()) return true;
     if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) return false;
     // 软件光栅：画完马上要回读到 DIB 里合成，走显卡就是每帧上传 + 回读一整张图，
     // 实测反而更慢（每次 2.9 ms 对 1.9 ms），而且第一次弹框还要多花 60 ms 建显卡设备。
-    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
-    if (FAILED(factory_->CreateDCRenderTarget(&properties, target_.ReleaseAndGetAddressOf()))) return false;
+    // （显卡路径见 GpuStars：星光先记下、整帧画完后一次画完一次读回，不是每次 draw 都来回。）
+    if (!target_) {
+        const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+        if (FAILED(factory_->CreateDCRenderTarget(&properties, target_.ReleaseAndGetAddressOf()))) return false;
+    }
+    if (make_brushes(target_.Get(), brushes_)) return true;
+    brushes_.reset();
+    return false;
+}
+
+bool StarRenderer::make_brushes(ID2D1RenderTarget* target, Brushes& out) const {
     D2D1_GRADIENT_STOP stops[5]{
         {0.00f, {1.00f, 0.99f, 1.00f, 0.97f}},
         {0.15f, {0.92f, 0.96f, 1.00f, 0.95f}},
@@ -274,10 +284,10 @@ bool StarRenderer::initialize() {
         {0.48f, {0.75f, 0.20f, 0.55f, 0.34f}},
         {1.00f, {0.52f, 0.09f, 0.42f, 0.00f}},
     };
-    tint_white_ = D2D1::ColorF(0.86f, 0.94f, 1.00f, 1.0f);
-    tint_teal_ = D2D1::ColorF(0.53f, 1.00f, 0.93f, 1.0f);
-    tint_red_ = D2D1::ColorF(1.00f, 0.50f, 0.44f, 1.0f);
-    tint_violet_ = D2D1::ColorF(0.83f, 0.54f, 1.00f, 1.0f);
+    out.tint_white = D2D1::ColorF(0.86f, 0.94f, 1.00f, 1.0f);
+    out.tint_teal = D2D1::ColorF(0.53f, 1.00f, 0.93f, 1.0f);
+    out.tint_red = D2D1::ColorF(1.00f, 0.50f, 0.44f, 1.0f);
+    out.tint_violet = D2D1::ColorF(0.83f, 0.54f, 1.00f, 1.0f);
     if (glow_set_ && glow_theme_.custom) {
         // 皮肤给了自己的辉光配色：用它的五个颜色重铺渐变，色相跟着皮肤走。
         const auto set = [](D2D1_GRADIENT_STOP* target, COLORREF core, COLORREF tail) {
@@ -304,23 +314,21 @@ bool StarRenderer::initialize() {
         stops[2] = {0.36f, {halo_outer.r, halo_outer.g, halo_outer.b, 0.39f}};
         stops[3] = {0.67f, {halo_tail.r, halo_tail.g, halo_tail.b, 0.09f}};
         stops[4] = {1.00f, {halo_end.r, halo_end.g, halo_end.b, 0.00f}};
-        tint_white_ = tint_of(glow_theme_.hot);
-        tint_teal_ = tint_of(glow_theme_.b);
-        tint_red_ = tint_of(glow_theme_.c);
-        tint_violet_ = tint_of(glow_theme_.a);
+        out.tint_white = tint_of(glow_theme_.hot);
+        out.tint_teal = tint_of(glow_theme_.b);
+        out.tint_red = tint_of(glow_theme_.c);
+        out.tint_violet = tint_of(glow_theme_.a);
     }
     const auto make_brush = [&](const auto& values, auto& brush) {
         Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> gradient;
-        return SUCCEEDED(target_->CreateGradientStopCollection(values, ARRAYSIZE(values), D2D1_GAMMA_1_0,
+        return SUCCEEDED(target->CreateGradientStopCollection(values, ARRAYSIZE(values), D2D1_GAMMA_1_0,
                    D2D1_EXTEND_MODE_CLAMP, &gradient))
-            && SUCCEEDED(target_->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(
+            && SUCCEEDED(target->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(
                    D2D1::Point2F(), D2D1::Point2F(), 1, 1), gradient.Get(), brush.ReleaseAndGetAddressOf()));
     };
-    if (!make_brush(stops, glow_) || !make_brush(violet_stops, violet_)
-        || !make_brush(teal_stops, teal_) || !make_brush(red_stops, red_) || !make_brush(pink_stops, pink_)
-        || FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), line_.ReleaseAndGetAddressOf())))
-        return false;
-    return true;
+    return make_brush(stops, out.glow) && make_brush(violet_stops, out.violet)
+        && make_brush(teal_stops, out.teal) && make_brush(red_stops, out.red) && make_brush(pink_stops, out.pink)
+        && SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), out.line.ReleaseAndGetAddressOf()));
 }
 
 void StarRenderer::set_glow(const SkinGlow& glow) {
@@ -331,17 +339,13 @@ void StarRenderer::set_glow(const SkinGlow& glow) {
     if (same) return;
     glow_theme_ = glow;
     glow_set_ = true;
+    ++theme_version_;
     // 掉所有渐变，下一次 initialize() 会照新颜色重建。D2D 资源只在皮肤换色时重建一次。
-    target_.Reset();
-    glow_.Reset();
-    violet_.Reset();
-    teal_.Reset();
-    red_.Reset();
-    pink_.Reset();
-    line_.Reset();
+    brushes_.reset();
 }
 
 StarRenderer::~StarRenderer() {
+    brushes_.reset();
     target_.Reset();
     if (original_bitmap_) SelectObject(surface_, original_bitmap_);
     if (bitmap_) DeleteObject(bitmap_);
@@ -382,18 +386,8 @@ EdgeFade star_edge_fade(float distance, float margin, bool large) {
     return {1 - ease, 1 - 0.86f * ease};
 }
 }
-bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& lights) {
-    if (lights.empty()) return true;
-    DIBSECTION destination{};
-    POINT origin{};
-    if (frame.left != 0 || frame.top != 0 ||
-        GetObjectW(GetCurrentObject(dc, OBJ_BITMAP), sizeof(destination), &destination) != sizeof(destination) ||
-        !destination.dsBm.bmBits || destination.dsBm.bmBitsPixel != 32 ||
-        !GetViewportOrgEx(dc, &origin)) return false;
-    const int width = destination.dsBm.bmWidth;
-    const int height = destination.dsBm.bmHeight;
-    if (width <= 0 || height <= 0) return false;
-    // 只绑定星光实际覆盖的那块：清屏、回读、叠加都只做这一块。整窗一千多像素宽，
+RECT StarRenderer::reach(const std::vector<ParticleLight>& lights, POINT origin, int width, int height) {
+    // 只碰星光实际覆盖的那块：清屏、回读、叠加都只做这一块。整窗一千多像素宽，
     // 一条接缝上的星光却只有几十像素高，以前每次都整张清、整张抄、整张加。
     float low_x = FLT_MAX, low_y = FLT_MAX, high_x = -FLT_MAX, high_y = -FLT_MAX;
     for (const auto& star : lights) {
@@ -410,14 +404,12 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
         std::clamp(static_cast<LONG>(std::floor(low_y)) + origin.y - 2, LONG{0}, LONG(height)),
         std::clamp(static_cast<LONG>(std::ceil(high_x)) + origin.x + 2, LONG{0}, LONG(width)),
         std::clamp(static_cast<LONG>(std::ceil(high_y)) + origin.y + 2, LONG{0}, LONG(height))};
-    if (viewport.right <= viewport.left || viewport.bottom <= viewport.top) return true;
-    if (!initialize() || !size_surface(width, height)
-        || FAILED(target_->BindDC(surface_, &viewport))) return false;
-    target_->BeginDraw();
-    target_->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-    target_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(origin.x - viewport.left),
-        static_cast<float>(origin.y - viewport.top)));
-    target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    if (viewport.right <= viewport.left || viewport.bottom <= viewport.top) return {};
+    return viewport;
+}
+
+void StarRenderer::render(ID2D1RenderTarget* target, const Brushes& brushes, RECT frame, POINT origin,
+    const std::vector<ParticleLight>& lights) {
     const auto outside_distance = [&](const ParticleLight& star) {
         if (!origin.x && !origin.y) return 0.0f;
         return std::max({0.0f, frame.left - star.head.x, frame.top - star.head.y,
@@ -431,10 +423,10 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
     const auto outer_glow = [&](const ParticleLight& star) {
         return std::clamp(outside_distance(star) / std::max(1.5f, star.radius * 0.60f), 0.0f, 1.0f);
     };
-    const auto tint = [this](StarColor color, float alpha) {
-        const auto& base = color == StarColor::teal ? tint_teal_
-            : color == StarColor::red ? tint_red_
-            : color == StarColor::violet ? tint_violet_ : tint_white_;
+    const auto tint = [&](StarColor color, float alpha) {
+        const auto& base = color == StarColor::teal ? brushes.tint_teal
+            : color == StarColor::red ? brushes.tint_red
+            : color == StarColor::violet ? brushes.tint_violet : brushes.tint_white;
         return D2D1::ColorF(base.r, base.g, base.b, alpha);
     };
     // Render trails before the star cores so bright heads stay crisp.
@@ -446,14 +438,14 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
         const float intensity = star.intensity * edge.opacity;
         const auto join = D2D1::Point2F(
             std::lerp(star.middle.x, star.head.x, 0.60f), std::lerp(star.middle.y, star.head.y, 0.60f));
-        line_->SetColor(tint(star.color, intensity * 0.12f));
-        target_->DrawLine(star.tail, star.middle, line_.Get(), radius * 0.31f);
-        target_->DrawLine(star.middle, star.head, line_.Get(), radius * 0.43f);
+        brushes.line->SetColor(tint(star.color, intensity * 0.12f));
+        target->DrawLine(star.tail, star.middle, brushes.line.Get(), radius * 0.31f);
+        target->DrawLine(star.middle, star.head, brushes.line.Get(), radius * 0.43f);
         const float outer = outer_glow(star);
-        line_->SetColor(tint(star.color, intensity * (0.38f - outer * 0.12f)));
-        target_->DrawLine(star.middle, join, line_.Get(), radius * 0.12f);
-        line_->SetColor(tint(star.color, intensity * 0.58f));
-        target_->DrawLine(join, star.head, line_.Get(), radius * 0.17f);
+        brushes.line->SetColor(tint(star.color, intensity * (0.38f - outer * 0.12f)));
+        target->DrawLine(star.middle, join, brushes.line.Get(), radius * 0.12f);
+        brushes.line->SetColor(tint(star.color, intensity * 0.58f));
+        target->DrawLine(join, star.head, brushes.line.Get(), radius * 0.17f);
     }
     for (const auto& star : lights) {
         const auto edge = fade(star);
@@ -466,39 +458,63 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
             brush->SetRadiusX(radius);
             brush->SetRadiusY(radius);
             brush->SetOpacity(std::clamp(intensity, 0.0f, 1.0f));
-            target_->FillEllipse(D2D1::Ellipse(star.head, radius, radius), brush);
+            target->FillEllipse(D2D1::Ellipse(star.head, radius, radius), brush);
         };
-        ID2D1RadialGradientBrush* brush = glow_.Get();
+        ID2D1RadialGradientBrush* brush = brushes.glow.Get();
         switch (star.color) {
-        case StarColor::teal: brush = teal_.Get(); break;
-        case StarColor::red: brush = red_.Get(); break;
-        case StarColor::violet: brush = violet_.Get(); break;
+        case StarColor::teal: brush = brushes.teal.Get(); break;
+        case StarColor::red: brush = brushes.red.Get(); break;
+        case StarColor::violet: brush = brushes.violet.Get(); break;
         default: break;
         }
         const bool red = star.color == StarColor::red;
         draw_glow(brush, radius, intensity * (1.0f - outer * (red ? 0.85f : 0.34f)));
         if (outer > 0) {
-            draw_glow(red ? pink_.Get() : brush, radius * (1 + outer * 0.30f),
+            draw_glow(red ? brushes.pink.Get() : brush, radius * (1 + outer * 0.30f),
                 outer * intensity * (red ? 0.76f : 0.28f));
         }
         if (star.leading) {
             const float ray = radius * 0.60f;
-            line_->SetColor(tint(star.color, intensity * 0.36f));
-            target_->DrawLine({star.head.x - ray, star.head.y}, {star.head.x + ray, star.head.y}, line_.Get(), 0.68f);
-            target_->DrawLine({star.head.x, star.head.y - ray}, {star.head.x, star.head.y + ray}, line_.Get(), 0.68f);
+            brushes.line->SetColor(tint(star.color, intensity * 0.36f));
+            target->DrawLine({star.head.x - ray, star.head.y}, {star.head.x + ray, star.head.y}, brushes.line.Get(), 0.68f);
+            target->DrawLine({star.head.x, star.head.y - ray}, {star.head.x, star.head.y + ray}, brushes.line.Get(), 0.68f);
         }
     }
+}
+
+bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& lights) {
+    if (lights.empty()) return true;
+    DIBSECTION destination{};
+    POINT origin{};
+    if (frame.left != 0 || frame.top != 0 ||
+        GetObjectW(GetCurrentObject(dc, OBJ_BITMAP), sizeof(destination), &destination) != sizeof(destination) ||
+        !destination.dsBm.bmBits || destination.dsBm.bmBitsPixel != 32 ||
+        !GetViewportOrgEx(dc, &origin)) return false;
+    const int width = destination.dsBm.bmWidth;
+    const int height = destination.dsBm.bmHeight;
+    if (width <= 0 || height <= 0) return false;
+    if (record_) {
+        // 显卡路径：整帧画完再统一画星光（星光是加光，和后画的文字、描边谁先谁后肉眼看不出）。
+        record_->push_back({frame, origin, lights});
+        if (record_gpu_) record_gpu_->add(record_->back());
+        return true;
+    }
+    const RECT viewport = reach(lights, origin, width, height);
+    if (IsRectEmpty(&viewport)) return true;
+    if (!initialize() || !size_surface(width, height)
+        || FAILED(target_->BindDC(surface_, &viewport))) return false;
+    target_->BeginDraw();
+    target_->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+    target_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(origin.x - viewport.left),
+        static_cast<float>(origin.y - viewport.top)));
+    target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    render(target_.Get(), brushes_, frame, origin, lights);
     const auto hr = target_->EndDraw();
     if (FAILED(hr)) {
-        line_.Reset();
-        glow_.Reset();
-        violet_.Reset();
-        teal_.Reset();
-        red_.Reset();
-        pink_.Reset();
+        brushes_.reset();
         target_.Reset();
+        return false;
     }
-    if (FAILED(hr)) return false;
     GdiFlush();
     const size_t stride = destination.dsBm.bmWidthBytes / sizeof(DWORD);
     auto* output = static_cast<DWORD*>(destination.dsBm.bmBits);
@@ -1646,6 +1662,10 @@ void CandidatePopup::warm_up_now() {
     if (window_) return;
     refresh_skin();
     star_renderer_.warm_up();
+    if (GpuStars::enabled() && !gpu_stars_) {
+        gpu_stars_ = std::make_unique<GpuStars>();
+        if (!gpu_stars_->warm_up()) gpu_stars_.reset();
+    }
     const UINT system_dpi = GetDpiForSystem();
     const int dpi = system_dpi ? static_cast<int>(system_dpi) : 96;
     ensure_font(dpi);
@@ -1916,6 +1936,9 @@ void CandidatePopup::flash_text(const std::wstring& title, const std::wstring& d
 void CandidatePopup::flash_mode(bool chinese) {
     flash_text(chinese ? L"中文" : L"英文", L"", "");
 }
+CandidatePopup::CandidatePopup(ChoiceHandler handler, void* owner, DismissHandler dismiss)
+    : handler_(handler), owner_(owner), dismiss_(dismiss) {}
+
 CandidatePopup::~CandidatePopup() {
     if (warm_timer_) KillTimer(nullptr, warm_timer_);
     if (warm_owner == this) warm_owner = nullptr;
@@ -3122,15 +3145,50 @@ bool CandidatePopup::present(const RECT* frame) {
     }
     // 底板和光层画在两张独立的位图上，互不依赖：底板交给线程池，光层（星光要用 D2D）留在本线程，同时画。
     const double resize_time = resize_started_ ? double(frame_time - resize_started_) : resize_duration;
+    if (GpuStars::enabled() && !gpu_stars_) gpu_stars_ = std::make_unique<GpuStars>();
+    // 显卡路径：光层照常用 GDI 画，星光先记下来，画完再交给显卡一次画完、加回光层。
+    // 星光是加上去的光，晚于文字、描边叠上去，肉眼看不出差别。
+    const bool gpu = gpu_stars_ && gpu_stars_->begin(w, h, star_renderer_);
+    star_batches_.clear();
     run_beside([&] {
         paint(base.dc, panel, 1, frame_time);
         GdiFlush();   // GDI 按线程攒批，各自线程交账
     }, [&] {
+        if (gpu) star_renderer_.record(&star_batches_, gpu_stars_.get());
         paint(ink.dc, panel, 2, frame_time);
+        star_renderer_.record(nullptr);
         if (resize_time < resize_duration && (!resize_echo_ || !resize_echo_->window_))
             resize_stars(ink.dc, resize_from_, panel.right, panel_height, dpi_, resize_time, resize_seed_);
         GdiFlush();
     });
+    if (gpu) {
+        RECT touched{};
+        if (gpu_stars_->finish(star_light_, touched)) {
+            const int span = touched.right - touched.left;
+            parallel_for(touched.bottom - touched.top, parallel_lanes(), [&](int first, int end) {
+                for (int y = touched.top + first; y < touched.top + end; ++y) {
+                    const DWORD* light = star_light_.data() + static_cast<size_t>(y) * w + touched.left;
+                    DWORD* out = ink.pixels + static_cast<size_t>(y) * w + touched.left;
+                    for (int x = 0; x < span; ++x) {
+                        if (!light[x]) continue;
+                        const auto add = [&](unsigned shift) {
+                            return std::min<DWORD>(255, ((out[x] >> shift) & 255) + ((light[x] >> shift) & 255)) << shift;
+                        };
+                        out[x] = add(16) | add(8) | add(0);
+                    }
+                }
+            });
+        } else {
+            // 显卡这一帧没画成：按记下的批次走软件路径补画，画面不缺星光。
+            for (const auto& batch : star_batches_) {
+                POINT previous{};
+                SetViewportOrgEx(ink.dc, batch.origin.x, batch.origin.y, &previous);
+                star_renderer_.draw(ink.dc, batch.frame, batch.lights);
+                SetViewportOrgEx(ink.dc, previous.x, previous.y, nullptr);
+            }
+            GdiFlush();
+        }
+    }
     const int panel_width = static_cast<int>(panel.right);
     const double width_span = std::max(1, panel_width - 1);
     const double start = std::clamp(reveal_start() / width_span, 0.0, 1.0);

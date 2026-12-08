@@ -25,13 +25,44 @@ struct ParticleLight {
     StarColor color = StarColor::white;
 };
 
+class GpuStars;
 class StarRenderer {
 public:
+    // 一套星光画笔（渐变 + 线条 + 四种色调）。画笔属于创建它的渲染目标或设备，
+    // 软件路径和显卡路径各建一套，配色都取自同一个皮肤主题。
+    struct Brushes {
+        Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> glow, violet, teal, red, pink;
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> line;
+        D2D1_COLOR_F tint_white{}, tint_teal{}, tint_red{}, tint_violet{};
+        bool ready() const { return glow && violet && teal && red && pink && line; }
+        void reset() { *this = Brushes{}; }
+    };
+    // 一次 draw() 调用：星光、面板范围、调用时 DC 的视口原点（星光坐标相对面板）。
+    struct Batch {
+        RECT frame{};
+        POINT origin{};
+        std::vector<ParticleLight> lights;
+    };
     ~StarRenderer();
     void warm_up() { initialize(); }
     // 皮肤换了辉光配色就重画渐变；没换就直接返回，不会反复重建 D2D 资源。
     void set_glow(const SkinGlow& glow);
     bool draw(HDC dc, RECT frame, const std::vector<ParticleLight>& lights);
+    // 记录模式：draw() 只把星光记进 batches、交给 gpu 去画，不在 CPU 上画；传 nullptr 恢复当场画。
+    // 记下的批次留着：显卡这一帧没画成时，调用方拿它们走软件路径补画。
+    void record(std::vector<Batch>* batches, GpuStars* gpu = nullptr) {
+        record_ = batches;
+        record_gpu_ = gpu;
+    }
+    // 按当前皮肤主题在 target 上建一套画笔。
+    bool make_brushes(ID2D1RenderTarget* target, Brushes& out) const;
+    // 配色每变一次加一，别处缓存的画笔据此判断要不要重建。
+    unsigned theme_version() const { return theme_version_; }
+    // 星光要覆盖的像素范围（surface 坐标，已按 width×height 裁好）；空矩形表示什么都不画。
+    static RECT reach(const std::vector<ParticleLight>& lights, POINT origin, int width, int height);
+    // 真正的画法：两种路径共用，结果只差光栅化的抗锯齿。调用方已设好平移（面板坐标 → 目标坐标）。
+    static void render(ID2D1RenderTarget* target, const Brushes& brushes, RECT frame, POINT origin,
+        const std::vector<ParticleLight>& lights);
 private:
     bool initialize();
     bool size_surface(int width, int height);
@@ -42,19 +73,18 @@ private:
     int width_{}, height_{};
     Microsoft::WRL::ComPtr<ID2D1Factory> factory_;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> target_;
-    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> glow_;
-    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> violet_, teal_, red_, pink_;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> line_;
+    Brushes brushes_;
     SkinGlow glow_theme_{};
     bool glow_set_{};
-    D2D1_COLOR_F tint_white_{}, tint_teal_{}, tint_red_{}, tint_violet_{};
+    unsigned theme_version_ = 0;
+    std::vector<Batch>* record_ = nullptr;
+    GpuStars* record_gpu_ = nullptr;
 };
 class CandidatePopup {
 public:
     using ChoiceHandler = void (*)(void*, size_t);
     using DismissHandler = void (*)(void*);
-    explicit CandidatePopup(ChoiceHandler handler = nullptr, void* owner = nullptr, DismissHandler dismiss = nullptr)
-        : handler_(handler), owner_(owner), dismiss_(dismiss) {}
+    explicit CandidatePopup(ChoiceHandler handler = nullptr, void* owner = nullptr, DismissHandler dismiss = nullptr);
     ~CandidatePopup();
     CandidatePopup(const CandidatePopup&) = delete;
     CandidatePopup& operator=(const CandidatePopup&) = delete;
@@ -132,6 +162,10 @@ private:
     HWND original_foreground_{};
     CandidateSkin skin_;
     mutable StarRenderer star_renderer_;
+    // 显卡画星光（OPENIME_GPU=1 时启用）；建不起来就是空的，照旧走软件路径。
+    std::unique_ptr<GpuStars> gpu_stars_;
+    std::vector<StarRenderer::Batch> star_batches_;
+    std::vector<DWORD> star_light_;
     HWND window_{};
     HWND host_window_{};
     HWND view_window_{};
