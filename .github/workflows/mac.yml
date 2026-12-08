@@ -1,21 +1,16 @@
 name: mac
 
+# 备注：本仓库的 macOS runner 目前不可用
+#   "The configuration 'macos-14-arm64-us-default' is not supported"
+# 所以这个工作流只在手动触发时尝试；日常的引擎验证走 engine.yml（Ubuntu + librime），
+# 那里跑的是同一份 App/src 引擎和同一份 rime-data。
+
 on:
-  push:
-    paths:
-      - "Mac/**"
-      - "App/src/**"
-      - "resources/rime/runtime/rime-data/**"
-      - ".github/workflows/mac.yml"
-  pull_request:
-    paths:
-      - "Mac/**"
-      - "App/src/**"
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: macos-14
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +26,7 @@ jobs:
       - name: 编译
         run: cmake --build mac-build --parallel
 
-      - name: 引擎自测（真·端到端，走 librime + 我们的词库）
+      - name: 引擎自测
         env:
           OPENIME_RIME_DATA: ${{ github.workspace }}/resources/rime/runtime/rime-data
           OPENIME_RIME_USER: ${{ runner.temp }}/openime-rime-user
@@ -49,9 +44,7 @@ jobs:
       - name: 打包产物
         run: |
           ls -la mac-build/pkg
-          ditto -c -k --sequesterRsrc --keepParent mac-build/pkg/OpenIME.app \
-            mac-build/OpenIME-mac.zip || true
-          ls -la mac-build/*.zip || true
+          ditto -c -k --sequesterRsrc --keepParent mac-build/pkg/OpenIME.app mac-build/OpenIME-mac.zip
 
       - uses: actions/upload-artifact@v4
         with:

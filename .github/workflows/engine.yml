@@ -1,0 +1,52 @@
+name: engine
+
+# 引擎（App/src 原样 + compat 层）在 Linux 上编译并跑真实 librime 自测。
+# macOS 的 .inputmethod 包只能在 Apple 机器上编译；本仓库的 macOS runner 目前不可用
+# （见 .github/workflows/mac.yml 的说明），所以先把能验证的部分固定下来。
+
+on:
+  push:
+    paths:
+      - "Mac/**"
+      - "App/src/**"
+      - "resources/rime/runtime/rime-data/**"
+      - ".github/workflows/engine.yml"
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librime-dev cmake g++
+
+      - name: 配置
+        run: cmake -S Mac -B mac-build -DCMAKE_BUILD_TYPE=Release
+
+      - name: 编译
+        run: cmake --build mac-build --parallel
+
+      - name: 引擎自测
+        env:
+          OPENIME_RIME_DATA: ${{ github.workspace }}/resources/rime/runtime/rime-data
+          OPENIME_RIME_USER: ${{ runner.temp }}/openime-rime-user
+        run: |
+          set -x
+          ./mac-build/openime-cli --dump nihao | head -5
+          ./mac-build/openime-cli --dump gonggongjiaotong | head -5
+          out=$(./mac-build/openime-cli --dump caozhangyingfeieryuetian | head -1)
+          echo "诗句：$out"
+          case "$out" in
+            *草长莺飞二月天*) echo "诗句首选 OK" ;;
+            *) echo "诗句首选不对"; exit 1 ;;
+          esac
+          head=$(./mac-build/openime-cli --dump nihao | head -1)
+          case "$head" in
+            *你好*) echo "你好 OK" ;;
+            *) echo "你好不对：$head"; exit 1 ;;
+          esac
