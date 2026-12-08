@@ -11,15 +11,17 @@ endif()
 
 set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(ENGINE_DIR ${REPO_ROOT}/App/src)
+set(MAC_ENGINE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
 set(RIME_DATA ${REPO_ROOT}/resources/rime/runtime/rime-data)
 
-# 引擎是 Windows 版的同一份源码：Mac/compat 放最前面，让 `#include <windows.h>` 命中替身。
+# 引擎是 Windows 版的同一份源码：compat 放最前面，让 `#include <windows.h>` 命中替身。
+# char_lm 是 Windows 里的内存映射实现，非 Windows 平台换成 char_lm_stub（没有模型）。
 set(ENGINE_SOURCES
     ${ENGINE_DIR}/engine.cpp
     ${ENGINE_DIR}/split.cpp
     ${ENGINE_DIR}/shuangpin.cpp
-    ${ENGINE_DIR}/char_lm.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/rime_backend_mac.cpp)
+    ${MAC_ENGINE}/char_lm_stub.cpp
+    ${MAC_ENGINE}/rime_backend_mac.cpp)
 
 # librime：brew 在 /opt/homebrew 或 /usr/local，apt 在 /usr。找不到就走系统默认路径。
 find_path(RIME_INCLUDE_DIR rime_api.h

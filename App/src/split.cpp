@@ -67,7 +67,17 @@ constexpr std::string_view kSyllables[] = {
 
 // 表是按字母排好序的（改表时保持有序），二分查一次约 9 次比较；
 // 以前是逐个比 411 条，切一串 20 个字母的长拼音要比上万次。
-static_assert(std::is_sorted(std::begin(kSyllables), std::end(kSyllables)), "kSyllables must stay sorted");
+// libstdc++ 的 std::is_sorted 不是 constexpr，这里手写一遍：两个平台都能编。
+constexpr bool syllables_sorted() {
+    constexpr std::size_t count = sizeof(kSyllables) / sizeof(kSyllables[0]);
+    for (std::size_t i = 1; i < count; ++i) {
+        const std::string_view prev(kSyllables[i - 1]);
+        const std::string_view next(kSyllables[i]);
+        if (!(prev < next)) return false;
+    }
+    return true;
+}
+static_assert(syllables_sorted(), "kSyllables must stay sorted");
 bool is_syllable(std::string_view piece) {
     return std::binary_search(std::begin(kSyllables), std::end(kSyllables), piece);
 }

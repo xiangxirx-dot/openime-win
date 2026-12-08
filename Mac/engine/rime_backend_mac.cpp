@@ -85,8 +85,8 @@ bool ensure_ready_locked() {
 
 }  // namespace
 
-std::vector<Choice> rime_choices(const std::string& code, size_t want, bool* more) {
-    std::vector<Choice> out;
+std::vector<pinyin::Choice> rime_choices(const std::string& code, size_t want, bool* more) {
+    std::vector<pinyin::Choice> out;
     if (more) *more = false;
     RimeState& s = state();
     std::lock_guard<std::mutex> guard(s.lock);
@@ -100,10 +100,10 @@ std::vector<Choice> rime_choices(const std::string& code, size_t want, bool* mor
 
     const int count = ctx.menu.num_candidates;
     for (int i = 0; i < count && out.size() < want; ++i) {
-        Choice choice;
+        pinyin::Choice choice;
         choice.word = widen(ctx.menu.candidates[i].text ? ctx.menu.candidates[i].text : "");
         choice.hint = widen(ctx.menu.candidates[i].comment ? ctx.menu.candidates[i].comment : "");
-        choice.index = ctx.menu.candidates[i].quality > 0 ? i : i;
+        choice.index = i;
         out.push_back(std::move(choice));
     }
     if (more) *more = ctx.menu.is_last_page == False;
@@ -111,7 +111,7 @@ std::vector<Choice> rime_choices(const std::string& code, size_t want, bool* mor
     return out;
 }
 
-std::vector<Choice> rime_choices(const std::string& code) {
+std::vector<pinyin::Choice> rime_choices(const std::string& code) {
     return rime_choices(code, 64, nullptr);
 }
 
