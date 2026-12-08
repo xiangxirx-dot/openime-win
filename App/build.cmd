@@ -17,6 +17,17 @@ if not exist "..\..\resources\rime\runtime\rime.dll" exit /b 1
 robocopy "..\..\resources\rime\runtime" "." /E /NFL /NDL /NJH /NJS /NC /NS >nul
 copy /y "%~dp0data\base-phrases.txt" "%~dp0build\base-phrases.txt" >nul
 if errorlevel 8 exit /b 1
+rem the prebuilt rime deployment in rime-data\build must match the dictionary, or the installer ships stale bins
+where python >nul 2>&1
+if not errorlevel 1 (
+    python "%~dp0..\Addons\tools\check_bins.py" --quiet
+    if errorlevel 2 (
+        echo.
+        echo [error] rime-data\build is out of sync with the dictionary
+        echo         fix: python Addons\tools\check_bins.py --refresh
+        exit /b 1
+    )
+)
 rem smoke test writes real commits; keep it away from the user phrase file
 set "OPENIME_PHRASES=%TEMP%\openime_smoke_phrases.txt"
 if exist "%OPENIME_PHRASES%" del /q "%OPENIME_PHRASES%"
