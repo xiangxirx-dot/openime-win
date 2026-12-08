@@ -31,6 +31,7 @@ struct InkView {
     RECT code_bounds{};
     std::wstring page_label;
     std::vector<InkItem> items;
+    size_t hover = SIZE_MAX;               // 鼠标悬停的候选（SIZE_MAX = 没有）；首选悬停不另画
 };
 
 // 整窗自绘的候选框场景（墨韵、将进酒……）共用的接口：弹出、上屏、关闭都由

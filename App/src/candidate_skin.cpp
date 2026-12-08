@@ -188,6 +188,8 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
         one("selected_background", out.selected);
         one("badge_background", out.badge);
         one("badge_text", out.badge_text);
+        one("hover_background", out.hover);
+        one("hover_text", out.hover_text);
     };
 
     int version = 3;

@@ -13,6 +13,7 @@ import struct
 
 __all__ = ["Layer", "Palette", "Skin", "active_path", "restore_default"]
 
+_OPTIONAL_COLORS = ("hover_background", "hover_text")
 _LIMITS = {"corner_radius": (0, 28), "padding": (8, 24), "candidate_gap": (3, 16), "max_width": (280, 960)}
 
 
@@ -26,9 +27,14 @@ class Palette:
     selected_background: str = "#E4F0FF"
     badge_background: str = "#F0F4F9"
     badge_text: str = "#475F78"
+    # 鼠标悬停的候选（比选中弱一档）。留空 = 交给输入法按底色和选中色自动推。
+    hover_background: str = ""
+    hover_text: str = ""
 
     def __post_init__(self):
         for key, value in asdict(self).items():
+            if key in _OPTIONAL_COLORS and value == "":
+                continue
             if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 raise ValueError(f"{key}: expected #RRGGBB")
 
@@ -161,7 +167,8 @@ class Skin:
         data.update({key: getattr(self, key) for key in _LIMITS})
         data.update({f"layer_{index}": layer._encode() for index, layer in enumerate(self.layers)})
         for mode in ("light", "dark"):
-            data.update({f"{mode}_{key}": value for key, value in asdict(getattr(self, mode)).items()})
+            data.update({f"{mode}_{key}": value for key, value in asdict(getattr(self, mode)).items()
+                         if value or key not in _OPTIONAL_COLORS})
         payload = json.dumps(data, ensure_ascii=True, indent=2).encode("ascii") + b"\n"
         if len(payload) > 184000:
             raise ValueError("Skin file exceeds 184000 bytes")
@@ -193,7 +200,10 @@ class Skin:
         try:
             options = {key: data.pop(key) for key in ("name", *_LIMITS)}
             for mode in ("light", "dark"):
-                options[mode] = Palette(**{key: data.pop(f"{mode}_{key}") for key in Palette.__dataclass_fields__})
+                colors = {key: data.pop(f"{mode}_{key}") for key in Palette.__dataclass_fields__
+                          if key not in _OPTIONAL_COLORS}
+                colors.update({key: data.pop(f"{mode}_{key}") for key in _OPTIONAL_COLORS if f"{mode}_{key}" in data})
+                options[mode] = Palette(**colors)
             if version >= 2:
                 options["fade_ms"] = data.pop("fade_ms")
                 options["image_png"] = base64.b64decode(data.pop("image_png"), validate=True)

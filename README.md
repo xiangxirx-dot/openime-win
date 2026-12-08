@@ -189,6 +189,18 @@ settings\OpenIMESettings.exe --shot settings\panel.bmp --press 12
 - 不认识的键只记一条日志，不影响加载——可以给自己的皮肤写 `"my_note": "..."` 当注释。
 - 只有 JSON 语法错误才算失败，这时候继续用上一套皮肤。
 
+鼠标悬停在候选上时会有一档比键盘选中弱的反馈。默认从底色往 `selected_background` 走四成当悬停底，
+字色在 `text` 和 `selected_text` 里挑在悬停底上更醒目的那个；想自己定就写（明暗各一套，可只写一个）：
+
+```json
+  "light_hover_background": "#EEF4FF",
+  "light_hover_text":       "#1B2838",
+  "dark_hover_background":  "#24324A",
+  "dark_hover_text":        "#E7EEF8"
+```
+
+墨韵、将进酒这类整窗自绘的皮肤会按自己的画风画悬停（淡墨一笔、浅杯一只），颜色同样取这两个键。
+
 ### 装别人的皮肤
 
 皮肤网格一行 4 个，超过 3 行就用滚轮翻页（右上角显示「滚轮翻页 · 1/2」）。最后一格是虚线框的 **＋ 添加皮肤**：

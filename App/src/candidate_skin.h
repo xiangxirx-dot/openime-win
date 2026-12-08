@@ -1,11 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <windows.h>
+#include <cmath>
 #include <string>
 #include <vector>
 
 struct SkinPalette {
     COLORREF surface, border, primary, muted, accent, selected, badge, badge_text;
+    // 鼠标悬停的候选：比键盘选中（selected/accent）弱一档的反馈。
+    // 皮肤可以写 light_/dark_ 前缀的 hover_background、hover_text 自己定；
+    // 不写（CLR_INVALID）就从底色往选中色走四成当悬停底；字色在正文色和选中字色里
+    // 挑一个在悬停底上更醒目的——两者不能简单取中间：很多皮肤的选中字色是专门为
+    // 深色选中底配的浅色，和正文色一混就成了跟悬停底一样的灰，字就看不见了。
+    COLORREF hover = CLR_INVALID;
+    COLORREF hover_text = CLR_INVALID;
+    COLORREF hover_fill() const { return hover != CLR_INVALID ? hover : toward(surface, selected, 0.4); }
+    COLORREF hover_ink() const {
+        if (hover_text != CLR_INVALID) return hover_text;
+        const double ground = luma(hover_fill());
+        return std::abs(luma(accent) - ground) > std::abs(luma(primary) - ground) + 0.08 ? accent : primary;
+    }
+    static double luma(COLORREF c) {
+        return (0.299 * GetRValue(c) + 0.587 * GetGValue(c) + 0.114 * GetBValue(c)) / 255.0;
+    }
+    static COLORREF toward(COLORREF a, COLORREF b, double t) {
+        const auto lerp = [t](int x, int y) { return static_cast<BYTE>(x + (y - x) * t + 0.5); };
+        return RGB(lerp(GetRValue(a), GetRValue(b)), lerp(GetGValue(a), GetGValue(b)), lerp(GetBValue(a), GetBValue(b)));
+    }
 };
 
 enum class SkinLayerKind { rectangle, ellipse, image };

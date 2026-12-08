@@ -611,6 +611,12 @@ void InkScene::draw_content(const InkView& v, float s, ULONGLONG now, IDWriteTex
                 rt_->DrawLine({xa, yy}, {xb, yy + (rnd(state) - 0.5f) * 1.2f * s}, solid_.Get(), (0.5f + 0.9f * rnd(state)) * s);
             }
             rt_->PopAxisAlignedClip();
+        } else if (i == v.hover && !v.plain) {
+            // 鼠标悬停：同样一笔横画，但只蘸了淡墨、不带飞白，比首选那一笔弱一档。
+            const float x0 = box.left - 1 * s, x1 = box.right + std::min(bh * 0.40f, v.gap * 0.7f + 2 * s);
+            auto outline = brush_outline(x0 + 3 * s, x1, cy, bh * 0.74f, 0x40e5u + static_cast<unsigned>(i) * 131u, 0.04f);
+            paint(rgba(c.hover_fill(), dark ? 0.70f : 0.80f));
+            fill(outline, solid_.Get());
         }
         // 序号与圆相
         const float badge = 19 * s * (v.dpi ? 1.0f : 1.0f);
@@ -629,7 +635,7 @@ void InkScene::draw_content(const InkView& v, float s, ULONGLONG now, IDWriteTex
         const float local = v.animate ? clamp01(items_u * 1.6f - float(i) * 0.12f) : 1.0f;
         const float alpha = 0.35f + 0.65f * ease_out(local);
         const D2D1_RECT_F text{center.x + badge / 2 + inset, float(box.top), float(box.right) - inset + 4 * s, float(box.bottom)};
-        const COLORREF ink = first ? c.accent : c.primary;
+        const COLORREF ink = first ? c.accent : i == v.hover ? c.hover_ink() : c.primary;
         if (local < 1) {
             paint(rgba(ink, 0.22f * (1 - local)));
             for (const float dx : {-0.9f, 0.9f}) {
@@ -948,6 +954,11 @@ bool InkScene::present(HWND window, const InkView& v, ULONGLONG now) {
         if (!v.items.empty()) {
             paint(rgba(v.colors.selected));
             const RECT& b = v.items.front().box;
+            target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
+        }
+        if (v.hover > 0 && v.hover < v.items.size()) {
+            paint(rgba(v.colors.hover_fill()));
+            const RECT& b = v.items[v.hover].box;
             target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
         }
         draw_content(v, s, now, code_layout.Get(), dark);

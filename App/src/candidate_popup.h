@@ -155,6 +155,7 @@ private:
     int reveal_start() const;
     void make_star_field();
     size_t hit_test(POINT point) const;
+    void set_hover(size_t index);
 
     ChoiceHandler handler_;
     void* owner_;
@@ -235,6 +236,9 @@ private:
     std::wstring page_label_;
     std::wstring code_;
     std::vector<Candidate> candidates_;
+    // 鼠标悬停的候选（页内下标，SIZE_MAX = 没有）。换词、翻页、关闭都清掉：键盘一动，以键盘为准。
+    size_t hover_ = SIZE_MAX;
+    bool mouse_tracked_ = false;
 };
 
 

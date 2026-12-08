@@ -146,7 +146,8 @@ int main(int argc, char** argv) {
     if (words.empty()) words = {{L"公共交通", L"gong gong jiao tong", -1}, {L"公共", L"gong gong", -1},
         {L"公交", L"gong jiao", -1}, {L"公共汽车", L"gong gong qi che", -1}};
 
-    CandidatePopup popup;
+    // 挂一个什么都不做的选词回调：没有回调时候选不可点，鼠标直接穿透，悬停反馈也就不会出现。
+    CandidatePopup popup([](void*, size_t) {});
     const std::string mode = mode_arg;
     const bool flash = mode == "--flash" || mode == "--flash-trad";
     std::string shown_code = code;
@@ -260,6 +261,34 @@ int main(int argc, char** argv) {
 
     RECT rect{};
     GetWindowRect(capture.window, &rect);
+    // OPENIME_SHOT_HOVER=N：拍照前把真鼠标挪到第 N 个候选上，拍完挪回去，
+    // 用来核对各皮肤的悬停反馈。候选位置靠 WM_NCHITTEST 扫出来：只有候选上才回 HTCLIENT。
+    // 必须挪真鼠标：只发 WM_MOUSEMOVE 的话，TrackMouseEvent 发现光标不在窗口上会立刻送来 WM_MOUSELEAVE。
+    POINT cursor_before{};
+    bool cursor_moved = false;
+    char hover_arg[8]{};
+    if (GetEnvironmentVariableA("OPENIME_SHOT_HOVER", hover_arg, sizeof(hover_arg)) > 0) {
+        const int want = std::atoi(hover_arg);
+        bool sent = false;
+        for (LONG y = rect.top; y < rect.bottom && !sent; y += 2) {
+            int run = 0;
+            LONG start = 0;
+            bool inside = false;
+            for (LONG x = rect.left; x <= rect.right && !sent; ++x) {
+                const bool hit = x < rect.right && SendMessageW(capture.window, WM_NCHITTEST, 0, MAKELPARAM(x, y)) == HTCLIENT;
+                if (hit && !inside) start = x, inside = true;
+                if (!hit && inside) {
+                    inside = false;
+                    if (++run == want) {
+                        GetCursorPos(&cursor_before);
+                        cursor_moved = sent = SetCursorPos((start + x) / 2, y + 6) != FALSE;
+                    }
+                }
+            }
+        }
+        log(sent ? "hover sent" : "hover target not found");
+        pump(200);
+    }
     RECT backdrop = rect;
     InflateRect(&backdrop, 48, 48);
     HWND plate = backdrop_show(backdrop);
@@ -271,6 +300,7 @@ int main(int argc, char** argv) {
     char shot_path[MAX_PATH]{};
     const DWORD shot_length = GetEnvironmentVariableA("OPENIME_SHOT_PATH", shot_path, MAX_PATH);
     save_screen_rect(rect, shot_length && shot_length < MAX_PATH ? shot_path : "panel-screen.bmp");
+    if (cursor_moved) SetCursorPos(cursor_before.x, cursor_before.y);
     if (plate) DestroyWindow(plate);
     if (mode == "--exit") {
         // hide(true) must keep the window alive for the close animation, then

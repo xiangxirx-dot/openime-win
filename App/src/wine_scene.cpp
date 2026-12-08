@@ -1066,6 +1066,16 @@ void WineScene::draw_content(const InkView& v, float w, float s, ULONGLONG now, 
         const float slide = (1 - page_u) * 14 * s * float(page_dir_);
         // 序号：小圆印里的数字
         const D2D1_POINT_2F center{box.left + inset + badge / 2 + slide, cy + rise};
+        const bool hovered = !first && i == v.hover;
+        if (hovered) {
+            // 鼠标悬停：一只浅浅的空杯，比首选那只斟满的金樽弱一档。
+            const D2D1_ROUNDED_RECT cup = D2D1::RoundedRect(
+                {float(box.left) + slide, float(box.top) + 1 * s, float(box.right) + slide, float(box.bottom) - 1 * s}, 6 * s, 6 * s);
+            paint(rgba(c.hover_fill(), dark_ ? 0.55f : 0.75f));
+            target_->FillRoundedRectangle(cup, solid_.Get());
+            paint(rgba(gold_, 0.35f));
+            target_->DrawRoundedRectangle(cup, solid_.Get(), 0.8f * s);
+        }
         if (!first) {
             paint(rgba(c.badge, dark_ ? 0.85f : 0.9f));
             target_->FillEllipse(D2D1::Ellipse(center, badge * 0.40f, badge * 0.40f), solid_.Get());
@@ -1089,7 +1099,7 @@ void WineScene::draw_content(const InkView& v, float w, float s, ULONGLONG now, 
             target_->DrawText(item.word.c_str(), static_cast<UINT32>(item.word.size()), word_format_.Get(), shadow,
                 solid_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-        paint(rgba(first ? c.accent : c.primary, alpha));
+        paint(rgba(first ? c.accent : hovered ? c.hover_ink() : c.primary, alpha));
         target_->DrawText(item.word.c_str(), static_cast<UINT32>(item.word.size()), word_format_.Get(), text,
             solid_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
@@ -1216,6 +1226,11 @@ bool WineScene::present(HWND window, const InkView& v, ULONGLONG now) {
             const RECT& b = v.items.front().box;
             target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
         }
+        if (v.hover > 0 && v.hover < v.items.size()) {
+            paint(rgba(v.colors.hover_fill()));
+            const RECT& b = v.items[v.hover].box;
+            target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
+        }
         moon_center_ = {w + 100 * s, 0};
         moon_r_ = 0;
         // 高对比度：只画字，不画金樽
@@ -1227,7 +1242,7 @@ bool WineScene::present(HWND window, const InkView& v, ULONGLONG now) {
         for (size_t i = 0; i < v.items.size() && word_format_; ++i) {
             const RECT& b = v.items[i].box;
             const std::wstring label = std::to_wstring(i + 1) + L" " + v.items[i].word;
-            paint(rgba(i == 0 ? c.accent : c.primary));
+            paint(rgba(i == 0 ? c.accent : i == v.hover ? c.hover_ink() : c.primary));
             target_->DrawText(label.c_str(), static_cast<UINT32>(label.size()), word_format_.Get(),
                 {float(b.left) + 6 * s, float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
         }

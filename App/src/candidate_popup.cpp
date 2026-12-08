@@ -554,7 +554,8 @@ SkinPalette palette(const CandidateSkin& skin) {
         return {GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
             GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOWTEXT),
             GetSysColor(COLOR_HIGHLIGHTTEXT), GetSysColor(COLOR_HIGHLIGHT),
-            GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)};
+            GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+            GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_HOTLIGHT)};
     }
     // 两套配色实际一样（只差几个色号）就按单形态走：明暗开关切了也不变色，
     // 免得用户以为设置没生效。
@@ -2030,6 +2031,7 @@ void CandidatePopup::hide(bool animate) {
     effect_right_from_ = 0;
     if (image_) DeleteObject(std::exchange(image_, nullptr));
     candidates_.clear();
+    hover_ = SIZE_MAX;
     first_index_ = page_ = page_count_ = 0;
 }
 
@@ -2193,6 +2195,7 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     first_index_ = pages[page_].start;
     const bool had_candidates = !candidates_.empty();
     candidates_ = std::move(pages[page_].items);
+    hover_ = SIZE_MAX;
     page_label_ = page_count_ > 1 ? std::to_wstring(page_ + 1) + L"/" + std::to_wstring(page_count_) : L"";
     const int page_width = page_label_.empty() ? 0 : scale(38, dpi);
     const int image_slot = image_ && skin_.layers.empty() ? scale(32, dpi) : 0;
@@ -2730,7 +2733,10 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         const auto& choice = candidates_[i];
         const RECT box = choice.bounds;
         const bool first = i == 0;
+        const bool hovered = !first && i == hover_;
         if (background && first) round_box(dc, box, scale(12, dpi_), colors.selected);
+        // 鼠标悬停：同样的圆角底，换成弱一档的悬停色；序号圆片照画，和首选区分开。
+        if (background && hovered) round_box(dc, box, scale(12, dpi_), colors.hover_fill());
         const char* press_freeze = std::getenv("OPENIME_PRESS_FREEZE");  // 调试：定格压印的某一刻
         const bool pressing = press_freeze ? true
             : (glow && first && skin_.on("press") && press_start_ && now >= press_start_ && now < press_start_ + 320);
@@ -2786,14 +2792,14 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             }
         }
         if (decoding.garbage.empty()) {
-            draw(dc, choice.word.c_str(), text, first ? colors.accent : colors.primary,
+            draw(dc, choice.word.c_str(), text, first ? colors.accent : hovered ? colors.hover_ink() : colors.primary,
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         } else {
             // 已解出的前缀用正常字色，后面还在乱码的部分用主题主色，像信号还没校验过。
             const std::wstring head = choice.word.substr(0, decoding.revealed);
             SIZE extent{};
             if (!head.empty()) {
-                draw(dc, head.c_str(), text, first ? colors.accent : colors.primary,
+                draw(dc, head.c_str(), text, first ? colors.accent : hovered ? colors.hover_ink() : colors.primary,
                     DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
                 GetTextExtentPoint32W(dc, head.c_str(), static_cast<int>(head.size()), &extent);
             }
@@ -3367,6 +3373,7 @@ void CandidatePopup::present_ink() {
     view.page_label = page_label_;
     view.items.reserve(candidates_.size());
     for (const auto& choice : candidates_) view.items.push_back({choice.word, choice.bounds});
+    view.hover = hover_;
     const auto now = frame_clock();
     scene().present(window_, view, now);
     // ink 自己给的是旧的 16/33 ms 两档（忙/闲），按同样的规则翻倍。
@@ -3380,6 +3387,12 @@ size_t CandidatePopup::hit_test(POINT point) const {
         if (PtInRect(&candidates_[i].bounds, point)) return i;
     }
     return candidates_.size();
+}
+void CandidatePopup::set_hover(size_t index) {
+    if (index >= candidates_.size()) index = SIZE_MAX;
+    if (index == hover_) return;
+    hover_ = index;
+    if (window_) InvalidateRect(window_, nullptr, FALSE);
 }
 LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     auto* self = reinterpret_cast<CandidatePopup*>(GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -3407,6 +3420,20 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
         }
         return 0;
     }
+    case WM_MOUSEMOVE: {
+        // 悬停反馈：只在候选上才收得到（其余位置 WM_NCHITTEST 已经穿透），
+        // 离开候选或窗口时靠 WM_MOUSELEAVE 熄掉。
+        if (!self->mouse_tracked_) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+            self->mouse_tracked_ = TrackMouseEvent(&track) != FALSE;
+        }
+        self->set_hover(self->hit_test({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}));
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        self->mouse_tracked_ = false;
+        self->set_hover(SIZE_MAX);
+        return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
     case kPacerTick:
