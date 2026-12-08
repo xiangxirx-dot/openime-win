@@ -1802,13 +1802,13 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
         //    这样 lan 里模糊音换来的「男(nan)」不会挤在真正读 lan 的「蓝」前面。
         const SegIndex& spelling = seg_index();
         size_t typo_rows = 0;   // 纠错换上来的行（zhenque → 正确）：有它们时整句模型不插队
+        uint32_t known = 0;     // 拼写完全对得上（或只差 g / o+i）的候选里最高的词频
         {
             std::vector<Choice> tiers[3];
             for (auto& choice : whole) tiers[spelling_tier(spelling, choice.word, code)].push_back(std::move(choice));
 
             // 前面几位都不常见，说明这一串本来就没词，多半是少打了一个 g 或者 o/i 打反了：
             // 这时把「本来想打的高频词」搬到最前面（zhenque → 正确、penyou → 朋友）。
-            uint32_t known = 0;
             for (int t = 0; t < 2; ++t)
                 for (const auto& choice : tiers[t]) known = std::max(known, freq_of_word(spelling, choice.word));
             if (known < 1000) {
@@ -1961,9 +1961,14 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
         }
         std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         // 自造词吃满了整串就排在最前：用户亲手加的词比模型的整句猜测可靠。
+        // 已经在候选里的也要搬过来、一起排：以前它被跳过，结果同一串下权重低的自造词
+        // （贾怡霞 101）置顶，权重高的那条（加一下 103）反而因为 Rime 也给了它而排在后面。
         size_t slot = 0;
         for (const auto& hit : hits) {
-            if (present(hit.second->word)) continue;
+            const auto at = std::find_if(result.begin() + static_cast<long>(slot), result.end(),
+                [&hit](const Choice& choice) { return choice.word == hit.second->word; });
+            if (at != result.end()) result.erase(at);
+            else if (present(hit.second->word)) continue;   // 已经搬到前面了（同词多条）
             result.insert(result.begin() + static_cast<long>(slot++),
                 {hit.second->word, {}, -100 - static_cast<int>(slot)});
             if (result.size() == 90) break;
@@ -1976,6 +1981,10 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
         }
         // 6) 前缀补全 / 错一个字母：排在最后，不再抢第一。
         std::vector<std::pair<double, std::wstring>> completions;
+        // 错一个字母（wocao ↔ woyao）：这一串本身就有常见词（卧槽）时只能垫底，
+        // 以前它和前缀补全一起插在最前，打 wocao 首位就成了「我要」。
+        // 本身没词（nihap → 你好）才当打错了、照旧提到前面。
+        std::vector<std::wstring> typos;
         const bool exact_exists = std::any_of(std::begin(dictionary), std::end(dictionary),
             [&code](const Entry& entry) {
                 std::string full(entry.syllables);
@@ -1990,6 +1999,10 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
             const bool completion = full.size() > code.size() && full.starts_with(code);
             const bool typo = code.size() >= 3 && one_typo(code, full);
             if (!completion && !typo) continue;
+            if (!completion && known >= 1000) {
+                typos.push_back(entry.word);
+                continue;
+            }
             completions.emplace_back(-(entry.frequency + 22.0 * std::log1p(frequency(key, entry.word))), entry.word);
         }
         std::sort(completions.begin(), completions.end());
@@ -2016,6 +2029,10 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
             if (head.size() >= 6) break;
         }
         if (!head.empty()) result.insert(result.begin(), head.begin(), head.end());
+        for (const auto& word : typos) {
+            if (present(word) || result.size() >= 90) continue;
+            result.push_back({word, {}, -1});
+        }
         // 7) 自造词里只覆盖前缀的放到最末尾。
         // 以前这里插在最前面，于是学词越攒越多之后，打 nihao 首位冒出来的是
         // 「你好我就饿得」这种整句——用户看到的「词库诡异」就是这么来的。

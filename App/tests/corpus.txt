@@ -18,6 +18,12 @@ penyou	朋友
 wimen	我们
 zhengque	正确
 pengyou	朋友
+# 词频压不住纠错 / 人名 / 内置纠错表的几例（加一下、超导、卧槽）
+jiayixia	加一下
+chaodao	超导
+wocao	卧槽
+haiyou	还有
+diyige	第一个
 damoxing	大模型
 dayuyanmoxing	大语言模型
 tishici	提示词
