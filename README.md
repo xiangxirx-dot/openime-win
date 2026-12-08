@@ -79,6 +79,8 @@ Windows x64 离线简体拼音输入法。候选由 librime 生成，应用通�
 2. 解压，把头文件放进 `resources/rime/include/`，把 `rime.dll` 等运行时放进 `resources/rime/runtime/`。
 3. 词典与方案：[Rime 简化字拼音词典](https://github.com/rime/rime-pinyin-simp/tree/0c6861ef7420ee780270ca6d993d18d4101049d0)（约 6.5 万条词项）；本项目的 `local_pinyin.schema.yaml`、`pinyin_simp.dict.yaml`、`opencc/` 在 `resources/rime/runtime/rime-data/` 下，随仓库提供。
 
+**改了词典一定要重编产物**：`resources/rime/runtime/rime-data/build/` 里的`pinyin_simp.table.bin` 等文件是部署产物，安装包会把它预置进去。改了 `*.dict.yaml` 之后不同步重编，装出来的包会用旧词库（表现是新加的词打不出来）。做法：删掉该目录再跑一次`App\build.cmd`，或执行 `python Addons\tools\make_build_bins.py`。
+
 首次运行会自动部署（源方案编译成 `rime-data/build/`），不需要手工编译词库，也不需要联网。第三方许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 ## 候选框渲染
