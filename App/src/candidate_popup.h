@@ -84,6 +84,8 @@ class CandidatePopup {
 public:
     using ChoiceHandler = void (*)(void*, size_t);
     using DismissHandler = void (*)(void*);
+    // 点了翻页箭头：-1 上一页，+1 下一页。翻页本身（要不要补全候选）归输入法管。
+    using PageHandler = void (*)(void*, int);
     explicit CandidatePopup(ChoiceHandler handler = nullptr, void* owner = nullptr, DismissHandler dismiss = nullptr);
     ~CandidatePopup();
     CandidatePopup(const CandidatePopup&) = delete;
@@ -116,6 +118,12 @@ public:
     size_t visible_count() const { return candidates_.size(); }
     size_t page() const { return page_; }
     size_t page_count() const { return page_count_; }
+    void set_page_handler(PageHandler handler) { page_handler_ = handler; }
+    // 候选只取了一部分（后面还能翻）：show() 之前告诉弹窗，最后一页的「下一页」箭头才不会灰掉。
+    void set_more(bool more) { more_ = more; }
+    // 键盘聚焦的候选（页内下标）。show() 会把它归零；方向键换页后再 set_focus 到末尾。
+    size_t focus() const { return focus_; }
+    void set_focus(size_t index);
 
 private:
     struct FrameSurface {
@@ -156,6 +164,10 @@ private:
     void make_star_field();
     size_t hit_test(POINT point) const;
     void set_hover(size_t index);
+    int arrow_at(POINT point) const;       // 点在哪只翻页箭头上：-1 / +1，0 = 不在
+    bool can_page(int direction) const;
+    void set_arrow_hover(int direction);
+    void paint_arrows(HDC dc, int pass, ULONGLONG now) const;
 
     ChoiceHandler handler_;
     void* owner_;
@@ -239,6 +251,17 @@ private:
     // 鼠标悬停的候选（页内下标，SIZE_MAX = 没有）。换词、翻页、关闭都清掉：键盘一动，以键盘为准。
     size_t hover_ = SIZE_MAX;
     bool mouse_tracked_ = false;
+    size_t focus_ = 0;
+    // 翻页箭头：候选多于一页（或还有没取的）时画在候选行右端。坐标和候选一样是面板坐标。
+    PageHandler page_handler_ = nullptr;
+    bool more_ = false;
+    bool arrows_ = false;
+    RECT arrow_prev_{}, arrow_next_{};
+    int arrow_hover_ = 0;
+    int arrow_press_ = 0;
+    ULONGLONG arrow_press_at_ = 0;
+    HBITMAP arrow_image_{}, arrow_image_left_{};
+    SIZE arrow_image_size_{};
 };
 
 

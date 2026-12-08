@@ -553,7 +553,7 @@ private:
 class Input final : public Counted<ITfTextInputProcessorEx>, public ITfKeyEventSink,
     public ITfThreadMgrEventSink, public ITfThreadFocusSink, public ITfCompartmentEventSink {
 public:
-    Input() : popup_(select_with_mouse, this, dismiss_popup) {}
+    Input() : popup_(select_with_mouse, this, dismiss_popup) { popup_.set_page_handler(page_with_mouse); }
     ~Input() override {
         if (mode_menu_) mode_menu_->disconnect();
         stop_shortcut_hook();
@@ -805,15 +805,15 @@ public:
             } else if (key == VK_ESCAPE) {
                 clear(true);
             } else if (const int delta = page_delta(key)) {
-                if (delta > 0) complete_choices();
-                const size_t current = popup_.page();
-                const size_t target = delta < 0 ? (current ? current - 1 : 0) : current + 1;
-                update_popup_caret();
-                popup_.show(code_, choices_, target, code_hint());
+                turn_page(delta);
+            } else if (key == VK_LEFT || key == VK_RIGHT) {
+                move_focus(key == VK_RIGHT ? 1 : -1);
             } else {
+                // 空格上屏的是选中的那个（方向键挪过就不是第一个了）；数字键照旧按序号。
+                // 回车平时上屏拼音字母，方向键挪过焦点之后改成上屏选中的候选。
                 const size_t number = candidate_number(key);
-                const size_t index = popup_.first_index() + (number ? number - 1 : 0);
-                const bool literal = key == VK_RETURN || choices_.empty();
+                const size_t index = popup_.first_index() + (number ? number - 1 : popup_.focus());
+                const bool literal = (key == VK_RETURN && !focus_moved_) || choices_.empty();
                 *eaten = commit(index, literal);
                 return S_OK;
             }
@@ -836,6 +836,46 @@ private:
 
     static void dismiss_popup(void* owner) {
         static_cast<Input*>(owner)->clear();
+    }
+
+    static void page_with_mouse(void* owner, int delta) {
+        auto* input = static_cast<Input*>(owner);
+        try {
+            if (!input->code_.empty()) input->turn_page(delta);
+        } catch (...) {
+            input->clear();
+        }
+    }
+
+    // 翻页（键盘 -/= 、PageUp/PageDown，或者点候选行右端的箭头）。
+    void turn_page(int delta) {
+        if (delta > 0) complete_choices();
+        const size_t current = popup_.page();
+        const size_t target = delta < 0 ? (current ? current - 1 : 0) : current + 1;
+        update_popup_caret();
+        popup_.set_more(!choices_complete_);
+        popup_.show(code_, choices_, target, code_hint());
+    }
+
+    // 左右方向键挪选中的候选；挪出这一页就顺势翻页（往左翻过去落在上一页最后一个）。
+    void move_focus(int delta) {
+        focus_moved_ = true;
+        const size_t focus = popup_.focus();
+        const size_t count = popup_.visible_count();
+        if (delta > 0) {
+            if (focus + 1 < count) {
+                popup_.set_focus(focus + 1);
+            } else if (popup_.page() + 1 < popup_.page_count() || !choices_complete_) {
+                const size_t before = popup_.page();
+                turn_page(1);
+                if (popup_.page() == before) popup_.set_focus(popup_.visible_count() - 1);   // 已经到底了
+            }
+        } else if (focus > 0) {
+            popup_.set_focus(focus - 1);
+        } else if (popup_.page() > 0) {
+            turn_page(-1);
+            popup_.set_focus(popup_.visible_count() ? popup_.visible_count() - 1 : 0);
+        }
     }
 
     static void select_with_mouse(void* owner, size_t index) {
@@ -972,6 +1012,8 @@ private:
             // 否则 = / PageDown 会漏给应用，在文档里打出一个「=」。
             return delta < 0 ? popup_.page() > 0 : popup_.page() + 1 < popup_.page_count() || !choices_complete_;
         const size_t number = candidate_number(key);
+        // 左右方向键：有候选时归输入法（挪选中），不然组字时一按方向键整串就被丢掉了。
+        if ((key == VK_LEFT || key == VK_RIGHT) && popup_.visible_count()) return true;
         return key == VK_SPACE || key == VK_BACK || key == VK_ESCAPE || key == VK_RETURN
             || (number != 0 && number <= popup_.visible_count());
     }
@@ -1240,6 +1282,8 @@ private:
         // 宿主抢先插一个字符就对不上了）。退格/空格/回车/Esc/数字都由 OnKeyDown 吃掉。
         if (inline_preedit()) edit_composition(display_code(), false);
         update_popup_caret();
+        focus_moved_ = false;   // 又打了字：选中回到第一个，回车也回到「上屏字母」
+        popup_.set_more(!choices_complete_);
         popup_.show(code_, choices_, 0, code_hint());
     }
     // 第一次往后翻页时把候选补全。已经显示过的（当前页及以前）原样留在前面，
@@ -1278,6 +1322,7 @@ private:
         }
         code_.clear();
         choices_.clear();
+        focus_moved_ = false;
         combo_code_.clear();
         combo_text_.clear();
         combo_parts_ = 0;
@@ -1323,6 +1368,7 @@ private:
     bool shift_consumed_ = false;
     bool ctrl_space_registered_ = false;
     std::vector<pinyin::Choice> choices_;
+    bool focus_moved_ = false;       // 这一串里用方向键挪过选中：回车改成上屏选中的候选
     bool choices_complete_ = true;   // false = 只取了 Rime 第一页，翻页时要补全
     CandidatePopup popup_;
 };

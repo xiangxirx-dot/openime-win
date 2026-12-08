@@ -620,6 +620,23 @@ HBITMAP decode_png(const std::string& data, SIZE& size) {
     size = {static_cast<LONG>(width), static_cast<LONG>(height)};
     return bitmap;
 }
+// 皮肤只给「向右」那只箭头的贴图，向左的按行镜像一份。
+HBITMAP mirrored(HBITMAP source, SIZE size) {
+    DIBSECTION dib{};
+    if (!source || GetObjectW(source, sizeof(dib), &dib) != sizeof(dib) || !dib.dsBm.bmBits) return nullptr;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), size.cx, -size.cy, 1, 32, BI_RGB};
+    void* pixels = nullptr;
+    HBITMAP copy = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (!copy) return nullptr;
+    const auto* from = static_cast<const DWORD*>(dib.dsBm.bmBits);
+    auto* to = static_cast<DWORD*>(pixels);
+    for (LONG y = 0; y < size.cy; ++y)
+        for (LONG x = 0; x < size.cx; ++x) to[y * size.cx + x] = from[y * size.cx + size.cx - 1 - x];
+    return copy;
+}
+constexpr ULONGLONG kArrowPressMs = 180;   // 点翻页箭头的按下反馈时长
+constexpr UINT_PTR kArrowTimer = 9;
 constexpr UINT text_flags = DT_NOPREFIX | DT_WORDBREAK;
 
 int scale(int value, int dpi) { return MulDiv(value, dpi, 96); }
@@ -1944,6 +1961,8 @@ CandidatePopup::~CandidatePopup() {
     if (warm_timer_) KillTimer(nullptr, warm_timer_);
     if (warm_owner == this) warm_owner = nullptr;
     hide();
+    for (HBITMAP* image : {&arrow_image_, &arrow_image_left_})
+        if (*image) DeleteObject(std::exchange(*image, nullptr));
 }
 
 void CandidatePopup::confirm_sonar(size_t index, bool closing) {
@@ -2032,6 +2051,10 @@ void CandidatePopup::hide(bool animate) {
     if (image_) DeleteObject(std::exchange(image_, nullptr));
     candidates_.clear();
     hover_ = SIZE_MAX;
+    focus_ = 0;
+    arrows_ = false;
+    arrow_hover_ = arrow_press_ = 0;
+    if (window_) KillTimer(window_, kArrowTimer);
     first_index_ = page_ = page_count_ = 0;
 }
 
@@ -2107,6 +2130,13 @@ void CandidatePopup::refresh_skin() {
         image_ = nullptr;
     }
     if (!high_contrast()) image_ = decode_png(skin_.image, image_size_);
+    for (HBITMAP* old : {&arrow_image_, &arrow_image_left_})
+        if (*old) DeleteObject(std::exchange(*old, nullptr));
+    if (!high_contrast()) {
+        arrow_image_ = decode_png(skin_.arrow_image, arrow_image_size_);
+        arrow_image_left_ = mirrored(arrow_image_, arrow_image_size_);
+        if (!arrow_image_left_ && arrow_image_) DeleteObject(std::exchange(arrow_image_, nullptr));
+    }
     star_renderer_.set_glow(skin_.glow);
     // The shadow buffer is sized and shaded from the old palette; drop it so the
     // next frame rebuilds against the new border radius.
@@ -2175,19 +2205,30 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     GetTextMetricsW(dc, &metrics);
     const int height_per_item = std::max(static_cast<int>(metrics.tmHeight), badge_width) + 2 * inset;
     struct Page { size_t start; std::vector<Candidate> items; };
-    std::vector<Page> pages{{0, {}}};
-    int x = padding;
-    for (size_t i = 0; i < words.size(); ++i) {
-        RECT text{};
-        DrawTextW(dc, words[i].c_str(), -1, &text, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        const int width = std::min(word_width, static_cast<int>(text.right)) + badge_width + 3 * inset + 2;
-        if (x > padding && x + width > padding + line_width) {
-            pages.push_back({i, {}});
-            x = padding;
+    std::vector<Page> pages;
+    const auto paginate = [&](int row_width) {
+        pages.assign(1, Page{0, {}});
+        const int widest = std::max(1, std::min(word_width, row_width - badge_width - 3 * inset - 2));
+        int x = padding;
+        for (size_t i = 0; i < words.size(); ++i) {
+            RECT text{};
+            DrawTextW(dc, words[i].c_str(), -1, &text, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            const int width = std::min(widest, static_cast<int>(text.right)) + badge_width + 3 * inset + 2;
+            if (x > padding && x + width > padding + row_width) {
+                pages.push_back({i, {}});
+                x = padding;
+            }
+            pages.back().items.push_back({words[i], {x, 0, x + width, height_per_item}});
+            x += width + spacing;
         }
-        pages.back().items.push_back({words[i], {x, 0, x + width, height_per_item}});
-        x += width + spacing;
-    }
+    };
+    // 翻页箭头：一页放不下（或输入法说后面还有）才出现，占候选行最右端，所以要先让出位置再排一遍。
+    const int arrow_width = scale(skin_.arrow_size, dpi);
+    const int arrow_gap = scale(2, dpi);
+    const int arrows_width = 2 * arrow_width + arrow_gap;
+    paginate(line_width);
+    arrows_ = !words.empty() && (pages.size() > 1 || more_);
+    if (arrows_) paginate(std::max(1, line_width - arrows_width - spacing));
 
     const size_t previous_page = page_;
     page_count_ = pages.size();
@@ -2196,8 +2237,10 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     const bool had_candidates = !candidates_.empty();
     candidates_ = std::move(pages[page_].items);
     hover_ = SIZE_MAX;
+    focus_ = 0;
+    arrow_hover_ = 0;
     page_label_ = page_count_ > 1 ? std::to_wstring(page_ + 1) + L"/" + std::to_wstring(page_count_) : L"";
-    const int page_width = page_label_.empty() ? 0 : scale(38, dpi);
+    const int page_width = page_label_.empty() || arrows_ ? 0 : scale(38, dpi);
     const int image_slot = image_ && skin_.layers.empty() ? scale(32, dpi) : 0;
     std::wstring new_code(code.begin(), code.end());
     if (!hint.empty()) new_code += new_code.empty() ? hint : L"   " + hint;
@@ -2211,12 +2254,22 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         OffsetRect(&candidate.bounds, 0, y);
         right = std::max(right, static_cast<int>(candidate.bounds.right));
     }
+    if (arrows_) {
+        const int row_end = candidates_.empty() ? padding : static_cast<int>(candidates_.back().bounds.right);
+        right = std::max(right, row_end + spacing + arrows_width);
+    }
     const int bottom = candidates_.empty() ? code_bounds_.bottom : y + height_per_item;
     SelectObject(dc, old_font);
     ReleaseDC(window_, dc);
 
     const int width = std::min(maximum, std::max(scale(200, dpi), right + padding));
     const int height = bottom + padding + (skin_.on("sonar") ? scale(12, dpi) : 0);
+    if (arrows_) {
+        // 贴着面板右边：翻页前后面板宽度会变，箭头跟着右边走，不会在字中间跳。
+        const int edge = width - padding;
+        arrow_next_ = {edge - arrow_width, y, edge, y + height_per_item};
+        arrow_prev_ = {arrow_next_.left - arrow_gap - arrow_width, y, arrow_next_.left - arrow_gap, y + height_per_item};
+    }
     if (image_slot) {
         const int side = std::min(scale(24, dpi), static_cast<int>(code_bounds_.bottom - code_bounds_.top));
         const int longest = std::max(image_size_.cx, image_size_.cy);
@@ -2680,7 +2733,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             DeleteDC(source);
         }
     }
-    if (foreground && !page_label_.empty()) {
+    if (foreground && !page_label_.empty() && !arrows_) {
         const int right = bounds.right + 1 - scale(skin_.padding, dpi_);
         draw(dc, page_label_.c_str(), {right - scale(32, dpi_), code_bounds_.top, right, code_bounds_.bottom},
             colors.muted, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
@@ -2732,7 +2785,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     for (size_t i = 0; i < candidates_.size(); ++i) {
         const auto& choice = candidates_[i];
         const RECT box = choice.bounds;
-        const bool first = i == 0;
+        const bool first = i == focus_;   // 「选中」跟着键盘焦点走，方向键挪到哪里亮在哪里
         const bool hovered = !first && i == hover_;
         if (background && first) round_box(dc, box, scale(12, dpi_), colors.selected);
         // 鼠标悬停：同样的圆角底，换成弱一档的悬停色；序号圆片照画，和首选区分开。
@@ -2809,8 +2862,83 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
     }
+    paint_arrows(dc, pass, now);
     SetBkMode(dc, old_mode);
     SelectObject(dc, old_font);
+}
+
+bool CandidatePopup::can_page(int direction) const {
+    return direction < 0 ? page_ > 0 : page_ + 1 < page_count_ || more_;
+}
+
+void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
+    if (!arrows_ || candidates_.empty()) return;
+    const auto colors = palette(skin_);
+    const bool background = pass != 2;
+    const bool foreground = pass != 1;
+    const bool glow = (pass == 2 || (pass == 0 && skin_.on("arrow_glow"))) && !high_contrast() && effects_enabled_
+        && skin_.on("arrow_glow");
+    const int radius = scale(10, dpi_);
+    const int px = std::max(1, scale(1, dpi_));
+    for (const int direction : {-1, 1}) {
+        const RECT box = direction < 0 ? arrow_prev_ : arrow_next_;
+        const bool enabled = can_page(direction);
+        const bool hovered = enabled && arrow_hover_ == direction;
+        // 按下：0 → 1。底色先深到选中色再退回悬停色，按钮往里收一点，箭头往翻页方向顶一下。
+        const double press = arrow_press_ == direction && now < arrow_press_at_ + kArrowPressMs
+            ? double(now - arrow_press_at_) / double(kArrowPressMs) : -1;
+        const bool pressing = press >= 0;
+        RECT face = box;
+        if (pressing) InflateRect(&face, -px, -px);
+        if (background && (hovered || pressing)) {
+            round_box(dc, face, radius, pressing ? mix(colors.selected, colors.arrow_fill(), press) : colors.arrow_fill());
+        }
+        if (glow && (hovered || pressing)) {
+            // 皮肤特效（modules 里写 arrow_glow）：悬停亮一圈辉光，点击迸一圈往外散的光环。
+            RECT halo = box;
+            InflateRect(&halo, px, px);
+            ring(dc, halo, radius + px, px, mix(skin_.glow.a, skin_.glow.hot, hovered ? 0.30 : 0.0));
+            if (pressing) {
+                const int grow = static_cast<int>(std::lround(scale(8, dpi_) * press));
+                RECT burst = box;
+                InflateRect(&burst, grow, grow);
+                ring(dc, burst, radius + grow, std::max(1, scale(2, dpi_) - static_cast<int>(press * px)),
+                    mix(skin_.glow.hot, skin_.glow.c, press));
+            }
+        }
+        const int nudge = pressing ? direction * px : 0;
+        if (arrow_image_ && arrow_image_left_) {
+            if (!background) continue;
+            // 贴图：按比例放进按钮中间七成的方框里，翻不了的那边淡掉。
+            const int room = std::max(1, static_cast<int>(std::min(face.right - face.left, face.bottom - face.top)) * 7 / 10);
+            const int longest = std::max(arrow_image_size_.cx, arrow_image_size_.cy);
+            const int w = std::max(1, MulDiv(room, arrow_image_size_.cx, longest));
+            const int h = std::max(1, MulDiv(room, arrow_image_size_.cy, longest));
+            const int left = (face.left + face.right - w) / 2 + nudge, top = (face.top + face.bottom - h) / 2;
+            if (HDC source = CreateCompatibleDC(dc)) {
+                const auto old = SelectObject(source, direction < 0 ? arrow_image_left_ : arrow_image_);
+                AlphaBlend(dc, left, top, w, h, source, 0, 0, arrow_image_size_.cx, arrow_image_size_.cy,
+                    BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(enabled ? 255 : 90), AC_SRC_ALPHA});
+                SelectObject(source, old);
+                DeleteDC(source);
+            }
+            continue;
+        }
+        if (!foreground) continue;
+        const COLORREF ink = enabled ? colors.arrow_ink() : mix(colors.arrow_ink(), colors.surface, 0.62);
+        const int cx = (box.left + box.right) / 2 + nudge, cy = (box.top + box.bottom) / 2;
+        const int half = scale(5, dpi_), reach = scale(3, dpi_);
+        const POINT chevron[3]{{cx - direction * reach, cy - half}, {cx + direction * reach, cy},
+                               {cx - direction * reach, cy + half}};
+        LOGBRUSH brush{BS_SOLID, ink, 0};
+        if (HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+                std::max(1, scale(2, dpi_)), &brush, 0, nullptr)) {
+            const auto old = SelectObject(dc, pen);
+            Polyline(dc, chevron, 3);
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
+    }
 }
 
 int CandidatePopup::reveal_start() const {
@@ -3374,6 +3502,18 @@ void CandidatePopup::present_ink() {
     view.items.reserve(candidates_.size());
     for (const auto& choice : candidates_) view.items.push_back({choice.word, choice.bounds});
     view.hover = hover_;
+    view.focus = focus_;
+    view.arrows = arrows_;
+    view.arrow_prev = arrow_prev_;
+    view.arrow_next = arrow_next_;
+    view.can_prev = can_page(-1);
+    view.can_next = can_page(1);
+    view.arrow_hover = arrow_hover_;
+    {
+        const auto at = frame_clock();
+        view.arrow_press = arrow_press_ && at < arrow_press_at_ + kArrowPressMs ? arrow_press_ : 0;
+        view.arrow_press_t = view.arrow_press ? float(at - arrow_press_at_) / float(kArrowPressMs) : 0.0f;
+    }
     const auto now = frame_clock();
     scene().present(window_, view, now);
     // ink 自己给的是旧的 16/33 ms 两档（忙/闲），按同样的规则翻倍。
@@ -3388,6 +3528,26 @@ size_t CandidatePopup::hit_test(POINT point) const {
     }
     return candidates_.size();
 }
+int CandidatePopup::arrow_at(POINT point) const {
+    if (!arrows_ || exit_started_ || flashing_) return 0;
+    point.x -= margin_left_;
+    point.y -= margin_top_;
+    if (PtInRect(&arrow_prev_, point)) return -1;
+    if (PtInRect(&arrow_next_, point)) return 1;
+    return 0;
+}
+void CandidatePopup::set_arrow_hover(int direction) {
+    if (direction == arrow_hover_) return;
+    arrow_hover_ = direction;
+    if (window_) InvalidateRect(window_, nullptr, FALSE);
+}
+void CandidatePopup::set_focus(size_t index) {
+    if (candidates_.empty()) return;
+    index = std::min(index, candidates_.size() - 1);
+    if (index == focus_) return;
+    focus_ = index;
+    if (window_) InvalidateRect(window_, nullptr, FALSE);
+}
 void CandidatePopup::set_hover(size_t index) {
     if (index >= candidates_.size()) index = SIZE_MAX;
     if (index == hover_) return;
@@ -3401,7 +3561,8 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
     case WM_NCHITTEST: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window, &point);
-        return self->handler_ && self->hit_test(point) < self->candidates_.size() ? HTCLIENT : HTTRANSPARENT;
+        return self->handler_ && (self->hit_test(point) < self->candidates_.size() || self->arrow_at(point))
+            ? HTCLIENT : HTTRANSPARENT;
     }
     case WM_SETCURSOR:
         if (LOWORD(lparam) == HTCLIENT) {
@@ -3412,6 +3573,15 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
     case WM_LBUTTONDOWN: {
         if (self->original_foreground_ && GetForegroundWindow() != self->original_foreground_) {
             self->dismiss_(self->owner_);
+            return 0;
+        }
+        if (const int direction = self->arrow_at({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)})) {
+            if (self->can_page(direction) && self->page_handler_) {
+                self->arrow_press_ = direction;
+                self->arrow_press_at_ = frame_clock();
+                SetTimer(window, kArrowTimer, 16, nullptr);
+                self->page_handler_(self->owner_, direction);
+            }
             return 0;
         }
         const size_t index = self->hit_test({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
@@ -3428,11 +3598,13 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             self->mouse_tracked_ = TrackMouseEvent(&track) != FALSE;
         }
         self->set_hover(self->hit_test({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}));
+        self->set_arrow_hover(self->arrow_at({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}));
         return 0;
     }
     case WM_MOUSELEAVE:
         self->mouse_tracked_ = false;
         self->set_hover(SIZE_MAX);
+        self->set_arrow_hover(0);
         return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
@@ -3441,6 +3613,14 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
         if (!pacer().ack(window, static_cast<UINT>(wparam))) return 0;
         [[fallthrough]];
     case WM_TIMER:
+        if (wparam == kArrowTimer) {
+            if (frame_clock() >= self->arrow_press_at_ + kArrowPressMs) {
+                KillTimer(window, kArrowTimer);
+                self->arrow_press_ = 0;
+            }
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
         if (wparam == 7) {
             const auto now = frame_clock();
             if (self->ink_ && self->ink_->exit_done(now)) {

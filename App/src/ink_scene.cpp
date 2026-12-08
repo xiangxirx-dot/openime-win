@@ -343,10 +343,13 @@ void InkScene::observe(const InkView& v, ULONGLONG now, float s, float code_end,
             last_activity_ = now;
         }
         if (words != last_words_) items_time_ = now;
-        if (words.empty() != last_words_.empty() || (!words.empty() && words.front() != last_words_.front()))
+        // 选中的词换了（换首选，或方向键挪了焦点）：那一笔横画重新扫一遍。
+        if (words.empty() != last_words_.empty() || (!words.empty() && words.front() != last_words_.front())
+            || v.focus != last_focus_)
             stroke_time_ = now;
     }
-    if (!words.empty()) stroke_seed_ = word_hash(words.front());
+    if (!words.empty()) stroke_seed_ = word_hash(words[std::min(v.focus, words.size() - 1)]);
+    last_focus_ = v.focus;
     last_code_ = v.code;
     last_page_ = v.page_label;
     last_words_ = std::move(words);
@@ -549,7 +552,8 @@ void InkScene::draw_content(const InkView& v, float s, ULONGLONG now, IDWriteTex
         paint(rgba(c.muted));
         rt_->DrawTextLayout({static_cast<float>(cb.left), static_cast<float>(cb.top)}, code_layout, solid_.Get());
     }
-    if (!v.page_label.empty() && page_format_) {
+    draw_page_arrows(rt_, solid_.Get(), v, s, c.muted);
+    if (!v.page_label.empty() && page_format_ && !v.arrows) {
         paint(rgba(c.muted, 0.9f));
         const float right = w - v.padding - 4 * s;
         rt_->DrawText(v.page_label.c_str(), static_cast<UINT32>(v.page_label.size()), page_format_.Get(),
@@ -583,7 +587,7 @@ void InkScene::draw_content(const InkView& v, float s, ULONGLONG now, IDWriteTex
     for (size_t i = 0; i < v.items.size(); ++i) {
         const auto& item = v.items[i];
         const RECT& box = item.box;
-        const bool first = i == 0;
+        const bool first = i == v.focus;   // 「首选」的那一笔跟着键盘焦点走
         const float bh = float(box.bottom - box.top);
         const float cy = (box.top + box.bottom) / 2.0f;
         if (first) {
@@ -635,7 +639,7 @@ void InkScene::draw_content(const InkView& v, float s, ULONGLONG now, IDWriteTex
         const float local = v.animate ? clamp01(items_u * 1.6f - float(i) * 0.12f) : 1.0f;
         const float alpha = 0.35f + 0.65f * ease_out(local);
         const D2D1_RECT_F text{center.x + badge / 2 + inset, float(box.top), float(box.right) - inset + 4 * s, float(box.bottom)};
-        const COLORREF ink = first ? c.accent : i == v.hover ? c.hover_ink() : c.primary;
+        const COLORREF ink = first ? c.accent : i == v.hover ? c.hover_ink() : c.primary;   // first = 选中
         if (local < 1) {
             paint(rgba(ink, 0.22f * (1 - local)));
             for (const float dx : {-0.9f, 0.9f}) {
@@ -953,10 +957,10 @@ bool InkScene::present(HWND window, const InkView& v, ULONGLONG now) {
         target_->DrawRectangle({0.5f, 0.5f, v.panel_width - 0.5f, h - 0.5f}, solid_.Get(), 1);
         if (!v.items.empty()) {
             paint(rgba(v.colors.selected));
-            const RECT& b = v.items.front().box;
+            const RECT& b = v.items[std::min(v.focus, v.items.size() - 1)].box;
             target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
         }
-        if (v.hover > 0 && v.hover < v.items.size()) {
+        if (v.hover != v.focus && v.hover < v.items.size()) {
             paint(rgba(v.colors.hover_fill()));
             const RECT& b = v.items[v.hover].box;
             target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
@@ -1013,4 +1017,32 @@ bool InkScene::present(HWND window, const InkView& v, ULONGLONG now) {
         }
     }
     return shown;
+}
+
+void draw_page_arrows(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const InkView& v, float s, COLORREF edge) {
+    if (!v.arrows || !target || !brush) return;
+    const auto& c = v.colors;
+    for (const int direction : {-1, 1}) {
+        const RECT& b = direction < 0 ? v.arrow_prev : v.arrow_next;
+        const bool enabled = direction < 0 ? v.can_prev : v.can_next;
+        const bool hovered = enabled && v.arrow_hover == direction;
+        const bool pressing = v.arrow_press == direction;
+        D2D1_RECT_F face{float(b.left), float(b.top) + 1 * s, float(b.right), float(b.bottom) - 1 * s};
+        if (pressing) face = {face.left + s, face.top + s, face.right - s, face.bottom - s};
+        if (hovered || pressing) {
+            const COLORREF fill = pressing ? blend(c.selected, c.arrow_fill(), v.arrow_press_t) : c.arrow_fill();
+            const auto shape = D2D1::RoundedRect(face, 6 * s, 6 * s);
+            brush->SetColor(rgba(fill, 0.85f));
+            target->FillRoundedRectangle(shape, brush);
+            brush->SetColor(rgba(edge, 0.45f));
+            target->DrawRoundedRectangle(shape, brush, 0.8f * s);
+        }
+        const COLORREF ink = enabled ? c.arrow_ink() : blend(c.arrow_ink(), c.surface, 0.62f);
+        brush->SetColor(rgba(ink, enabled ? 0.95f : 0.8f));
+        const float cx = (face.left + face.right) / 2 + (pressing ? float(direction) * s : 0.0f);
+        const float cy = (face.top + face.bottom) / 2;
+        const float half = 5 * s, reach = 3 * s, d = float(direction);
+        target->DrawLine({cx - d * reach, cy - half}, {cx + d * reach, cy}, brush, 1.8f * s);
+        target->DrawLine({cx + d * reach, cy}, {cx - d * reach, cy + half}, brush, 1.8f * s);
+    }
 }

@@ -466,7 +466,7 @@ void WineScene::observe(const InkView& v, ULONGLONG now, float s, float code_end
         shown_w_ = float(v.panel_width);
         // 开场不再落水、不再溅沫：水本来就在流，只是一道光把它照亮（见 draw_river）。
         if (!v.items.empty()) {
-            const RECT& b = v.items.front().box;
+            const RECT& b = v.items[std::min(v.focus, v.items.size() - 1)].box;
             cup_l_ = cup_from_l_ = float(b.left);
             cup_r_ = cup_from_r_ = float(b.right);
         }
@@ -493,10 +493,10 @@ void WineScene::observe(const InkView& v, ULONGLONG now, float s, float code_end
             surge(now, 1.0f * s * float(page_dir_), 5 * s, 40 * s, false);
         }
         if (words != last_words_) items_time_ = now;
-        if (!words.empty() && (last_words_.empty() || words.front() != last_words_.front())) {
-            // 金樽：换了首选就重新斟一杯。
+        if (!words.empty() && (last_words_.empty() || words.front() != last_words_.front() || v.focus != last_focus_)) {
+            // 金樽：换了首选（或方向键挪了焦点）就重新斟一杯，杯子滑到选中的词下面。
             cup_time_ = now;
-            const RECT& b = v.items.front().box;
+            const RECT& b = v.items[std::min(v.focus, v.items.size() - 1)].box;
             const float u = ease_out(age_of(now, cup_move_) / 140);
             cup_from_l_ = std::lerp(cup_from_l_, cup_l_, u);
             cup_from_r_ = std::lerp(cup_from_r_, cup_r_, u);
@@ -506,7 +506,7 @@ void WineScene::observe(const InkView& v, ULONGLONG now, float s, float code_end
         }
     }
     if (!words.empty()) {
-        const RECT& b = v.items.front().box;
+        const RECT& b = v.items[std::min(v.focus, v.items.size() - 1)].box;
         if (!animate || !have_view_) { cup_l_ = cup_from_l_ = float(b.left); cup_r_ = cup_from_r_ = float(b.right); }
         // 宽度变了但首选没变（比如翻页回来）：直接跟上
         if (std::abs(cup_r_ - float(b.right)) > 0.5f && words == last_words_) { cup_r_ = float(b.right); }
@@ -514,6 +514,7 @@ void WineScene::observe(const InkView& v, ULONGLONG now, float s, float code_end
     (void)h;
     last_code_ = v.code;
     last_page_ = v.page_label;
+    last_focus_ = v.focus;
     last_words_ = std::move(words);
     last_code_end_ = code_end;
     last_code_y_ = code_y;
@@ -945,7 +946,7 @@ void WineScene::draw_verse(const InkView& v, float w, float s, ULONGLONG now, fl
     const std::wstring text = poem[verse].text;
     const float px = formats_px_ * 0.62f;
     const float cell = px * 1.12f;
-    const float right = moon_center_.x - moon_r_ - 10 * s - (v.page_label.empty() ? 0 : 34 * s);
+    const float right = moon_center_.x - moon_r_ - 10 * s - (v.page_label.empty() || v.arrows ? 0 : 34 * s);
     const float left = right - cell * float(text.size());
     const float room = left - code_end - 12 * s;
     if (room < 0) return;   // 拼音太长：诗签让路
@@ -1030,7 +1031,8 @@ void WineScene::draw_content(const InkView& v, float w, float s, ULONGLONG now, 
             }
         }
     }
-    if (!v.page_label.empty() && page_format_) {
+    draw_page_arrows(target_.Get(), solid_.Get(), v, s, gold_);
+    if (!v.page_label.empty() && page_format_ && !v.arrows) {
         paint(rgba(c.muted, 0.9f));
         const float right = moon_center_.x - moon_r_ - 6 * s;
         target_->DrawText(v.page_label.c_str(), static_cast<UINT32>(v.page_label.size()), page_format_.Get(),
@@ -1051,7 +1053,7 @@ void WineScene::draw_content(const InkView& v, float w, float s, ULONGLONG now, 
             target_->FillGeometry(diamond.Get(), solid_.Get());
         }
     }
-    draw_cup(v, v.items.front().box, s, now);
+    draw_cup(v, v.items[std::min(v.focus, v.items.size() - 1)].box, s, now);
     const float items_u = v.animate ? clamp01(age_of(now, items_time_) / items_ms) : 1.0f;
     const float page_u = v.animate ? ease_out(age_of(now, page_time_) / page_ms) : 1.0f;
     const float badge = 19 * s;
@@ -1059,14 +1061,14 @@ void WineScene::draw_content(const InkView& v, float w, float s, ULONGLONG now, 
     for (size_t i = 0; i < v.items.size(); ++i) {
         const auto& item = v.items[i];
         const RECT& box = item.box;
-        const bool first = i == 0;
+        const bool first = i == v.focus;   // 选中（金樽里的那个词）跟着键盘焦点走
         const float cy = (box.top + box.bottom) / 2.0f;
         const float local = v.animate ? clamp01(items_u * 1.3f - float(i) * 0.06f) : 1.0f;
         const float rise = 0.0f;
         const float slide = (1 - page_u) * 14 * s * float(page_dir_);
         // 序号：小圆印里的数字
         const D2D1_POINT_2F center{box.left + inset + badge / 2 + slide, cy + rise};
-        const bool hovered = !first && i == v.hover;
+        const bool hovered = !first && i == v.hover;   // first = 选中
         if (hovered) {
             // 鼠标悬停：一只浅浅的空杯，比首选那只斟满的金樽弱一档。
             const D2D1_ROUNDED_RECT cup = D2D1::RoundedRect(
@@ -1223,10 +1225,10 @@ bool WineScene::present(HWND window, const InkView& v, ULONGLONG now) {
         target_->DrawRectangle({0.5f, 0.5f, v.panel_width - 0.5f, h - 0.5f}, solid_.Get(), 1);
         if (!v.items.empty()) {
             paint(rgba(v.colors.selected));
-            const RECT& b = v.items.front().box;
+            const RECT& b = v.items[std::min(v.focus, v.items.size() - 1)].box;
             target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
         }
-        if (v.hover > 0 && v.hover < v.items.size()) {
+        if (v.hover != v.focus && v.hover < v.items.size()) {
             paint(rgba(v.colors.hover_fill()));
             const RECT& b = v.items[v.hover].box;
             target_->FillRectangle({float(b.left), float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
@@ -1242,7 +1244,7 @@ bool WineScene::present(HWND window, const InkView& v, ULONGLONG now) {
         for (size_t i = 0; i < v.items.size() && word_format_; ++i) {
             const RECT& b = v.items[i].box;
             const std::wstring label = std::to_wstring(i + 1) + L" " + v.items[i].word;
-            paint(rgba(i == 0 ? c.accent : i == v.hover ? c.hover_ink() : c.primary));
+            paint(rgba(i == v.focus ? c.accent : i == v.hover ? c.hover_ink() : c.primary));
             target_->DrawText(label.c_str(), static_cast<UINT32>(label.size()), word_format_.Get(),
                 {float(b.left) + 6 * s, float(b.top), float(b.right), float(b.bottom)}, solid_.Get());
         }

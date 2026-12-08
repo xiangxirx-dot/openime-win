@@ -190,6 +190,8 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
         one("badge_text", out.badge_text);
         one("hover_background", out.hover);
         one("hover_text", out.hover_text);
+        one("arrow", out.arrow);
+        one("arrow_hover_background", out.arrow_hover);
     };
 
     int version = 3;
@@ -291,16 +293,19 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
     const auto name = fields.find("name");
     if (name != fields.end()) fields.erase(name);
 
-    if (const auto image = fields.find("image_png"); image != fields.end()) {
+    take("arrow_size", skin.arrow_size, 14, 48);
+    for (auto [key, target] : {std::pair<const char*, std::string*>{"image_png", &skin.image}, {"arrow_png", &skin.arrow_image}}) {
+        const auto image = fields.find(key);
+        if (image == fields.end()) continue;
         const std::string_view raw = image->second;
         if (raw.size() > 2 && raw.front() == '"' && raw.back() == '"') {
             const std::string_view data = raw.substr(1, raw.size() - 2);
             if (data.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\r\n") == data.npos)
-                skin.image.assign(data);
+                target->assign(data);
             else
-                notes.push_back("image_png ignored (not base64)");
+                notes.push_back(std::string(key) + " ignored (not base64)");
         } else {
-            notes.push_back("image_png ignored (not a string)");
+            notes.push_back(std::string(key) + " ignored (not a string)");
         }
         fields.erase(image);
     }

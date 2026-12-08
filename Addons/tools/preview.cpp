@@ -181,6 +181,12 @@ int main(int argc, char** argv) {
     SetWindowPos(capture.window, HWND_TOPMOST, place_x, place_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     pump(120);
     log("found");
+    // OPENIME_SHOT_FOCUS=N：把键盘焦点挪到本页第 N 个候选（从 1 数），核对方向键聚焦的画法。
+    char focus_arg[8]{};
+    if (GetEnvironmentVariableA("OPENIME_SHOT_FOCUS", focus_arg, sizeof(focus_arg)) > 0 && std::atoi(focus_arg) > 0) {
+        popup.set_focus(static_cast<size_t>(std::atoi(focus_arg) - 1));
+        pump(400);
+    }
 
     if (mode == "--frames" || mode == "--pour") {
         // 逐帧抓一段开场动画，用来核对描边、熔线、浇铸有没有真的跑起来。

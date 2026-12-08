@@ -31,8 +31,21 @@ struct InkView {
     RECT code_bounds{};
     std::wstring page_label;
     std::vector<InkItem> items;
-    size_t hover = SIZE_MAX;               // 鼠标悬停的候选（SIZE_MAX = 没有）；首选悬停不另画
+    size_t hover = SIZE_MAX;               // 鼠标悬停的候选（SIZE_MAX = 没有）；选中的那个悬停不另画
+    size_t focus = 0;                      // 键盘选中的候选（方向键挪动）；「首选」的画法都跟着它
+    // 翻页箭头（面板坐标）。arrows=false 时没有箭头，照旧画页码。
+    bool arrows = false, can_prev = false, can_next = false;
+    RECT arrow_prev{}, arrow_next{};
+    int arrow_hover = 0;                   // -1 / +1：鼠标停在哪只箭头上
+    int arrow_press = 0;                   // -1 / +1：刚点了哪只（按下反馈播放中）
+    float arrow_press_t = 0;               // 按下反馈进度 0→1
 };
+
+// 整窗自绘场景共用的翻页箭头：细线 ‹ ›，悬停浅底，点击先深后浅、箭头往翻页方向顶一下。
+// edge 是悬停时描边的颜色，各场景按自己的画风给（墨韵淡墨、将进酒金线）。
+struct ID2D1RenderTarget;
+struct ID2D1SolidColorBrush;
+void draw_page_arrows(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const InkView& v, float s, COLORREF edge);
 
 // 整窗自绘的候选框场景（墨韵、将进酒……）共用的接口：弹出、上屏、关闭都由
 // CandidatePopup 转发进来，场景自己决定画什么、什么时候停下定时器。
@@ -137,6 +150,7 @@ private:
     bool have_view_ = false;
     std::wstring last_code_, last_page_;
     std::vector<std::wstring> last_words_;
+    size_t last_focus_ = 0;
     float last_code_end_ = 0, last_code_y_ = 0;
     unsigned seed_ = 0x51f15e;
     unsigned stroke_seed_ = 1;

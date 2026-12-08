@@ -120,6 +120,7 @@ private:
     bool have_view_ = false;
     std::wstring last_code_, last_page_;
     std::vector<std::wstring> last_words_;
+    size_t last_focus_ = 0;
     float last_code_end_ = 0, last_code_y_ = 0, river_top_ = 0;
     D2D1_POINT_2F cup_center_{}, moon_center_{};
     float moon_r_ = 0;

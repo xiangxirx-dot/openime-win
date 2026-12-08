@@ -14,6 +14,11 @@ struct SkinPalette {
     // 深色选中底配的浅色，和正文色一混就成了跟悬停底一样的灰，字就看不见了。
     COLORREF hover = CLR_INVALID;
     COLORREF hover_text = CLR_INVALID;
+    // 候选行右端的翻页小箭头：箭头本身的颜色、鼠标悬停时的底色。不写就跟正文色 / 悬停底走。
+    COLORREF arrow = CLR_INVALID;
+    COLORREF arrow_hover = CLR_INVALID;
+    COLORREF arrow_ink() const { return arrow != CLR_INVALID ? arrow : primary; }
+    COLORREF arrow_fill() const { return arrow_hover != CLR_INVALID ? arrow_hover : hover_fill(); }
     COLORREF hover_fill() const { return hover != CLR_INVALID ? hover : toward(surface, selected, 0.4); }
     COLORREF hover_ink() const {
         if (hover_text != CLR_INVALID) return hover_text;
@@ -91,9 +96,13 @@ struct CandidateSkin {
     // 一律不跑），没写则按下面这些老开关推导，老皮肤一个键都不用改。
     // 可用名字：stars orbit border mist sonar ink solid seam press embers seal patrol
     //           scanlines（CRT 扫描线 + 刷新光带） glitch（敲键信号撕裂 + 色散） decode（候选乱码逐字解码）
+    //           arrow_glow（翻页箭头悬停时亮一圈辉光、点击时迸一圈光环，颜色取 glow_*）
     std::vector<std::string> modules;
     SkinGlow glow;
     std::string image;
+    // 翻页箭头的贴图（base64 PNG，画的是「向右」那只，向左的自动镜像）。空 = 画线条箭头。
+    std::string arrow_image;
+    int arrow_size = 22;   // 箭头按钮宽度（96 DPI 下的像素），高度跟候选行一样
     std::vector<SkinLayer> layers;
     bool on(const char* name) const;
     // 浅/深两套配色到底有没有区别。几乎一样就按单形态处理：明暗开关不改变它的外观，
