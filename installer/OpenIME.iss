@@ -4,6 +4,7 @@
 AppId=OpenIME.Pinyin.Windows.x64
 AppName=OpenIME 拼音
 AppVersion=0.2.0
+VersionInfoVersion=0.2.0.0
 AppPublisher=OpenIME
 AppPublisherURL=https://github.com/xiangxirx-dot/openime-win
 ArchitecturesAllowed=x64os
