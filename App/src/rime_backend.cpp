@@ -113,6 +113,17 @@ public:
         // 设了 OPENIME_RIME_USER 就走它，生产环境没人设这个变量。
         if (const wchar_t* override_dir = _wgetenv(L"OPENIME_RIME_USER"))
             if (*override_dir) user = fs::path(override_dir);
+        // rime-user.txt: same idea as the variable above, for callers whose
+        // environment does not survive the hand-off (GUI hosts, scheduled tasks,
+        // and the prebuild checker that wants a throwaway user directory).
+        if (const fs::path pointer = directory / L"rime-user.txt"; fs::is_regular_file(pointer, error)) {
+            std::string text = read_small_file(pointer);
+            while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ' ||
+                                     text.back() == '\t'))
+                text.pop_back();
+            if (!text.empty()) user = fs::path(wide(text.c_str()));
+            error.clear();
+        }
         fs::create_directories(user, error);
         if (error) return;
         HMODULE library = LoadLibraryExW((directory / L"rime.dll").c_str(), nullptr,

@@ -275,6 +275,19 @@ Addons\tools\out\preview.exe nihao
 - 例表见 `docs/phrases.example.txt`。
 
 
+### 预置产物与词典同步
+
+`resources\rime\runtime\rime-data\build\` 里的 `*.bin` 是部署产物，不进版本库。改了词典却忘记重编时，
+`build.cmd` 的 robocopy 会把旧表一起带进安装包——词典有 21 万词、引擎的表还停在 6.5 万词，新词打不出来，
+而且**不会报任何错**。
+
+- `python Addons\tools\check_bins.py` 比对词典/方案/默认配置的联合指纹（写在 `build\.source-hash`），
+  `App\build.cmd` 已经接入：过期就中止构建，并打印修法。
+- `--refresh` 重新生成产物。它在 `App\build` 的一份临时副本里跑部署，靠副本目录下的 `rime-user.txt`
+  把 Rime 的用户目录指到 temp（`OPENIME_RIME_USER` 环境变量在部分宿主里传不进去，所以留了这个文件版），
+  因此**完全不碰**你正在用的 `%LOCALAPPDATA%\XiangLocalPinyin\Rime`——浏览器开着输入法也能刷新。
+- 完全没有产物不算错：新克隆首次启动会自己编译（约 8 秒）。
+
 ## English
 
 **OpenIME for Windows** — an offline Simplified Chinese pinyin IME built on TSF and librime.

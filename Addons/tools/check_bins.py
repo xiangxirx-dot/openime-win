@@ -17,7 +17,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
-import time
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RIME_DATA = ROOT / "resources" / "rime" / "runtime" / "rime-data"
@@ -57,52 +57,47 @@ def state():
     return False, "prebuilt bins have no stamp: unknown origin, redeploy them"
 
 
-def user_rime_dir():
-    return pathlib.Path.home() / "AppData" / "Local" / "XiangLocalPinyin" / "Rime"
-
-
 def refresh():
-    smoke = ROOT / "App" / "build" / "smoke.exe"
+    """在临时副本里跑一次部署，把产物搬回来。
+
+    为什么不直接在用户目录里重编：那里的 `build/*.bin` 被正在运行的宿主（浏览器、
+    编辑器）映射着，连改名都会被拒绝。这里改用 App\build 的一份临时拷贝，靠它目录下
+    的 `rime-user.txt` 把 Rime 的用户目录指到 temp，产出与真实运行完全相同，但一个
+    字节都不碰用户正在用的那份。
+    """
+    app_build = ROOT / "App" / "build"
+    smoke = app_build / "smoke.exe"
     if not smoke.is_file():
         raise SystemExit(f"missing {smoke}; run App\\build.cmd once first")
 
-    rime = user_rime_dir()
-    user_build = rime / "build"
-    stale = None
-    if user_build.exists():
-        target = user_build.with_name(f"build_stale_{time.strftime('%H%M%S')}")
-        try:
-            user_build.rename(target)
-            stale = target
-            print(f"renamed {user_build.name} -> {target.name}")
-        except OSError as error:
-            # 目录里有被正在运行的程序打开的文件，连改名都做不到；这种情况
-            # 只能请用户先关掉那些程序，硬撑下去只会得到半套产物。
-            print(f"cannot rename {user_build} ({error.strerror})", file=sys.stderr)
-            print("a running program holds it (browser, editor or Explorer with OpenIME active)."
-                  " close them and retry, or delete that folder so the next start redeploys.",
-                  file=sys.stderr)
-            return 3
+    with tempfile.TemporaryDirectory(prefix="openime-refresh-") as scratch_name:
+        scratch = pathlib.Path(scratch_name)
+        shutil.copytree(app_build, scratch / "app",
+                        ignore=shutil.ignore_patterns("reload", "installer", "*.pdb"))
+        app = scratch / "app"
+        # 清掉预置产物，逼 Rime 真的从头编译一次
+        prebuilt = app / "rime-data" / "build"
+        if prebuilt.exists():
+            shutil.rmtree(prebuilt, ignore_errors=True)
+        prebuilt.mkdir(parents=True, exist_ok=True)
+        user = scratch / "user"
+        (app / "rime-user.txt").write_text(str(user) + "\n", encoding="utf-8")
 
-    stamp = rime / "openime-deploy.stamp"
-    stamp.unlink(missing_ok=True)
+        result = subprocess.run([str(app / "smoke.exe"), "--dump", "nihao"], cwd=app,
+                                capture_output=True, errors="replace")
+        produced = user / "build"
+        missing = [n for n in BINS if not (produced / n).is_file()]
+        if missing:
+            print((result.stdout or "")[-600:])
+            print((result.stderr or "")[-600:], file=sys.stderr)
+            print(f"deploy produced no bins: missing {missing}", file=sys.stderr)
+            return 1
 
-    result = subprocess.run([str(smoke), "--dump", "nihao"], cwd=ROOT / "App" / "build",
-                            capture_output=True, errors="replace")
-    missing = [n for n in BINS if not (user_build / n).is_file()]
-    if missing:
-        print((result.stdout or "")[-400:])
-        print((result.stderr or "")[-400:], file=sys.stderr)
-        print(f"still missing after deploy: {missing}", file=sys.stderr)
-        return 1
-
-    BUILD.mkdir(parents=True, exist_ok=True)
-    for name in COPIED:
-        shutil.copy2(user_build / name, BUILD / name)
-    write_stamp()
-    print(f"prebuilt bins rebuilt; table.bin {(BUILD / 'pinyin_simp.table.bin').stat().st_size:,} bytes")
-    if stale is not None:
-        shutil.rmtree(stale, ignore_errors=True)
+        BUILD.mkdir(parents=True, exist_ok=True)
+        for name in COPIED:
+            shutil.copy2(produced / name, BUILD / name)
+        write_stamp()
+        print(f"prebuilt bins rebuilt; table.bin {(BUILD / 'pinyin_simp.table.bin').stat().st_size:,} bytes")
     return 0
 
 
