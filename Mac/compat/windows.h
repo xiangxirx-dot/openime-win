@@ -2,14 +2,18 @@
 // macOS / Linux 上的 windows.h 替身。
 //
 // 目的只有一个：让 App/src/engine.cpp 保持单一来源、原样编译。引擎里真正用到 Win32 的
-// 地方很少——UTF-8 与 wstring 互转、取环境变量、拿毫秒计数、找模块目录、文件大小、以及
-// 词频学习用的注册表。注册表一律返回"没有这个键"，mac 版的词典学习退回 phrases.txt。
+// 地方不多——UTF-8 与 wstring 互转、取环境变量、毫秒计数、找模块目录、读整份文件、以及
+// 词频学习用的注册表。注册表一律返回"没有这个键"，非 Windows 版的词典学习退回
+// phrases.txt 那条路（读写都由真正的文件句柄完成）。
 
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <string>
+
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using DWORD = unsigned long;
@@ -154,12 +158,14 @@ inline DWORD GetEnvironmentVariableW(const wchar_t* name, wchar_t* buffer, DWORD
     return static_cast<DWORD>(wide.size());
 }
 
-inline DWORD GetTickCount() {
+inline unsigned long long GetTickCount64() {
     timespec now{};
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return static_cast<DWORD>(static_cast<uint64_t>(now.tv_sec) * 1000u +
-                              static_cast<uint64_t>(now.tv_nsec) / 1000000u);
+    return static_cast<unsigned long long>(now.tv_sec) * 1000ull +
+           static_cast<unsigned long long>(now.tv_nsec) / 1000000ull;
 }
+
+inline DWORD GetTickCount() { return static_cast<DWORD>(GetTickCount64()); }
 
 inline int QueryPerformanceFrequency(LARGE_INTEGER* freq) {
     freq->QuadPart = 1000000000LL;
@@ -175,7 +181,7 @@ inline int QueryPerformanceCounter(LARGE_INTEGER* counter) {
 
 inline void Sleep(DWORD milliseconds) { usleep(static_cast<useconds_t>(milliseconds) * 1000u); }
 
-// 模块目录：宿主是 .inputmethod 包，这里就让 OPENIME_MODULE_PATH 说话；没设就给个家目录。
+// 模块目录：宿主是 .inputmethod 包，这里交给 OPENIME_MODULE_PATH；没设就用家目录。
 inline int GetModuleHandleExW(DWORD, const wchar_t*, HMODULE* module) {
     if (module) *module = reinterpret_cast<HMODULE>(static_cast<intptr_t>(1));
     return 1;
@@ -198,21 +204,74 @@ inline DWORD GetModuleFileNameW(HMODULE, wchar_t* buffer, DWORD capacity) {
     return copy - 1;
 }
 
-// 互斥量：引擎只用它保护 phrases.txt 的读改写，进程内串行化就够了。
-inline HANDLE CreateMutexW(void*, int, const wchar_t*) { return reinterpret_cast<HANDLE>(static_cast<intptr_t>(2)); }
+// 互斥量：引擎只用来保护 phrases.txt 的读改写，进程内串行化就够了。
+inline HANDLE CreateMutexW(void*, int, const wchar_t*) {
+    return reinterpret_cast<HANDLE>(static_cast<intptr_t>(2));
+}
 inline DWORD WaitForSingleObject(HANDLE, DWORD) { return WAIT_OBJECT_0; }
 inline int ReleaseMutex(HANDLE) { return 1; }
 
-inline HANDLE CreateFileW(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE) { return INVALID_HANDLE_VALUE; }
-inline int ReadFile(HANDLE, void*, DWORD, DWORD*, void*) { return 0; }
-inline DWORD GetFileSize(HANDLE, DWORD*) { return 0; }
-inline int GetFileSizeEx(HANDLE, LARGE_INTEGER* size) {
-    if (size) size->QuadPart = 0;
-    return 0;
-}
-inline int CloseHandle(HANDLE) { return 1; }
+// 极简文件句柄：引擎只读整份文件（phrases.txt / base-phrases.txt），一个 fd 够用。
+struct OpenFileSlot {
+    uint32_t magic;      // 区分真正的句柄与 CreateMutexW 那种伪句柄
+    int fd;
+    long long size;
+};
+constexpr uint32_t kFileMagic = 0x4F494D45u;   // "OIME"
 
-// 词频学习在 mac / Linux 这版走 phrases.txt，不碰注册表：一律当作"没有这个键"。
+inline HANDLE CreateFileW(const char* path, DWORD, DWORD, void*, DWORD, DWORD, HANDLE) {
+    if (!path || !*path) return INVALID_HANDLE_VALUE;
+    const int fd = ::open(path, O_RDONLY);
+    if (fd < 0) return INVALID_HANDLE_VALUE;
+    auto* slot = new OpenFileSlot{kFileMagic, fd, 0};
+    struct stat info {};
+    if (::fstat(fd, &info) == 0) slot->size = static_cast<long long>(info.st_size);
+    return static_cast<HANDLE>(slot);
+}
+
+inline HANDLE CreateFileW(const wchar_t* path, DWORD access, DWORD share, void* security, DWORD disposition,
+                          DWORD flags, HANDLE existing) {
+    const std::string narrow = openime_compat::encode_utf8(path ? path : L"");
+    return CreateFileW(narrow.c_str(), access, share, security, disposition, flags, existing);
+}
+
+inline int ReadFile(HANDLE handle, void* buffer, DWORD bytes, DWORD* read, void*) {
+    if (!handle || handle == INVALID_HANDLE_VALUE) return 0;
+    if (reinterpret_cast<intptr_t>(handle) < 4096) return 0;          // 伪句柄
+    auto* slot = static_cast<OpenFileSlot*>(handle);
+    if (slot->magic != kFileMagic) return 0;
+    const ssize_t got = ::read(slot->fd, buffer, bytes);
+    if (got < 0) return 0;
+    if (read) *read = static_cast<DWORD>(got);
+    return 1;
+}
+
+inline DWORD GetFileSize(HANDLE handle, DWORD*) {
+    if (!handle || handle == INVALID_HANDLE_VALUE || reinterpret_cast<intptr_t>(handle) < 4096) return 0;
+    auto* slot = static_cast<OpenFileSlot*>(handle);
+    return slot->magic == kFileMagic ? static_cast<DWORD>(slot->size) : 0;
+}
+
+inline int GetFileSizeEx(HANDLE handle, LARGE_INTEGER* size) {
+    if (!handle || handle == INVALID_HANDLE_VALUE || !size) return 0;
+    if (reinterpret_cast<intptr_t>(handle) < 4096) return 0;
+    auto* slot = static_cast<OpenFileSlot*>(handle);
+    if (slot->magic != kFileMagic) return 0;
+    size->QuadPart = slot->size;
+    return 1;
+}
+
+inline int CloseHandle(HANDLE handle) {
+    if (!handle || handle == INVALID_HANDLE_VALUE) return 1;
+    if (reinterpret_cast<intptr_t>(handle) < 4096) return 0;          // 伪句柄不关
+    auto* slot = static_cast<OpenFileSlot*>(handle);
+    if (slot->magic != kFileMagic) return 0;
+    ::close(slot->fd);
+    delete slot;
+    return 1;
+}
+
+// 词频学习在非 Windows 上走 phrases.txt，不碰注册表：一律当作"没有这个键"。
 inline LONG RegOpenKeyExW(HKEY, const wchar_t*, DWORD, DWORD, HKEY*) { return ERROR_FILE_NOT_FOUND; }
 inline LONG RegCloseKey(HKEY) { return ERROR_SUCCESS; }
 inline LONG RegQueryValueExW(HKEY, const wchar_t*, DWORD*, DWORD*, unsigned char*, DWORD*) {
