@@ -1,38 +1,77 @@
 #pragma once
-// macOS 上的 windows.h 替身。
+// macOS / Linux 上的 windows.h 替身。
 //
-// 目的只有一个：让 App/src/engine.cpp 保持单一来源、原样编译。引擎里真正用到 Win32
-// 的地方很少——UTF-8 与 wstring 互转、取环境变量、拿一个毫秒计数、以及词频学习用的
-// 注册表（mac 上这版先不实现，退回 phrases.txt 那条路）。
-//
-// 编译时把 Mac/compat 放在 include 路径最前面，`#include <windows.h>` 就会命中这里。
+// 目的只有一个：让 App/src/engine.cpp 保持单一来源、原样编译。引擎里真正用到 Win32 的
+// 地方很少——UTF-8 与 wstring 互转、取环境变量、拿毫秒计数、找模块目录、文件大小、以及
+// 词频学习用的注册表。注册表一律返回"没有这个键"，mac 版的词典学习退回 phrases.txt。
 
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <unistd.h>
 
 using DWORD = unsigned long;
 using LONG = long;
 using HKEY = void*;
 using HANDLE = void*;
+using HMODULE = void*;
+using BYTE = unsigned char;
+using BOOL = int;
+using ULONGLONG = unsigned long long;
 using LPCWSTR = const wchar_t*;
 using LPWSTR = wchar_t*;
+
+struct LARGE_INTEGER {
+    union {
+        struct { DWORD LowPart; LONG HighPart; };
+        long long QuadPart;
+    };
+};
+using PLARGE_INTEGER = LARGE_INTEGER*;
+
+#ifndef FALSE
+#define FALSE 0
+#endif
+#ifndef TRUE
+#define TRUE 1
+#endif
 
 #define CP_UTF8 65001
 #define MAX_PATH 260
 #define ERROR_SUCCESS 0L
 #define ERROR_FILE_NOT_FOUND 2L
 #define ERROR_MORE_DATA 234L
+#define ERROR_ALREADY_EXISTS 183L
 #define HKEY_CURRENT_USER ((HKEY) nullptr)
 #define KEY_QUERY_VALUE 0x0001
+#define KEY_SET_VALUE 0x0002
 #define KEY_READ 0x00020019
+#define REG_DWORD 4
+#define REG_SZ 1
+#define RRF_RT_REG_DWORD 0x00000010
+#define RRF_RT_REG_SZ 0x00000002
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+
+#define GENERIC_READ 0x80000000L
+#define FILE_SHARE_READ 0x00000001
+#define FILE_SHARE_WRITE 0x00000002
+#define FILE_SHARE_DELETE 0x00000004
+#define OPEN_EXISTING 3
+#define FILE_ATTRIBUTE_NORMAL 0x00000080
+#define FILE_FLAG_SEQUENTIAL_SCAN 0x08000000
+
+#define GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS 0x00000004
+#define GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT 0x00000002
+
+#define WAIT_OBJECT_0 0x00000000L
+#define WAIT_ABANDONED 0x00000080L
+#define WAIT_TIMEOUT 0x00000102L
+#define WAIT_FAILED 0xFFFFFFFFL
 
 namespace openime_compat {
 
-// UTF-8 -> UTF-32（mac 上 wchar_t 是 32 位，正好一对一）
 inline std::wstring decode_utf8(const std::string& text) {
     std::wstring out;
     out.reserve(text.size());
@@ -118,20 +157,73 @@ inline DWORD GetEnvironmentVariableW(const wchar_t* name, wchar_t* buffer, DWORD
 inline DWORD GetTickCount() {
     timespec now{};
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return static_cast<DWORD>(static_cast<uint64_t>(now.tv_sec) * 1000u + static_cast<uint64_t>(now.tv_nsec) / 1000000u);
+    return static_cast<DWORD>(static_cast<uint64_t>(now.tv_sec) * 1000u +
+                              static_cast<uint64_t>(now.tv_nsec) / 1000000u);
 }
 
-// 词频学习在 mac 这版走 phrases.txt，不碰注册表：一律当作“没有这个键”。
+inline int QueryPerformanceFrequency(LARGE_INTEGER* freq) {
+    freq->QuadPart = 1000000000LL;
+    return 1;
+}
+
+inline int QueryPerformanceCounter(LARGE_INTEGER* counter) {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    counter->QuadPart = static_cast<long long>(now.tv_sec) * 1000000000LL + now.tv_nsec;
+    return 1;
+}
+
+inline void Sleep(DWORD milliseconds) { usleep(static_cast<useconds_t>(milliseconds) * 1000u); }
+
+// 模块目录：宿主是 .inputmethod 包，这里就让 OPENIME_MODULE_PATH 说话；没设就给个家目录。
+inline int GetModuleHandleExW(DWORD, const wchar_t*, HMODULE* module) {
+    if (module) *module = reinterpret_cast<HMODULE>(static_cast<intptr_t>(1));
+    return 1;
+}
+
+inline DWORD GetModuleFileNameW(HMODULE, wchar_t* buffer, DWORD capacity) {
+    const char* value = std::getenv("OPENIME_MODULE_PATH");
+    std::string fallback;
+    if (!value || !*value) {
+        const char* home = std::getenv("HOME");
+        fallback = std::string(home ? home : "/tmp") + "/Library/Application Support/OpenIME/OpenIME";
+        value = fallback.c_str();
+    }
+    const std::wstring wide = openime_compat::decode_utf8(value);
+    const DWORD needed = static_cast<DWORD>(wide.size() + 1);
+    if (!buffer || capacity == 0) return needed;
+    const DWORD copy = needed < capacity ? needed : capacity;
+    std::memcpy(buffer, wide.c_str(), copy * sizeof(wchar_t));
+    buffer[copy - 1] = L'\0';
+    return copy - 1;
+}
+
+// 互斥量：引擎只用它保护 phrases.txt 的读改写，进程内串行化就够了。
+inline HANDLE CreateMutexW(void*, int, const wchar_t*) { return reinterpret_cast<HANDLE>(static_cast<intptr_t>(2)); }
+inline DWORD WaitForSingleObject(HANDLE, DWORD) { return WAIT_OBJECT_0; }
+inline int ReleaseMutex(HANDLE) { return 1; }
+
+inline HANDLE CreateFileW(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE) { return INVALID_HANDLE_VALUE; }
+inline int ReadFile(HANDLE, void*, DWORD, DWORD*, void*) { return 0; }
+inline DWORD GetFileSize(HANDLE, DWORD*) { return 0; }
+inline int GetFileSizeEx(HANDLE, LARGE_INTEGER* size) {
+    if (size) size->QuadPart = 0;
+    return 0;
+}
+inline int CloseHandle(HANDLE) { return 1; }
+
+// 词频学习在 mac / Linux 这版走 phrases.txt，不碰注册表：一律当作"没有这个键"。
 inline LONG RegOpenKeyExW(HKEY, const wchar_t*, DWORD, DWORD, HKEY*) { return ERROR_FILE_NOT_FOUND; }
 inline LONG RegCloseKey(HKEY) { return ERROR_SUCCESS; }
 inline LONG RegQueryValueExW(HKEY, const wchar_t*, DWORD*, DWORD*, unsigned char*, DWORD*) {
     return ERROR_FILE_NOT_FOUND;
 }
+inline LONG RegGetValueW(HKEY, const wchar_t*, const wchar_t*, DWORD, DWORD*, void*, DWORD*) {
+    return ERROR_FILE_NOT_FOUND;
+}
+inline LONG RegCreateKeyExW(HKEY, const wchar_t*, DWORD, const wchar_t*, DWORD, DWORD, void*, HKEY*, DWORD*) {
+    return ERROR_FILE_NOT_FOUND;
+}
 inline LONG RegSetValueExW(HKEY, const wchar_t*, DWORD, DWORD, const unsigned char*, DWORD) {
     return ERROR_FILE_NOT_FOUND;
 }
-
-inline HANDLE CreateFileW(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE) { return INVALID_HANDLE_VALUE; }
-inline int ReadFile(HANDLE, void*, DWORD, DWORD*, void*) { return 0; }
-inline DWORD GetFileSize(HANDLE, DWORD*) { return 0; }
-inline int CloseHandle(HANDLE) { return 1; }
