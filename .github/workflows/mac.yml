@@ -1,0 +1,62 @@
+name: mac
+
+on:
+  push:
+    paths:
+      - "Mac/**"
+      - "App/src/**"
+      - "resources/rime/runtime/rime-data/**"
+      - ".github/workflows/mac.yml"
+  pull_request:
+    paths:
+      - "Mac/**"
+      - "App/src/**"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 librime 与 cmake
+        run: |
+          brew install librime
+          cmake --version | head -1
+
+      - name: 配置
+        run: cmake -S Mac -B mac-build -DCMAKE_BUILD_TYPE=Release
+
+      - name: 编译
+        run: cmake --build mac-build --parallel
+
+      - name: 引擎自测（真·端到端，走 librime + 我们的词库）
+        env:
+          OPENIME_RIME_DATA: ${{ github.workspace }}/resources/rime/runtime/rime-data
+          OPENIME_RIME_USER: ${{ runner.temp }}/openime-rime-user
+        run: |
+          set -x
+          ./mac-build/openime-cli --dump nihao | head -5
+          ./mac-build/openime-cli --dump gonggongjiaotong | head -5
+          out=$(./mac-build/openime-cli --dump caozhangyingfeieryuetian | head -1)
+          echo "$out"
+          case "$out" in
+            *草长莺飞二月天*) echo "诗句首选 OK" ;;
+            *) echo "诗句首选不对：$out"; exit 1 ;;
+          esac
+
+      - name: 打包产物
+        run: |
+          ls -la mac-build/pkg
+          ditto -c -k --sequesterRsrc --keepParent mac-build/pkg/OpenIME.app \
+            mac-build/OpenIME-mac.zip || true
+          ls -la mac-build/*.zip || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openime-mac
+          path: |
+            mac-build/pkg/OpenIME.app
+            mac-build/OpenIME-mac.zip
+          if-no-files-found: warn
