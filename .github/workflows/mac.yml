@@ -12,6 +12,7 @@ on:
     paths:
       - "Mac/**"
       - "App/src/candidate_skin.*"
+      - "App/src/fx/**"
       - "skins/**"
       - ".github/workflows/mac.yml"
   workflow_dispatch:
@@ -58,6 +59,13 @@ jobs:
             ./mac-build/openime-cli --dump gonggongjiaotong | head -5
             ./mac-build/openime-cli --dump caozhangyingfeieryuetian | head -1
           } 2>&1 | tee shots/engine.log
+
+      - name: 皮肤效果运行时自测（和 Windows build.cmd 跑同一份 fx_test）
+        id: fx
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ./mac-build/fx_test --fuzz 20 2>&1 | tee shots/fx_test.log
 
       - name: 输入法包内容
         continue-on-error: true

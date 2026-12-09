@@ -10,6 +10,9 @@ where cl >nul 2>&1 || exit /b 1
 if not exist build mkdir build
 pushd build
 cl /nologo /std:c++20 /utf-8 /W4 /EHsc /O2 /MT /DNOMINMAX /DUNICODE /D_UNICODE /I"..\..\resources\rime\include" /DPINYIN_TEST ..\src\engine.cpp ..\src\split.cpp ..\src\shuangpin.cpp ..\src\rime_backend.cpp ..\src\char_lm.cpp ..\src\smoke.cpp /Fe:smoke.exe advapi32.lib ole32.lib shell32.lib uuid.lib || exit /b 1
+rem 皮肤效果运行时（表达式 / JSON / 事件时间轴）的单元测试 + 1 秒模糊测试，平台无关，macOS CI 也跑同一份
+cl /nologo /std:c++20 /utf-8 /W4 /EHsc /O2 /MT /DNOMINMAX ..\src\fx\fx_expr.cpp ..\src\fx\fx_json.cpp ..\src\fx\fx_runtime.cpp ..\src\fx\fx_test.cpp /Fe:fx_test.exe || exit /b 1
+.\fx_test.exe --fuzz 1 >fx_test.log || (type fx_test.log & exit /b 1)
 rc /nologo /fo OpenIME.res ..\src\openime.rc || exit /b 1
 cl /nologo /std:c++20 /utf-8 /W4 /EHsc /O2 /MT /DNOMINMAX /DUNICODE /D_UNICODE /I"..\..\resources\rime\include" /LD ..\src\engine.cpp ..\src\split.cpp ..\src\shuangpin.cpp ..\src\rime_backend.cpp ..\src\char_lm.cpp ..\src\tsf.cpp ..\src\candidate_popup.cpp ..\src\candidate_skin.cpp ..\src\ink_scene.cpp ..\src\wine_scene.cpp ..\src\gpu_stars.cpp ..\src\crash_log.cpp OpenIME.res /Zi /Fe:LocalPinyin.dll advapi32.lib user32.lib gdi32.lib msimg32.lib d2d1.lib windowscodecs.lib crypt32.lib ole32.lib oleaut32.lib shell32.lib uuid.lib /link /DEF:..\src\tsf.def /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% || exit /b 1
 

@@ -48,6 +48,16 @@ target_include_directories(openime-skin PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/compat
     ${ENGINE_DIR})
 
+# 皮肤效果运行时（docs/皮肤效果引擎设计.md）：表达式、JSON、事件时间轴。纯 C++，不依赖 compat 层，
+# 和 Windows 编的是同一份 App/src/fx。fx_test 是单元测试 + 模糊测试。
+add_library(openime-fx STATIC
+    ${ENGINE_DIR}/fx/fx_expr.cpp
+    ${ENGINE_DIR}/fx/fx_json.cpp
+    ${ENGINE_DIR}/fx/fx_runtime.cpp)
+target_include_directories(openime-fx PUBLIC ${ENGINE_DIR}/fx)
+add_executable(fx_test ${ENGINE_DIR}/fx/fx_test.cpp)
+target_link_libraries(fx_test PRIVATE openime-fx)
+
 # 命令行自测：macOS 和 Linux 都能编，CI 用它验证引擎
 add_executable(openime-cli ${CMAKE_CURRENT_SOURCE_DIR}/tools/cli.cpp)
 target_link_libraries(openime-cli PRIVATE openime-engine)
