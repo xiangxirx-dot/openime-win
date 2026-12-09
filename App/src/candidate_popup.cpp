@@ -1346,86 +1346,6 @@ void seal_stamp(HDC dc, POINT corner, int dpi, double t, const SkinGlow& glow) {
     }
 }
 
-// ── 巡边：敲一下，一点亮光绕着版框跑完一整圈，像有人提着灯巡视这块版。
-POINT border_point(const RECT& frame, int radius, double s) {
-    const double left = frame.left, top = frame.top, right = frame.right, bottom = frame.bottom;
-    const double r = std::max(0.0, double(radius));
-    const double straight_x = std::max(0.0, right - left - 2 * r);
-    const double straight_y = std::max(0.0, bottom - top - 2 * r);
-    const double arc = 1.5707963267948966 * r;
-    double walk = s;
-    // 上沿 →
-    if (walk <= straight_x) return POINT{static_cast<LONG>(left + r + walk), static_cast<LONG>(top)};
-    walk -= straight_x;
-    // 右上角弧
-    if (walk <= arc) {
-        const double a = -1.5707963267948966 + walk / std::max(1.0, r);
-        return POINT{static_cast<LONG>(right - r + r * std::cos(a)), static_cast<LONG>(top + r + r * std::sin(a))};
-    }
-    walk -= arc;
-    // 右沿 ↓
-    if (walk <= straight_y) return POINT{static_cast<LONG>(right), static_cast<LONG>(top + r + walk)};
-    walk -= straight_y;
-    // 右下角弧
-    if (walk <= arc) {
-        const double a = walk / std::max(1.0, r);
-        return POINT{static_cast<LONG>(right - r + r * std::cos(a)), static_cast<LONG>(bottom - r + r * std::sin(a))};
-    }
-    walk -= arc;
-    // 下沿 ←
-    if (walk <= straight_x) return POINT{static_cast<LONG>(right - r - walk), static_cast<LONG>(bottom)};
-    walk -= straight_x;
-    if (walk <= arc) {
-        const double a = 1.5707963267948966 + walk / std::max(1.0, r);
-        return POINT{static_cast<LONG>(left + r + r * std::cos(a)), static_cast<LONG>(bottom - r + r * std::sin(a))};
-    }
-    walk -= arc;
-    // 左沿 ↑
-    if (walk <= straight_y) return POINT{static_cast<LONG>(left), static_cast<LONG>(bottom - r - walk)};
-    walk -= straight_y;
-    if (walk <= arc) {
-        const double a = 3.1415926535897932 + walk / std::max(1.0, r);
-        return POINT{static_cast<LONG>(left + r + r * std::cos(a)), static_cast<LONG>(top + r + r * std::sin(a))};
-    }
-    return POINT{static_cast<LONG>(left + r), static_cast<LONG>(top)};
-}
-
-void runner(HDC dc, RECT frame, int radius, int dpi, double t, const SkinGlow& glow) {
-    if (t <= 0 || t >= 1) return;
-    // 亮珠走在版框内侧：黄铜框本身已经很亮，珠子压在框上会看不见。
-    InflateRect(&frame, -std::max(1, scale(4, dpi)), -std::max(1, scale(4, dpi)));
-    const double r = std::max(0.0, double(radius));
-    const double perimeter = 2 * std::max(0.0, double(frame.right - frame.left) - 2 * r)
-        + 2 * std::max(0.0, double(frame.bottom - frame.top) - 2 * r) + 2 * 3.1415926535897932 * r;
-    if (perimeter < 24) return;
-    const double head = std::fmod(t * perimeter, perimeter);
-    const double fade = std::sin(t * 3.141592653589793);
-    const double tail = std::max(24.0, double(scale(340, dpi)));  // 拖着光尾，像烙铁沿框走一圈
-    const int step = std::max(1, scale(2, dpi));
-    const int core = std::max(1, scale(2, dpi));
-    for (double back = 0; back < tail; back += step) {
-        double s_pos = head - back;
-        if (s_pos < 0) s_pos += perimeter;
-        const double k = 1.0 - back / tail;                  // 头 1 尾 0
-        const double a = fade * k * k * k;
-        if (a < 0.02) continue;
-        const POINT p = border_point(frame, radius, s_pos);
-        const COLORREF color = mix(glow.deep, mix(glow.a, glow.hot, k), a);
-        const int size = core + (k > 0.85 ? std::max(1, scale(1, dpi)) : 0);
-        fill(dc, {p.x - size / 2, p.y - size / 2, p.x - size / 2 + size, p.y - size / 2 + size}, color);
-    }
-    // 头部再压一颗白热核 + 两层外晕
-    const POINT tip = border_point(frame, radius, head);
-    for (int i = 2; i >= 0; --i) {
-        const int halo = std::max(2, scale(4 + i * 3, dpi));
-        fill(dc, {tip.x - halo / 2, tip.y - halo / 2, tip.x - halo / 2 + halo, tip.y - halo / 2 + halo},
-            mix(glow.deep, mix(glow.a, glow.hot, 0.75), fade * (0.16 + 0.12 * (2 - i))));
-    }
-    const int dot = std::max(2, scale(3, dpi));
-    fill(dc, {tip.x - dot / 2, tip.y - dot / 2, tip.x - dot / 2 + dot, tip.y - dot / 2 + dot},
-        mix(glow.deep, glow.hot, fade));
-}
-
 constexpr ULONGLONG pour_duration_ms = 760;
 
 void pour(HDC dc, RECT bounds, int dpi, double t, const SkinGlow& glow) {
@@ -1822,6 +1742,7 @@ void CandidatePopup::load_fx() {
     std::vector<Json> legacy;
     if (skin_.on("press")) plain.push_back("press.ring");
     if (skin_.on("embers")) plain.push_back("embers");
+    if (skin_.on("arrow_glow")) plain.push_back("arrow_glow");
     if (!doc.is_object()) {
         const auto hex = [](COLORREF c) {
             char text[8];
@@ -1840,6 +1761,11 @@ void CandidatePopup::load_fx() {
             }
             legacy.push_back(Json::make_object(std::move(args)));
             host->presets.push_back("stars");
+        }
+        if (skin_.on("patrol") && skin_.on("orbit") && skin_.border_reveal_ms) {   // 巡边只画在环绕皮肤的光层上
+            legacy.push_back(Json::make_object({{"name", Json::make_string("patrol")},
+                {"radius", Json::make_number(skin_.radius)}}));
+            host->presets.push_back("patrol");
         }
         // 老皮肤：主题辉光作为 glow_* 常量交给预设。
         doc = Json::make_object({{"glow_deep", hex(skin_.glow.deep)}, {"glow_a", hex(skin_.glow.a)},
@@ -1919,7 +1845,8 @@ bool CandidatePopup::fx_idle(ULONGLONG now) const {
 }
 
 void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) const {
-    if (!fx_ || !fx_->active || !effects_enabled_) return;
+    // 关掉动效时照样画：常驻效果（星点）有静止的画法，有限时长的效果在减少动态时本来就不触发。
+    if (!fx_ || !fx_->active || high_contrast()) return;   // 高对比度下不画任何装饰效果（§13）
     if (!fx_->painter.has_layer(static_cast<openime::fx::Layer>(layer))) return;
     const std::lock_guard<std::mutex> guard(fx_->lock);
     const double px = dpi_ ? dpi_ / 96.0 : 1.0;
@@ -1953,6 +1880,12 @@ void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) cons
             layout.hovered = rect(candidates_[hover_].bounds);
             layout.has_hovered = true;
         }
+    }
+    if (arrows_) {
+        layout.has_arrows = true;
+        layout.arrow_prev = rect(arrow_prev_);
+        layout.arrow_next = rect(arrow_next_);
+        layout.arrow_hover = arrow_hover_ && can_page(arrow_hover_) ? arrow_hover_ : 0;
     }
     fx_->runtime.set_layout(layout);
     fx_->runtime.advance(fx_clock(*fx_, now));
@@ -2733,7 +2666,6 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
     }
     if (!effects_enabled_) return;
     const auto now = frame_clock();
-    if (skin_.on("patrol") && changed) { patrol_start_ = now; patrol_until_ = now + 1200; }
     if (skin_.on("seal") && changed) { seal_start_ = now; seal_until_ = now + 640; }
     // 撕裂：开屏和每次敲键各抖一下，信号接通的那一瞬。
     if (skin_.on("decode") && (opening || changed)) { decode_start_ = now; decode_until_ = now + 420; }
@@ -2747,7 +2679,7 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
         press_until_ = now + pour_duration_ms;
     }
     if ((opening && border_start_) || flow_until_ > now || press_until_ > now
-        || patrol_until_ > now || seal_until_ > now || glitch_until_ > now || decode_until_ > now)
+        || seal_until_ > now || glitch_until_ > now || decode_until_ > now)
         pacer().start(window_, 2, kSlowFrameMs);
 }
 void CandidatePopup::make_star_field() {
@@ -3059,12 +2991,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             seam_flow(dc, frame, seam, dpi_, double(now - flow_start_) / 1000.0,
                 strength, colors.border, skin_.glow);
         }
-        double patrol_t = -1;
-        if (skin_.on("patrol") && effects_enabled_ && now < patrol_until_)
-            patrol_t = double(now - patrol_start_) / 1200.0;
-        if (const char* freeze = std::getenv("OPENIME_PATROL_FREEZE"))  // 调试：定格巡边
-            patrol_t = std::atof(freeze);
-        if (patrol_t >= 0) runner(dc, frame, scale(skin_.radius, dpi_), dpi_, patrol_t, skin_.glow);
     }
     double seal_t = -1;
     if (skin_.on("seal") && effects_enabled_ && now < seal_until_)
@@ -3161,8 +3087,6 @@ void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
     const auto colors = palette(skin_);
     const bool background = pass != 2;
     const bool foreground = pass != 1;
-    const bool glow = (pass == 2 || (pass == 0 && skin_.on("arrow_glow"))) && !high_contrast() && effects_enabled_
-        && skin_.on("arrow_glow");
     const int radius = scale(10, dpi_);
     const int px = std::max(1, scale(1, dpi_));
     for (const int direction : {-1, 1}) {
@@ -3177,19 +3101,6 @@ void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
         if (pressing) InflateRect(&face, -px, -px);
         if (background && (hovered || pressing)) {
             round_box(dc, face, radius, pressing ? mix(colors.selected, colors.arrow_fill(), press) : colors.arrow_fill());
-        }
-        if (glow && (hovered || pressing)) {
-            // 皮肤特效（modules 里写 arrow_glow）：悬停亮一圈辉光，点击迸一圈往外散的光环。
-            RECT halo = box;
-            InflateRect(&halo, px, px);
-            ring(dc, halo, radius + px, px, mix(skin_.glow.a, skin_.glow.hot, hovered ? 0.30 : 0.0));
-            if (pressing) {
-                const int grow = static_cast<int>(std::lround(scale(8, dpi_) * press));
-                RECT burst = box;
-                InflateRect(&burst, grow, grow);
-                ring(dc, burst, radius + grow, std::max(1, scale(2, dpi_) - static_cast<int>(press * px)),
-                    mix(skin_.glow.hot, skin_.glow.c, press));
-            }
         }
         const int nudge = pressing ? direction * px : 0;
         if (arrow_image_ && arrow_image_left_) {
@@ -3867,6 +3778,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             if (self->can_page(direction) && self->page_handler_) {
                 self->arrow_press_ = direction;
                 self->arrow_press_at_ = frame_clock();
+                self->fx_event(static_cast<int>(openime::fx::EventKind::arrow_press), direction);
                 SetTimer(window, kArrowTimer, 16, nullptr);
                 self->page_handler_(self->owner_, direction);
             }

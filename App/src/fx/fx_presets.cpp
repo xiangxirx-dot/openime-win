@@ -9,6 +9,8 @@
 // 预设名与老模块的对应：
 //   press.ring  —— press 模块里「首选外沿迸出的一圈光环」（浇铸 pour 仍是旧代码）
 //   embers      —— embers 模块（余烬）
+//   patrol      —— 巡边（环绕皮肤：敲键后一颗亮珠拖着光尾沿版框内侧走一圈）
+//   arrow_glow  —— 翻页箭头：悬停亮一圈辉光，点击迸一圈往外散的光环
 //   stars       —— 底板上的星点（sparkles / modules.stars）；GPU 星场（光层）仍是旧代码
 //
 // 写法说明：旧实现都在设备像素上取整（scale() = MulDiv(v, dpi, 96)，int 截断），
@@ -44,7 +46,7 @@ constexpr const char* embers = R"json([
       "life": "fract(rand(3) + (0.5 + 0.8 * rand(2)) * now / 2.6)",
       "xp": "floor(rand(1) * W + sin(now / 0.52 + i * 1.7) * round(7 * dpi))",
       "fade": "sin(life * pi) * min(1, (6 - t) / 0.9)",
-      "core": "mix(glow_c, glow_hot, clamp(0.28 + 0.72 * fade, 0, 1))"
+      "core": "snap(mix(glow_c, glow_hot, clamp(0.28 + 0.72 * fade, 0, 1)))"
     },
     "x": "inner.x + xp / dpi",
     "y": "inner.bottom - floor(life * H * 0.92) / dpi",
@@ -90,6 +92,81 @@ constexpr const char* stars = R"json({
         "w": "dot / dpi", "h": "dot / dpi", "color": "tint" } ] }
 ]})json";
 
+// 巡边：路径是面板内缩 4 点、圆角半径 = 皮肤圆角（$radius）的圆角矩形。
+// 光尾每 2 点一颗方点，头亮尾暗（k³）；头部三层外晕 + 白热核另一个积木画，压在光尾上面。
+constexpr const char* patrol = R"json([
+  { "type": "particles", "id": "patrol.tail", "on": ["key", "backspace"], "duration": 1.2, "retrigger": "restart",
+    "layer": "glow",
+    "along": { "around": "panel", "inset": "max(1, round(4 * dpi)) / dpi", "corner": "round($radius * dpi) / dpi",
+               "s": "sp / dpi" },
+    "when": "p > 0 and p < 1",
+    "count": "ceil(max(24, round(340 * dpi)) / max(1, round(2 * dpi)))",
+    "let": {
+      "L": "path.length * dpi",
+      "head": "mod(p * L, L)",
+      "fade": "sin(p * pi)",
+      "tail": "max(24, round(340 * dpi))",
+      "back": "i * max(1, round(2 * dpi))",
+      "k": "1 - back / tail",
+      "a": "fade * k * k * k",
+      "sp": "head - back < 0 ? head - back + L : head - back",
+      "size": "max(1, round(2 * dpi)) + (k > 0.85 ? max(1, round(dpi)) : 0)"
+    },
+    "x": "path.x - floor(size / 2) / dpi",
+    "y": "path.y - floor(size / 2) / dpi",
+    "size": "size / dpi",
+    "alpha": "L >= 24 and a >= 0.02 ? 1 : 0",
+    "color": "mix(glow_deep, snap(mix(glow_a, glow_hot, k)), a)" },
+  { "type": "particles", "id": "patrol.head", "on": ["key", "backspace"], "duration": 1.2, "retrigger": "restart",
+    "layer": "glow",
+    "along": { "around": "panel", "inset": "max(1, round(4 * dpi)) / dpi", "corner": "round($radius * dpi) / dpi",
+               "s": "mod(p * path.length * dpi, path.length * dpi) / dpi" },
+    "when": "p > 0 and p < 1",
+    "count": 4,
+    "let": {
+      "fade": "sin(p * pi)",
+      "ring": "2 - i",
+      "size": "i < 3 ? max(2, round((4 + ring * 3) * dpi)) : max(2, round(3 * dpi))"
+    },
+    "x": "path.x - floor(size / 2) / dpi",
+    "y": "path.y - floor(size / 2) / dpi",
+    "size": "size / dpi",
+    "alpha": "path.length * dpi >= 24 ? 1 : 0",
+    "color": "i < 3 ? mix(glow_deep, snap(mix(glow_a, glow_hot, 0.75)), fade * (0.16 + 0.12 * (2 - ring))) : mix(glow_deep, glow_hot, fade)" }
+])json";
+
+// 翻页箭头。旧代码 ring() 的圆角参数是直径：scale(10) + 外扩量。
+constexpr const char* arrow_glow = R"json([
+  { "type": "shape", "id": "arrow_glow.hover.prev", "shape": "ring", "around": "arrow.prev", "static": true,
+    "layer": "front", "when": "motion > 0 and has_arrows and arrow.hover == -1",
+    "inflate": "max(1, round(dpi)) / dpi", "corner": "(round(10 * dpi) + max(1, round(dpi))) / (2 * dpi)",
+    "width": "max(1, round(dpi)) / dpi", "color": "mix(glow_a, glow_hot, 0.30)" },
+  { "type": "shape", "id": "arrow_glow.hover.next", "shape": "ring", "around": "arrow.next", "static": true,
+    "layer": "front", "when": "motion > 0 and has_arrows and arrow.hover == 1",
+    "inflate": "max(1, round(dpi)) / dpi", "corner": "(round(10 * dpi) + max(1, round(dpi))) / (2 * dpi)",
+    "width": "max(1, round(dpi)) / dpi", "color": "mix(glow_a, glow_hot, 0.30)" },
+  { "type": "shape", "id": "arrow_glow.press.prev", "shape": "ring", "around": "arrow.prev",
+    "on": "arrow_press", "duration": 0.18, "retrigger": "restart", "layer": "front",
+    "when": "has_arrows and event.direction == -1 and arrow.hover != -1",
+    "inflate": "max(1, round(dpi)) / dpi", "corner": "(round(10 * dpi) + max(1, round(dpi))) / (2 * dpi)",
+    "width": "max(1, round(dpi)) / dpi", "color": "glow_a" },
+  { "type": "shape", "id": "arrow_glow.burst.prev", "shape": "ring", "around": "arrow.prev",
+    "on": "arrow_press", "duration": 0.18, "retrigger": "restart", "layer": "front",
+    "when": "has_arrows and event.direction == -1 and p < 1",
+    "inflate": "round(round(8 * dpi) * p) / dpi", "corner": "(round(10 * dpi) + round(round(8 * dpi) * p)) / (2 * dpi)",
+    "width": "max(1, round(2 * dpi) - floor(p * max(1, round(dpi)))) / dpi", "color": "mix(glow_hot, glow_c, p)" },
+  { "type": "shape", "id": "arrow_glow.press.next", "shape": "ring", "around": "arrow.next",
+    "on": "arrow_press", "duration": 0.18, "retrigger": "restart", "layer": "front",
+    "when": "has_arrows and event.direction == 1 and arrow.hover != 1",
+    "inflate": "max(1, round(dpi)) / dpi", "corner": "(round(10 * dpi) + max(1, round(dpi))) / (2 * dpi)",
+    "width": "max(1, round(dpi)) / dpi", "color": "glow_a" },
+  { "type": "shape", "id": "arrow_glow.burst.next", "shape": "ring", "around": "arrow.next",
+    "on": "arrow_press", "duration": 0.18, "retrigger": "restart", "layer": "front",
+    "when": "has_arrows and event.direction == 1 and p < 1",
+    "inflate": "round(round(8 * dpi) * p) / dpi", "corner": "(round(10 * dpi) + round(round(8 * dpi) * p)) / (2 * dpi)",
+    "width": "max(1, round(2 * dpi) - floor(p * max(1, round(dpi)))) / dpi", "color": "mix(glow_hot, glow_c, p)" }
+])json";
+
 struct Param {
     const char* name;
     const char* fallback;
@@ -103,6 +180,8 @@ const std::vector<Preset>& presets() {
     static const std::vector<Preset> list{
         {"press.ring", press_ring, {}},
         {"embers", embers, {}},
+        {"patrol", patrol, {{"radius", "8"}}},
+        {"arrow_glow", arrow_glow, {}},
         {"stars", stars, {{"count", "40"}, {"orbit", "0"}, {"base", "#161330"}, {"warm", "#FFE09A"},
             {"middle", "#BF97FF"}, {"cool", "#9CDAFF"}}},
     };

@@ -14,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <map>
+#include <tuple>
 #include <string>
 
 using namespace openime::fx;
@@ -496,6 +498,287 @@ struct Recording : Canvas {
     void pop_clip() override {}
 };
 
+// ── 旧实现的参照副本（逐矩形对照用）。scale() = MulDiv(v, dpi, 96)，mix() 逐通道 lround。
+namespace legacy {
+struct Rgb {
+    int r, g, b;
+};
+struct Fill {
+    long left, top, right, bottom;
+    Rgb color;
+};
+long scale(long v, int dpi) { return std::lround(double(v) * dpi / 96.0); }
+Rgb mix(Rgb from, Rgb to, double t) {
+    return {int(std::lround(from.r + (to.r - from.r) * t)), int(std::lround(from.g + (to.g - from.g) * t)),
+        int(std::lround(from.b + (to.b - from.b) * t))};
+}
+struct Glow {
+    Rgb deep, a, b, c, hot;
+};
+void border_point(long fl, long ft, long fr, long fb, long radius, double s, long& x, long& y) {
+    const double left = fl, top = ft, right = fr, bottom = fb;
+    const double r = std::max(0.0, double(radius));
+    const double straight_x = std::max(0.0, right - left - 2 * r);
+    const double straight_y = std::max(0.0, bottom - top - 2 * r);
+    const double arc = 1.5707963267948966 * r;
+    double walk = s;
+    const auto put = [&](double px, double py) { x = static_cast<long>(px); y = static_cast<long>(py); };
+    if (walk <= straight_x) return put(left + r + walk, top);
+    walk -= straight_x;
+    if (walk <= arc) { const double a = -1.5707963267948966 + walk / std::max(1.0, r); return put(right - r + r * std::cos(a), top + r + r * std::sin(a)); }
+    walk -= arc;
+    if (walk <= straight_y) return put(right, top + r + walk);
+    walk -= straight_y;
+    if (walk <= arc) { const double a = walk / std::max(1.0, r); return put(right - r + r * std::cos(a), bottom - r + r * std::sin(a)); }
+    walk -= arc;
+    if (walk <= straight_x) return put(right - r - walk, bottom);
+    walk -= straight_x;
+    if (walk <= arc) { const double a = 1.5707963267948966 + walk / std::max(1.0, r); return put(left + r + r * std::cos(a), bottom - r + r * std::sin(a)); }
+    walk -= arc;
+    if (walk <= straight_y) return put(left, bottom - r - walk);
+    walk -= straight_y;
+    if (walk <= arc) { const double a = 3.1415926535897932 + walk / std::max(1.0, r); return put(left + r + r * std::cos(a), top + r + r * std::sin(a)); }
+    put(left + r, top);
+}
+// candidate_popup.cpp 里的 runner()（巡边），只把 fill() 换成记录。
+std::vector<Fill> runner(long fl, long ft, long fr, long fb, long radius, int dpi, double t, const Glow& glow) {
+    std::vector<Fill> out;
+    if (t <= 0 || t >= 1) return out;
+    const long inset = std::max(1L, scale(4, dpi));
+    fl += inset; ft += inset; fr -= inset; fb -= inset;
+    const double r = std::max(0.0, double(radius));
+    const double perimeter = 2 * std::max(0.0, double(fr - fl) - 2 * r) + 2 * std::max(0.0, double(fb - ft) - 2 * r)
+        + 2 * 3.1415926535897932 * r;
+    if (perimeter < 24) return out;
+    const double head = std::fmod(t * perimeter, perimeter);
+    const double fade = std::sin(t * 3.141592653589793);
+    const double tail = std::max(24.0, double(scale(340, dpi)));
+    const long step = std::max(1L, scale(2, dpi));
+    const long core = std::max(1L, scale(2, dpi));
+    for (double back = 0; back < tail; back += step) {
+        double s_pos = head - back;
+        if (s_pos < 0) s_pos += perimeter;
+        const double k = 1.0 - back / tail;
+        const double a = fade * k * k * k;
+        if (a < 0.02) continue;
+        long x, y;
+        border_point(fl, ft, fr, fb, radius, s_pos, x, y);
+        const Rgb color = mix(glow.deep, mix(glow.a, glow.hot, k), a);
+        const long size = core + (k > 0.85 ? std::max(1L, scale(1, dpi)) : 0);
+        out.push_back({x - size / 2, y - size / 2, x - size / 2 + size, y - size / 2 + size, color});
+    }
+    long x, y;
+    border_point(fl, ft, fr, fb, radius, head, x, y);
+    for (int i = 2; i >= 0; --i) {
+        const long halo = std::max(2L, scale(4 + i * 3, dpi));
+        out.push_back({x - halo / 2, y - halo / 2, x - halo / 2 + halo, y - halo / 2 + halo,
+            mix(glow.deep, mix(glow.a, glow.hot, 0.75), fade * (0.16 + 0.12 * (2 - i)))});
+    }
+    const long dot = std::max(2L, scale(3, dpi));
+    out.push_back({x - dot / 2, y - dot / 2, x - dot / 2 + dot, y - dot / 2 + dot, mix(glow.deep, glow.hot, fade)});
+    return out;
+}
+struct Ring {
+    long left, top, right, bottom, diameter, width;
+    Rgb color;
+};
+// paint_arrows() 里 arrow_glow 那段：box 是箭头按钮（像素），press < 0 表示没在按。
+std::vector<Ring> arrow_glow(const long box[4], int dpi, bool hovered, double press, const Glow& glow) {
+    std::vector<Ring> out;
+    const bool pressing = press >= 0;
+    if (!(hovered || pressing)) return out;
+    const long radius = scale(10, dpi), px = std::max(1L, scale(1, dpi));
+    out.push_back({box[0] - px, box[1] - px, box[2] + px, box[3] + px, radius + px, px,
+        mix(glow.a, glow.hot, hovered ? 0.30 : 0.0)});
+    if (pressing) {
+        const long grow = std::lround(scale(8, dpi) * press);
+        out.push_back({box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow, radius + grow,
+            std::max(1L, scale(2, dpi) - static_cast<long>(press * px)), mix(glow.hot, glow.c, press)});
+    }
+    return out;
+}
+}  // namespace legacy
+
+// 新旧逐矩形比：位置、大小、颜色都要一样。
+template <class Calls>
+bool same_fills(const std::vector<legacy::Fill>& old, const Calls& calls, const char* what) {
+    bool same = old.size() == calls.size();
+    for (size_t k = 0; same && k < old.size(); ++k) {
+        const auto& o = old[k];
+        const auto& n = calls[k];
+        same = n.op == "rect" && n.rect.left == o.left && n.rect.top == o.top && n.rect.right == o.right
+            && n.rect.bottom == o.bottom && n.color.r == o.color.r && n.color.g == o.color.g && n.color.b == o.color.b;
+        if (!same)
+            std::printf("  %s #%zu: old %ld,%ld,%ld,%ld (%d,%d,%d) new %ld,%ld,%ld,%ld (%d,%d,%d)\n", what, k, o.left, o.top,
+                o.right, o.bottom, o.color.r, o.color.g, o.color.b, n.rect.left, n.rect.top, n.rect.right, n.rect.bottom,
+                n.color.r, n.color.g, n.color.b);
+    }
+    if (old.size() != calls.size()) std::printf("  %s: old %zu fills, new %zu\n", what, old.size(), calls.size());
+    return same;
+}
+
+void test_legacy_patrol() {
+    std::printf("legacy patrol\n");
+    const legacy::Glow glow{{2, 8, 5}, {0x45, 0xE8, 0x8F}, {0x56, 0xD8, 0xFF}, {0xFF, 0xAE, 0x4D}, {0xF4, 0xFF, 0xE9}};
+    auto doc = parse_json(R"({"glow_deep": "#020805", "glow_a": "#45E88F", "glow_b": "#56D8FF", "glow_c": "#FFAE4D",
+        "glow_hot": "#F4FFE9", "presets": [{"name": "patrol", "radius": 8}]})");
+    CHECK(doc.ok);
+    for (const int dpi : {96, 120, 144, 192}) {
+        const double s = dpi / 96.0;
+        const long fl = 7, ft = 5, fw = 661, fh = 187;
+        for (const double t : {0.03, 0.2, 0.37, 0.55, 0.71, 0.9, 0.98}) {
+            Runtime runtime;
+            const auto report = runtime.load(doc.value);
+            for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+            Painter painter;
+            const auto painted = painter.load(runtime, doc.value);
+            for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+            Layout layout;
+            layout.panel = {0, 0, fw / s, fh / s};
+            layout.dpi = s;
+            runtime.set_layout(layout);
+            runtime.dispatch({EventKind::open}, 1);
+            Event key{EventKind::key};
+            key.count = 1;
+            runtime.dispatch(key, 2);
+            runtime.advance(2 + t * 1.2);
+            Recording canvas;
+            painter.paint(runtime, Layer::glow, canvas, s, fl, ft);
+            const auto old = legacy::runner(fl, ft, fl + fw, ft + fh, legacy::scale(8, dpi), dpi, t, glow);
+            char what[64];
+            std::snprintf(what, sizeof(what), "patrol dpi %d t %.2f", dpi, t);
+            CHECK(same_fills(old, canvas.calls, what));
+        }
+    }
+}
+
+void test_legacy_arrow_glow() {
+    std::printf("legacy arrow_glow\n");
+    const legacy::Glow glow{{2, 8, 5}, {0x45, 0xE8, 0x8F}, {0x56, 0xD8, 0xFF}, {0xFF, 0xAE, 0x4D}, {0xF4, 0xFF, 0xE9}};
+    auto doc = parse_json(R"({"glow_deep": "#020805", "glow_a": "#45E88F", "glow_b": "#56D8FF", "glow_c": "#FFAE4D",
+        "glow_hot": "#F4FFE9", "presets": ["arrow_glow"]})");
+    CHECK(doc.ok);
+    for (const int dpi : {96, 144, 192}) {
+        const double s = dpi / 96.0;
+        const long prev[4]{560, 70, 560 + 2 * legacy::scale(14, dpi), 70 + 2 * legacy::scale(14, dpi)};
+        const long next[4]{prev[2] + 4, 70, prev[2] + 4 + 2 * legacy::scale(14, dpi), prev[3]};
+        // (悬停方向, 按下方向, 按下进度)
+        struct Case {
+            int hover, press;
+            double t;
+        };
+        for (const Case c : {Case{-1, 0, 0}, Case{1, 0, 0}, Case{0, 1, 0.1}, Case{1, 1, 0.1}, Case{1, 1, 0.47}, Case{1, 1, 0.53},
+                 Case{-1, -1, 0.93}, Case{0, -1, 0.6}}) {
+            Runtime runtime;
+            runtime.load(doc.value);
+            Painter painter;
+            const auto painted = painter.load(runtime, doc.value);
+            for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+            Layout layout;
+            layout.panel = {0, 0, 700 / s, 120 / s};
+            layout.dpi = s;
+            layout.has_arrows = true;
+            const auto pt = [&](const long b[4]) { return Rect{b[0] / s, b[1] / s, (b[2] - b[0]) / s, (b[3] - b[1]) / s}; };
+            layout.arrow_prev = pt(prev);
+            layout.arrow_next = pt(next);
+            layout.arrow_hover = c.hover;
+            runtime.set_layout(layout);
+            runtime.dispatch({EventKind::open}, 1);
+            if (c.press) {
+                Event press{EventKind::arrow_press};
+                press.direction = c.press;
+                runtime.dispatch(press, 2);
+                Event hover{EventKind::hover};   // 之后的事件不能改写按下那一刻的方向
+                runtime.dispatch(hover, 2.01);
+            }
+            runtime.advance(2 + c.t * 0.18);
+            Recording canvas;
+            painter.paint(runtime, Layer::front, canvas, s, 0, 0);
+            std::vector<legacy::Ring> old;
+            for (const int direction : {-1, 1}) {
+                const auto part = legacy::arrow_glow(direction < 0 ? prev : next, dpi, c.hover == direction,
+                    c.press == direction ? c.t : -1, glow);
+                old.insert(old.end(), part.begin(), part.end());
+            }
+            // 旧代码按「箭头」分组画，新的按积木顺序画；两个箭头互不重叠，按位置排序后逐个比。
+            const auto key = [](long l, long t, long d) { return std::tuple(l, t, d); };
+            std::sort(old.begin(), old.end(), [&](const auto& a, const auto& b) { return key(a.left, a.top, a.diameter) < key(b.left, b.top, b.diameter); });
+            auto calls = canvas.calls;
+            std::sort(calls.begin(), calls.end(), [&](const auto& a, const auto& b) { return key(a.rect.left, a.rect.top, a.radius) < key(b.rect.left, b.rect.top, b.radius); });
+            bool same = old.size() == calls.size();
+            for (size_t k = 0; same && k < old.size(); ++k) {
+                const auto& o = old[k];
+                const auto& n = calls[k];
+                same = n.op == "ring" && n.rect.left == o.left && n.rect.top == o.top && n.rect.right == o.right
+                    && n.rect.bottom == o.bottom && n.radius == o.diameter && n.width == o.width
+                    && n.color.r == o.color.r && n.color.g == o.color.g && n.color.b == o.color.b;
+                if (!same)
+                    std::printf("  dpi %d case %d/%d/%.2f #%zu: old %ld,%ld,%ld,%ld d%ld w%ld (%d,%d,%d) new %ld,%ld,%ld,%ld d%ld w%ld (%d,%d,%d)\n",
+                        dpi, c.hover, c.press, c.t, k, o.left, o.top, o.right, o.bottom, o.diameter, o.width, o.color.r,
+                        o.color.g, o.color.b, n.rect.left, n.rect.top, n.rect.right, n.rect.bottom, n.radius, n.width,
+                        n.color.r, n.color.g, n.color.b);
+            }
+            if (old.size() != calls.size())
+                std::printf("  dpi %d case %d/%d/%.2f: old %zu rings, new %zu\n", dpi, c.hover, c.press, c.t, old.size(), calls.size());
+            CHECK(same);
+        }
+    }
+}
+
+void test_group() {
+    std::printf("group\n");
+    auto doc = parse_json(R"json({ "effects": [
+      { "type": "group", "id": "dots", "on": "key", "duration": 1, "layer": "glow", "repeat": 3,
+        "delay": "i * 0.2", "when": "p < 0.9",
+        "effects": [
+          { "type": "shape", "id": "box", "x": "10 + i * 20", "y": 5, "w": 4, "h": "group.n", "color": "#FF0000",
+            "opacity": 0.5 },
+          { "type": "particles", "id": "pair", "count": 2, "x": "100 + group.i * 10 + i", "y": "rand(1) * 0", "color": "#00FF00",
+            "when": "group.i != 1" },
+          { "type": "group", "effects": [] } ] },
+      { "type": "group", "repeat": 1000, "effects": [ { "type": "shape", "id": "lone", "on": "open", "static": true,
+        "x": 0, "y": 0, "w": 1, "h": 1, "color": "#0000FF", "layer": "front" } ] }
+    ] })json");
+    CHECK(doc.ok);
+    Runtime runtime;
+    const auto report = runtime.load(doc.value);
+    for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+    CHECK(report.effects == 6 + 64);   // 3 份 × 2 个子积木；repeat 夹到 64
+    CHECK(runtime.effects().size() > 2 && runtime.effects()[0].id == "dots/box" && runtime.effects()[2].copy == 1);
+    CHECK(near(runtime.effects()[2].delay, 0.2) && near(runtime.effects()[4].delay, 0.4));
+    Painter painter;
+    const auto painted = painter.load(runtime, doc.value);
+    for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+    Layout layout;
+    layout.panel = {0, 0, 300, 100};
+    layout.dpi = 1;
+    runtime.set_layout(layout);
+    runtime.dispatch({EventKind::open}, 1);
+    Event key{EventKind::key};
+    key.count = 1;
+    runtime.dispatch(key, 2);
+    runtime.advance(2.3);   // 份 0、1 已开始，份 2 还在 delay 里
+    Recording canvas;
+    painter.paint(runtime, Layer::glow, canvas, 1, 0, 0);
+    // 份 0：box(10) + pair(100, 101)；份 1：box(30)，pair 被 when 挡掉
+    std::vector<long> lefts;
+    for (const auto& call : canvas.calls) lefts.push_back(call.rect.left);
+    CHECK((lefts == std::vector<long>{10, 100, 101, 30}));
+    CHECK(!canvas.calls.empty() && canvas.calls[0].rect.bottom == 8 && canvas.calls[0].color.a == 128);
+    runtime.advance(2.5);
+    Recording later;
+    painter.paint(runtime, Layer::glow, later, 1, 0, 0);
+    CHECK(later.calls.size() == 7);   // 三份都在画：3 个 box + 份 0、2 的 pair（各 2 个粒子）
+    // 组里同一份的积木共用种子
+    const Instance* a = nullptr;
+    const Instance* b = nullptr;
+    for (const auto& instance : runtime.instances()) {
+        if (instance.effect->id == "dots/box" && instance.effect->copy == 0) a = &instance;
+        if (instance.effect->id == "dots/pair" && instance.effect->copy == 0) b = &instance;
+    }
+    CHECK(a && b && a->seed == b->seed);
+}
+
 void test_presets() {
     std::printf("presets\n");
     std::string error;
@@ -695,6 +978,9 @@ int main(int argc, char** argv) {
     test_json();
     test_runtime();
     test_presets();
+    test_legacy_patrol();
+    test_group();
+    test_legacy_arrow_glow();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

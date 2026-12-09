@@ -49,6 +49,7 @@ struct Layout {
     double caret_x = 0, caret_y = 0;
     bool has_focused = false, has_hovered = false, has_arrows = false;
     bool glow_panel = false;   // 发光面板（§9.3 glow 合成）：老预设靠它区分要不要画
+    double arrow_hover = 0;    // 鼠标停在哪个翻页箭头上：-1 上一页、1 下一页、0 都没有（翻不了的那边不算）
     double count = 0;   // 本页候选数
     double page = 0;    // 第几页（从 0 开始）
     double focus = 0;   // 聚焦的候选下标
@@ -73,6 +74,9 @@ struct Effect {
     std::string type;          // shape / particles / trace / image / text_fx / filter / group / set / scene / clip / native
     std::string id;
     size_t index = 0;          // 在 effects 里的位置（日志、种子用）
+    // group 展开出来的积木：第几组的第几份（§10.7）。不在组里时 group = -1。
+    long group = -1;
+    double copy = 0, copies = 1;
     EventKind on = EventKind::open;
     std::vector<EventKind> also;   // "on": ["key", "backspace"] 时其余的事件
     bool persistent = false;   // 没写 on：打开时开始、常驻
@@ -114,6 +118,7 @@ struct Instance {
     double t = 0, p = 0;         // 最近一次 advance() 算出的局部时间、进度
     double clock = 0;            // 这个实例看到的全局时钟（常驻效果空闲冻结时停在冻结那一刻）
     bool started = false;        // delay 已过
+    double event[11]{};          // 触发它的那个事件的 event.* 参数（之后的事件不会改写）
 };
 
 struct LoadReport {
@@ -162,7 +167,7 @@ public:
     // 槽位数组（画布层在逐粒子求值前写 i / u / x / y 等）。
     Value* slots() { return slots_.data(); }
     struct Slots {
-        std::uint16_t t, p, now, i, n, u, x, y, dpi, motion;
+        std::uint16_t t, p, now, i, n, u, x, y, dpi, motion, group_i, group_n;
     };
     const Slots& slot_of() const { return slot_; }
     // 编译一条属于某个积木的表达式（画布层在后续阶段解析专属字段时用）。
@@ -195,7 +200,7 @@ private:
     std::vector<std::pair<Rect Layout::*, Anchor>> anchors_;
     std::uint16_t glow_panel_ = 0;
     std::uint16_t caret_x_ = 0, caret_y_ = 0, has_focused_ = 0, has_hovered_ = 0, count_ = 0, page_ = 0,
-        focus_ = 0;
+        focus_ = 0, has_arrows_ = 0, arrow_hover_ = 0;
     std::uint16_t event_slots_[11]{};
     Layout layout_{}, prev_{};
     bool has_layout_ = false;

@@ -145,7 +145,7 @@ enum Fn : std::uint16_t {
     fn_atan2, fn_pow, fn_mod, fn_step,
     fn_min, fn_max, fn_clamp, fn_lerp, fn_smoothstep,
     fn_noise, fn_rand, fn_pick,
-    fn_mix, fn_alpha, fn_rgb, fn_hsv, fn_sample, fn_text, fn_luma, fn_channel,
+    fn_mix, fn_alpha, fn_rgb, fn_hsv, fn_sample, fn_text, fn_luma, fn_channel, fn_snap,
 };
 
 struct FnInfo {
@@ -167,6 +167,7 @@ constexpr FnInfo functions[]{
     {"mix", fn_mix, 3, 3, true}, {"alpha", fn_alpha, 2, 2, true}, {"rgb", fn_rgb, 3, 4, true},
     {"hsv", fn_hsv, 3, 4, true}, {"sample", fn_sample, 2, 2, false}, {"text", fn_text, 2, 2, true},
     {"luma", fn_luma, 1, 1, true}, {"channel", fn_channel, 2, 2, true},
+    {"snap", fn_snap, 1, 1, true},
 };
 
 const FnInfo* find_function(std::string_view name) {
@@ -308,6 +309,11 @@ Value call(Fn fn, std::uint8_t argc, const Value* x, const Frame* frame) {
     case fn_channel: {
         const int k = static_cast<int>(safe_mod(std::floor(n(1)), 4));
         return Value::number(x[0].v[std::clamp(k, 0, 3)]);
+    }
+    case fn_snap: {   // 每个通道取整到 8 位（和旧 GDI 代码里逐步 lround 的 mix 对齐）
+        Value out = x[0];
+        for (double& v : out.v) v = std::round(clamp01(v) * 255.0) / 255.0;
+        return out;
     }
     }
     return {};
@@ -904,6 +910,10 @@ private:
             break;
         case fn_channel:
             ok = want(0, Type::color) && want(1, Type::number);
+            break;
+        case fn_snap:
+            ok = want(0, Type::color);
+            result = Type::color;
             break;
         default:
             for (size_t k = 0; k < args.size(); ++k) ok = ok && want(k, Type::number);

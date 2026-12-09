@@ -77,6 +77,10 @@ public:
             Field when, x, y, w, h, color;
         };
         std::vector<Part> parts;
+        // particles 的 along：沿锚点矩形（内缩 inset、圆角半径 corner）的路径，s 是弧长（点）。
+        std::string along;
+        Field path_inset, path_corner, path_s;
+        std::uint16_t path_length = 0, path_x = 0, path_y = 0;
         Field x2, y2;                  // line
         Field frame, speed, scale;     // clip
         std::vector<std::pair<std::uint16_t, Program>> lets;   // 逐粒子局部量（按顺序）

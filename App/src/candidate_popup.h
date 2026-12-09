@@ -203,7 +203,7 @@ private:
     // 熔线与压印的时间窗口：只在打字后的一小段里跑计时器，静止时不占 CPU。
     ULONGLONG flow_start_{}, flow_until_{};
     ULONGLONG press_start_{}, press_until_{};
-    ULONGLONG patrol_start_{}, patrol_until_{}, seal_start_{}, seal_until_{};
+    ULONGLONG seal_start_{}, seal_until_{};
     // 赛博后期（glitch 模块）：信号撕裂只在敲键后两百来毫秒里跑。
     ULONGLONG glitch_start_{}, glitch_until_{};
     // 乱码解码（decode 模块）：候选先以自己的乱码出现，再逐字解出。

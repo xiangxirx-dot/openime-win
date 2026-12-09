@@ -16,6 +16,51 @@ Color to_color(const Value& value) {
 namespace {
 constexpr const char* rect_fields[]{"x", "y", "w", "h"};
 
+// 圆角矩形路径，像素坐标。从上沿中段左端（左上圆角结束处）顺时针走。
+// 取点按 int 截断，和旧 border_point() 一致。
+struct RoundPath {
+    double left = 0, top = 0, right = 0, bottom = 0, r = 0;
+    double straight_x() const { return std::max(0.0, right - left - 2 * r); }
+    double straight_y() const { return std::max(0.0, bottom - top - 2 * r); }
+    double arc() const { return 1.5707963267948966 * r; }
+    double length() const { return 2 * straight_x() + 2 * straight_y() + 4 * arc(); }
+    void point(double walk, long& x, long& y) const {
+        const auto put = [&](double px, double py) {
+            x = static_cast<long>(px);
+            y = static_cast<long>(py);
+        };
+        const double sx = straight_x(), sy = straight_y(), a = arc(), turn = std::max(1.0, r);
+        if (walk <= sx) return put(left + r + walk, top);
+        walk -= sx;
+        if (walk <= a) {
+            const double angle = -1.5707963267948966 + walk / turn;
+            return put(right - r + r * std::cos(angle), top + r + r * std::sin(angle));
+        }
+        walk -= a;
+        if (walk <= sy) return put(right, top + r + walk);
+        walk -= sy;
+        if (walk <= a) {
+            const double angle = walk / turn;
+            return put(right - r + r * std::cos(angle), bottom - r + r * std::sin(angle));
+        }
+        walk -= a;
+        if (walk <= sx) return put(right - r - walk, bottom);
+        walk -= sx;
+        if (walk <= a) {
+            const double angle = 1.5707963267948966 + walk / turn;
+            return put(left + r + r * std::cos(angle), bottom - r + r * std::sin(angle));
+        }
+        walk -= a;
+        if (walk <= sy) return put(left, bottom - r - walk);
+        walk -= sy;
+        if (walk <= a) {
+            const double angle = 3.1415926535897932 + walk / turn;
+            return put(left + r + r * std::cos(angle), top + r + r * std::sin(angle));
+        }
+        put(left + r, top);
+    }
+};
+
 bool known_shape(const std::string& kind) {
     return kind == "rect" || kind == "round_rect" || kind == "ring" || kind == "ellipse" || kind == "ellipse_ring"
         || kind == "line";
@@ -95,6 +140,18 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             field("width", plan.width, Type::number, "1");
             field("color", plan.color, Type::color, nullptr);
         } else if (effect.type == "particles") {
+            const Json& along = item["along"];
+            if (along.is_object()) {
+                plan.along = along["around"].is_string() ? along["around"].string() : "panel";
+                if (!plan.scope.find(plan.along + ".x")) fail("没有锚点 " + plan.along);
+                field("inset", plan.path_inset, Type::number, "0", &along);
+                field("corner", plan.path_corner, Type::number, "0", &along);
+                plan.path_length = plan.scope.variable("path.length");
+                plan.path_x = plan.scope.variable("path.x");
+                plan.path_y = plan.scope.variable("path.y");
+            } else if (!along.is_null()) {
+                fail("along 应该是对象");
+            }
             // let：按顺序编译，每个名字成为后面字段可用的变量。
             for (const auto& [let_name, source] : item["let"].members()) {
                 if (!source.is_string() && !source.is_number()) {
@@ -114,8 +171,9 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             plan.kind = item["dot"].is_string() ? item["dot"].string() : "square";
             if (plan.kind != "square" && plan.kind != "circle") fail("dot 只能是 square 或 circle");
             field("count", plan.count, Type::number, nullptr);
-            field("x", plan.x, Type::number, nullptr);
-            field("y", plan.y, Type::number, nullptr);
+            if (!plan.along.empty()) field("s", plan.path_s, Type::number, "0", &along);
+            field("x", plan.x, Type::number, plan.along.empty() ? nullptr : "path.x");
+            field("y", plan.y, Type::number, plan.along.empty() ? nullptr : "path.y");
             field("size", plan.size, Type::number, "1");
             field("alpha", plan.alpha, Type::number, "1");
             field("color", plan.color, Type::color, nullptr);
@@ -208,6 +266,21 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
             value.v[3] = std::clamp(value.v[3] * alpha, 0.0, 1.0);
             return to_color(value);
         };
+        // along 的路径：每个实例每帧算一次（锚点、inset、corner 都是实例级的量）。
+        RoundPath path;
+        if (!plan.along.empty()) {
+            const auto get = [&](const char* suffix) {
+                const auto* entry = plan.scope.find(plan.along + suffix);
+                return entry ? slots_[entry->slot].num() : 0.0;
+            };
+            const long inset = px(number(plan.path_inset));
+            path.left = double(left + px(get(".x")) + inset);
+            path.top = double(top + px(get(".y")) + inset);
+            path.right = double(left + px(get(".x")) + px(get(".w")) - inset);
+            path.bottom = double(top + px(get(".y")) + px(get(".h")) - inset);
+            path.r = double(std::max(0L, px(number(plan.path_corner))));
+            slots_[plan.path_length] = Value::number(path.length() / s);
+        }
         // 锚点矩形（像素，已加面板偏移）。
         const auto anchor_rect = [&]() {
             const auto get = [&](const char* suffix) {
@@ -259,6 +332,15 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                 slots_[slot.i] = Value::number(i);
                 frame.index = i;
                 for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+                if (!plan.along.empty()) {
+                    const double total = path.length();
+                    double walk = number(plan.path_s) * s;
+                    if (total > 0) walk -= std::floor(walk / total) * total;
+                    long px_x = 0, px_y = 0;
+                    path.point(walk, px_x, px_y);
+                    slots_[plan.path_x] = Value::number(double(px_x - left) / s);
+                    slots_[plan.path_y] = Value::number(double(px_y - top) / s);
+                }
                 const double alpha = std::clamp(number(plan.alpha, 1), 0.0, 1.0) * opacity;
                 if (alpha <= 0.03) continue;
                 const long size = px(number(plan.size, 1));

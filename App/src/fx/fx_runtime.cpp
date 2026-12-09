@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <iterator>
 #include <limits>
 
@@ -86,6 +87,8 @@ void Runtime::declare_scope(const Json& skin) {
     slot_.p = scope_.variable("p");
     slot_.now = scope_.variable("now");
     slot_.motion = scope_.variable("motion");   // 1 = 正常，0 = 系统要求减少动态效果
+    slot_.group_i = scope_.variable("group.i");   // group 展开的份号 / 份数（§10.7）
+    slot_.group_n = scope_.variable("group.n");
     slot_.i = scope_.variable("i");
     slot_.n = scope_.variable("n");
     slot_.u = scope_.variable("u");
@@ -114,6 +117,8 @@ void Runtime::declare_scope(const Json& skin) {
     caret_y_ = scope_.variable("caret.y");
     has_focused_ = scope_.variable("has_focused");
     has_hovered_ = scope_.variable("has_hovered");
+    has_arrows_ = scope_.variable("has_arrows");
+    arrow_hover_ = scope_.variable("arrow.hover");
     count_ = scope_.variable("count");
     page_ = scope_.variable("page");
     focus_ = scope_.variable("focus");
@@ -228,10 +233,88 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
     for (const auto& group : expanded)
         for (const auto& item : (group.is_array() ? group : group["effects"]).items()) list.push_back(&item);
 
+    // group（§10.7）：加载时展开成普通积木。组上的 on / duration / retrigger / layer / priority / until_idle /
+    // static 传给没写这些的子积木；when 与子积木的 when 取「且」，opacity 相乘；delay 是 i（份号）的表达式，
+    // 每份算一次加到子积木自己的 delay 上。组里的表达式用 group.i / group.n 拿份号，形状积木里 i 也是份号。
+    // 组不能嵌套（子积木里的 group 跳过）。
+    std::deque<Json> unpacked;
+    std::vector<std::pair<long, std::pair<double, double>>> copy_of;   // 与 list 对应：组号、份号、份数
+    {
+        std::vector<const Json*> flat;
+        long groups = 0;
+        for (const Json* item : list) {
+            if (!(item->is_object() && (*item)["type"].string() == "group")) {
+                flat.push_back(item);
+                copy_of.push_back({-1, {0, 1}});
+                continue;
+            }
+            const Json& group = *item;
+            const long copies = std::clamp(static_cast<long>(group["repeat"].number(1)), 1L, 64L);
+            const long id = groups++;
+            std::optional<Program> delay;
+            if (group["delay"].is_string()) {
+                Scope local;
+                local.constant("i", Value::number(0));
+                local.constant("n", Value::number(double(copies)));
+                auto compiled = compile(group["delay"].string(), local);
+                if (compiled.ok && compiled.program.type() == Type::number) delay = std::move(compiled.program);
+                else log("group " + group["id"].string() + " 的 delay 不是 i 的数字表达式，按 0 处理");
+            }
+            const auto text_of = [](const Json& value) {
+                if (value.is_string()) return value.string();
+                char buffer[32];
+                std::snprintf(buffer, sizeof(buffer), "%.17g", value.number());
+                return std::string(buffer);
+            };
+            for (long copy = 0; copy < copies; ++copy) {
+                double offset = group["delay"].number(0);
+                if (delay) {
+                    // 份号是常量：把 i 换成这一份的号再求一次
+                    Scope local;
+                    local.constant("i", Value::number(double(copy)));
+                    local.constant("n", Value::number(double(copies)));
+                    auto compiled = compile(group["delay"].string(), local);
+                    if (compiled.ok) offset = compiled.program.number(Frame{});
+                }
+                for (const auto& child : group["effects"].items()) {
+                    if (!child.is_object() || child["type"].string() == "group") {
+                        log("group 里不能再放 group 或非对象，跳过一项");
+                        continue;
+                    }
+                    std::vector<std::pair<std::string, Json>> members = child.members();
+                    const auto set = [&](const std::string& key, Json value) {
+                        for (auto& [name, existing] : members)
+                            if (name == key) { existing = std::move(value); return; }
+                        members.emplace_back(key, std::move(value));
+                    };
+                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static"})
+                        if (group.has(key) && !child.has(key)) set(key, group[key]);
+                    for (const char* key : {"when", "opacity"}) {
+                        if (!group.has(key)) continue;
+                        if (!child.has(key)) { set(key, group[key]); continue; }
+                        const char* join = std::string_view(key) == "when" ? ") and (" : ") * (";
+                        set(key, Json::make_string("(" + text_of(group[key]) + join + text_of(child[key]) + ")"));
+                    }
+                    const double own = child["delay"].number(0);
+                    if (offset != 0 || own != 0) set("delay", Json::make_number(std::max(0.0, offset + own)));
+                    if (!group["id"].string().empty())
+                        set("id", Json::make_string(group["id"].string() + "/" + child["id"].string()));
+                    unpacked.push_back(Json::make_object(std::move(members)));
+                    flat.push_back(&unpacked.back());
+                    copy_of.push_back({id, {double(copy), double(copies)}});
+                }
+            }
+        }
+        list = std::move(flat);
+    }
+
     for (size_t k = 0; k < list.size(); ++k) {
         const Json& item = *list[k];
         Effect effect;
         effect.index = k;
+        effect.group = copy_of[k].first;
+        effect.copy = copy_of[k].second.first;
+        effect.copies = copy_of[k].second.second;
         const auto skip = [&](const std::string& why) {
             log(describe(effect) + "：" + why + "，跳过");
             ++report.skipped;
@@ -437,6 +520,8 @@ void Runtime::write_layout() {
     put(caret_y_, layout_.caret_y);
     put(has_focused_, layout_.has_focused ? 1 : 0);
     put(has_hovered_, layout_.has_hovered ? 1 : 0);
+    put(has_arrows_, layout_.has_arrows ? 1 : 0);
+    put(arrow_hover_, layout_.arrow_hover);
     put(count_, layout_.count);
     put(page_, layout_.page);
     put(focus_, layout_.focus);
@@ -547,8 +632,13 @@ void Runtime::trigger(const Effect& effect, double now) {
     instance.effect = &effect;
     instance.start = now + effect.delay;
     instance.trigger = ++triggers_[index];
-    instance.seed = hash32(seed_ ^ (static_cast<std::uint32_t>(index) * 0x9e3779b1u));
+    // 同一组同一份的积木共用种子（rand 一致，便于拼出一个整体）
+    const std::uint32_t key = effect.group >= 0
+        ? 0x40000000u + static_cast<std::uint32_t>(effect.group) * 64u + static_cast<std::uint32_t>(effect.copy)
+        : static_cast<std::uint32_t>(index);
+    instance.seed = hash32(seed_ ^ (key * 0x9e3779b1u));
     instance.clock = now;
+    for (size_t k = 0; k < std::size(instance.event); ++k) instance.event[k] = slots_[event_slots_[k]].num();
     instances_.push_back(instance);
 }
 
@@ -681,7 +771,10 @@ Frame Runtime::frame_for(const Instance& instance, std::uint32_t index) {
     slots_[slot_.p] = Value::number(instance.p);
     slots_[slot_.now] = Value::number(instance.clock - (epoch_ < 0 ? 0 : epoch_));
     slots_[slot_.motion] = Value::number(reduced_motion_ ? 0 : 1);
-    slots_[slot_.i] = Value::number(index);
+    for (size_t k = 0; k < std::size(instance.event); ++k) slots_[event_slots_[k]] = Value::number(instance.event[k]);
+    slots_[slot_.i] = Value::number(index ? index : instance.effect->copy);
+    slots_[slot_.group_i] = Value::number(instance.effect->copy);
+    slots_[slot_.group_n] = Value::number(instance.effect->copies);
     Frame frame;
     frame.slots = slots_.data();
     frame.seed = instance.seed;
