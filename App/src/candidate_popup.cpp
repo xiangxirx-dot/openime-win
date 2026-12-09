@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "candidate_popup.h"
 #include "gpu_stars.h"
+#include "fx/fx_paint.h"
+#include "fx/fx_presets.h"
 #include <cstdio>
 #include <filesystem>
 
@@ -761,39 +763,6 @@ COLORREF mix(COLORREF from, COLORREF to, double progress) {
         std::lround(GetBValue(from) + (GetBValue(to) - GetBValue(from)) * progress));
 }
 
-void stars(HDC dc, RECT rect, int count, int dpi, ULONGLONG now, bool animated, unsigned seed,
-    const SkinGlow& glow) {
-    // 老皮肤不写 glow_* 时仍然用原来的深蓝底 + 金银青三色，画面完全不变。
-    const COLORREF base = glow.custom ? glow.deep : RGB(22, 19, 48);
-    const COLORREF warm = glow.custom ? glow.hot : RGB(255, 224, 154);
-    const COLORREF middle = glow.custom ? glow.a : RGB(191, 151, 255);
-    const COLORREF cool = glow.custom ? glow.b : RGB(156, 218, 255);
-    unsigned random = seed;
-    const auto unit = [&] {
-        random = random * 1664525u + 1013904223u;
-        return static_cast<double>(random >> 8) / 16777216.0;
-    };
-    for (int i = 0; i < count; ++i) {
-        const int x = rect.left + static_cast<int>(unit() * (rect.right - rect.left));
-        const int y = rect.top + static_cast<int>(unit() * (rect.bottom - rect.top));
-        const double phase = unit() * 6.283;
-        const double period = 850 + 1050 * unit();
-        const double beat = animated ? 0.5 + 0.5 * std::sin(static_cast<double>(now % 100000) / period * 6.283 + phase)
-            : 0.48;
-        const double brightness = 0.17 + 0.41 * beat * beat;
-        const COLORREF tint = i % 5 == 0 ? warm : i % 3 == 0 ? middle : cool;
-        const COLORREF color = mix(base, tint, brightness);
-        const int dot = std::max(1, scale(i % 4 == 0 ? 2 : 1, dpi));
-        fill(dc, {x, y, x + dot, y + dot}, color);
-        if (i % 7 == 0 && beat > 0.62) {
-            const int arm = std::max(dot, scale(3, dpi));
-            const auto ray = mix(base, tint, brightness * 0.55);
-            fill(dc, {x - arm, y, x + arm + 1, y + 1}, ray);
-            fill(dc, {x, y - arm, x + 1, y + arm + 1}, ray);
-            fill(dc, {x, y, x + dot, y + dot}, tint);
-        }
-    }
-}
 
 void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, double phase, int density,
     const SkinGlow& glow) {
@@ -910,6 +879,10 @@ constexpr double reveal_sweep = 0.66;
 constexpr double reveal_feather = 1 - reveal_sweep;
 
 unsigned fresh_seed() {
+    // 对照截图用：OPENIME_SEED=n 让星点等随机布局每次都一样，新旧实现才能逐像素比。
+    char fixed[16]{};
+    if (GetEnvironmentVariableA("OPENIME_SEED", fixed, sizeof(fixed)) > 0)
+        return static_cast<unsigned>(std::strtoul(fixed, nullptr, 10));
     static std::atomic<unsigned> sequence{0};
     LARGE_INTEGER counter{};
     QueryPerformanceCounter(&counter);
@@ -1333,33 +1306,6 @@ void seam_flow(HDC dc, RECT frame, int seam, int dpi, double seconds, double str
     }
 }
 
-// ── 余烬：打字之后从底沿升起来的一层火星，飘一阵子自己就熄了。
-// 只在 last change 之后的 6 秒里活跃，所以静止时这个皮肤是完全不动的。
-void embers(HDC dc, RECT bounds, int dpi, ULONGLONG now, ULONGLONG until, unsigned seed, const SkinGlow& glow) {
-    if (until <= now) return;
-    const int width = static_cast<int>(bounds.right - bounds.left);
-    const int height = static_cast<int>(bounds.bottom - bounds.top);
-    if (width < 24 || height < 12) return;
-    const double strength = std::min(1.0, double(until - now) / 900.0);
-    for (int i = 0; i < 22; ++i) {
-        unsigned random = seed ^ (0x9e3779b9u * unsigned(i + 1));
-        const double column = random_unit(random);
-        const double speed = 0.50 + 0.80 * random_unit(random);
-        const double phase = random_unit(random);
-        const double life = std::fmod(phase + speed * (double(now) / 2600.0), 1.0);
-        const double sway = std::sin(double(now) / 520.0 + i * 1.7) * scale(7, dpi);
-        const int x = bounds.left + static_cast<int>(column * width + sway);
-        const int y = bounds.bottom - static_cast<int>(life * height * 0.92);
-        const double fade = std::sin(life * 3.141592653589793) * strength;
-        if (fade <= 0.03 || x <= bounds.left + 2 || x >= bounds.right - 4) continue;
-        const int dot = std::max(1, scale(i % 7 == 0 ? 2 : 1, dpi));
-        const double heat = std::clamp(0.28 + 0.72 * fade, 0.0, 1.0);
-        const COLORREF core = mix(glow.c, glow.hot, heat);
-        // 先铺一层很淡的光晕，再点上核心，火星才有"热"的体积。
-        fill(dc, {x - 1, y - 1, x + dot + 1, y + dot + 1}, mix(glow.deep, core, fade * 0.34));
-        fill(dc, {x, y, x + dot, y + dot}, mix(glow.deep, core, fade));
-    }
-}
 
 // ── 落款：右下角砸下一枚朱印。整块面板的"是谁做的"，也是上屏那一刻的句号。
 void seal_stamp(HDC dc, POINT corner, int dpi, double t, const SkinGlow& glow) {
@@ -1662,6 +1608,356 @@ void exit_particles(HDC dc, RECT panel, int dpi, double elapsed, unsigned seed, 
     }
     renderer.draw(dc, panel, particles);
 }
+}
+
+// ── 效果积木的宿主（App/src/fx，docs/皮肤效果引擎设计.md） ─────────────────────
+// Runtime 管事件和时间，Painter 管每种积木怎么画；这里提供 GDI 画布、转发输入事件、
+// 把候选框的排版换算成锚点。老皮肤的 press / embers 在这里换成同等效果的预设，
+// 对应的旧手写代码由 fx_uses() 关掉。
+
+namespace {
+// 不透明的直接走 GDI；半透明的先把形状变成区域当裁剪，再用一个 1×1 像素拉伸 AlphaBlend 上去。
+class GdiCanvas final : public openime::fx::Canvas {
+public:
+    GdiCanvas(HDC dc, const std::vector<HBITMAP>& images, const std::vector<SIZE>& sizes)
+        : dc_(dc), images_(images), sizes_(sizes) {}
+    ~GdiCanvas() override {
+        if (pixel_dc_) {
+            SelectObject(pixel_dc_, old_pixel_);
+            DeleteDC(pixel_dc_);
+        }
+        if (pixel_) DeleteObject(pixel_);
+    }
+    void fill_rect(const openime::fx::PixelRect& r, openime::fx::Color c) override {
+        const RECT rect{r.left, r.top, r.right, r.bottom};
+        if (c.a == 255) return fill(dc_, rect, RGB(c.r, c.g, c.b));
+        if (HRGN region = CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom)) blend(region, rect, c);
+    }
+    void fill_round_rect(const openime::fx::PixelRect& r, long radius, openime::fx::Color c) override {
+        const RECT rect{r.left, r.top, r.right, r.bottom};
+        if (c.a == 255) return round_box(dc_, rect, radius, RGB(c.r, c.g, c.b));
+        if (HRGN region = radius > 0 ? CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1, radius, radius)
+                                     : CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom))
+            blend(region, rect, c);
+    }
+    void stroke_round_rect(const openime::fx::PixelRect& r, long radius, long width, openime::fx::Color c) override {
+        const RECT rect{r.left, r.top, r.right, r.bottom};
+        if (c.a == 255) return ring(dc_, rect, radius, width, RGB(c.r, c.g, c.b));
+        if (rect.right - rect.left < 4 || rect.bottom - rect.top < 4) return;
+        HRGN outer = CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1, radius, radius);
+        HRGN inner = CreateRoundRectRgn(rect.left + width, rect.top + width, rect.right + 1 - width,
+            rect.bottom + 1 - width, std::max(0L, radius - width), std::max(0L, radius - width));
+        if (outer && inner && CombineRgn(outer, outer, inner, RGN_DIFF) != ERROR) {
+            blend(outer, rect, c);
+            outer = nullptr;
+        }
+        if (inner) DeleteObject(inner);
+        if (outer) DeleteObject(outer);
+    }
+    void fill_ellipse(const openime::fx::PixelRect& r, openime::fx::Color c) override {
+        const RECT rect{r.left, r.top, r.right, r.bottom};
+        if (HRGN region = CreateEllipticRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1)) {
+            if (c.a == 255) {
+                if (HBRUSH brush = CreateSolidBrush(RGB(c.r, c.g, c.b))) {
+                    FillRgn(dc_, region, brush);
+                    DeleteObject(brush);
+                }
+                DeleteObject(region);
+            } else {
+                blend(region, rect, c);
+            }
+        }
+    }
+    void stroke_ellipse(const openime::fx::PixelRect& r, long width, openime::fx::Color c) override {
+        const RECT rect{r.left, r.top, r.right, r.bottom};
+        HRGN outer = CreateEllipticRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1);
+        HRGN inner = CreateEllipticRgn(rect.left + width, rect.top + width, rect.right + 1 - width, rect.bottom + 1 - width);
+        if (outer && inner && CombineRgn(outer, outer, inner, RGN_DIFF) != ERROR) {
+            if (c.a == 255) {
+                if (HBRUSH brush = CreateSolidBrush(RGB(c.r, c.g, c.b))) {
+                    FillRgn(dc_, outer, brush);
+                    DeleteObject(brush);
+                }
+            } else {
+                blend(outer, rect, c);
+                outer = nullptr;
+            }
+        }
+        if (inner) DeleteObject(inner);
+        if (outer) DeleteObject(outer);
+    }
+    void line(long x0, long y0, long x1, long y1, long width, openime::fx::Color c) override {
+        if (c.a == 255) {
+            if (HPEN pen = CreatePen(PS_SOLID, static_cast<int>(width), RGB(c.r, c.g, c.b))) {
+                const auto old = SelectObject(dc_, pen);
+                MoveToEx(dc_, x0, y0, nullptr);
+                LineTo(dc_, x1, y1);
+                SelectObject(dc_, old);
+                DeleteObject(pen);
+            }
+            return;
+        }
+        HPEN pen = CreatePen(PS_SOLID, static_cast<int>(width), 0);
+        if (!pen) return;
+        const auto old = SelectObject(dc_, pen);
+        BeginPath(dc_);
+        MoveToEx(dc_, x0, y0, nullptr);
+        LineTo(dc_, x1, y1);
+        EndPath(dc_);
+        WidenPath(dc_);
+        HRGN region = PathToRegion(dc_);
+        SelectObject(dc_, old);
+        DeleteObject(pen);
+        RECT box{};
+        if (region && GetRgnBox(region, &box) != ERROR) blend(region, box, c);
+        else if (region) DeleteObject(region);
+    }
+    void draw_image(size_t asset, const openime::fx::PixelRect& src, const openime::fx::PixelRect& dst,
+        double opacity) override {
+        if (asset >= images_.size() || !images_[asset]) return;
+        HDC source = CreateCompatibleDC(dc_);
+        if (!source) return;
+        const auto old = SelectObject(source, images_[asset]);
+        AlphaBlend(dc_, dst.left, dst.top, dst.width(), dst.height(), source, src.left, src.top, src.width(),
+            src.height(), BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(std::lround(std::clamp(opacity, 0.0, 1.0) * 255)),
+                AC_SRC_ALPHA});
+        SelectObject(source, old);
+        DeleteDC(source);
+    }
+    bool image_size(size_t asset, long& width, long& height) override {
+        if (asset >= images_.size() || !images_[asset]) return false;
+        width = sizes_[asset].cx;
+        height = sizes_[asset].cy;
+        return true;
+    }
+    void push_clip(const openime::fx::PixelRect& r) override {
+        states_.push_back(SaveDC(dc_));
+        IntersectClipRect(dc_, r.left, r.top, r.right, r.bottom);
+    }
+    void pop_clip() override {
+        if (states_.empty()) return;
+        RestoreDC(dc_, states_.back());
+        states_.pop_back();
+    }
+
+private:
+    // 拿 region 当裁剪，铺一层半透明的颜色。region 由这里负责删除。
+    void blend(HRGN region, const RECT& bounds, openime::fx::Color c) {
+        if (!pixel_dc_) {
+            BITMAPINFO info{};
+            info.bmiHeader = {sizeof(BITMAPINFOHEADER), 1, 1, 1, 32, BI_RGB};
+            void* bits = nullptr;
+            pixel_ = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+            pixel_dc_ = pixel_ ? CreateCompatibleDC(dc_) : nullptr;
+            if (!pixel_dc_) {
+                DeleteObject(region);
+                return;
+            }
+            old_pixel_ = SelectObject(pixel_dc_, pixel_);
+            bits_ = static_cast<DWORD*>(bits);
+        }
+        *bits_ = (DWORD(255) << 24) | (DWORD(c.r) << 16) | (DWORD(c.g) << 8) | c.b;
+        GdiFlush();
+        const int state = SaveDC(dc_);
+        apply_clip(dc_, region);
+        DeleteObject(region);
+        AlphaBlend(dc_, bounds.left, bounds.top, std::max(1L, bounds.right - bounds.left + 1),
+            std::max(1L, bounds.bottom - bounds.top + 1), pixel_dc_, 0, 0, 1, 1,
+            BLENDFUNCTION{AC_SRC_OVER, 0, c.a, 0});
+        RestoreDC(dc_, state);
+    }
+
+    HDC dc_;
+    const std::vector<HBITMAP>& images_;
+    const std::vector<SIZE>& sizes_;
+    std::vector<int> states_;
+    HBITMAP pixel_{};
+    HDC pixel_dc_{};
+    HGDIOBJ old_pixel_{};
+    DWORD* bits_{};
+};
+
+double fx_seconds(ULONGLONG ms) { return double(ms) / 1000.0; }
+}  // namespace
+
+// 效果时钟。调试 / 对照截图：OPENIME_FX_AT=秒 —— 定格在最近一次事件之后这么多秒（绘制和停帧判断都用它）。
+static double fx_clock(const FxHost& host, ULONGLONG ms);
+
+struct FxHost {
+    openime::fx::Runtime runtime;
+    openime::fx::Painter painter;
+    std::vector<std::string> presets;   // 装了哪些内置预设（fx_uses 查）
+    std::vector<HBITMAP> images;
+    std::vector<SIZE> sizes;
+    bool active = false;
+    double last_event = 0;              // 秒；OPENIME_FX_AT 定格用
+    double freeze = -1;                 // OPENIME_FX_AT
+    // present() 把底板（线程池）和光层（本线程）同时画：两边的 fx_paint 都要改 Runtime 的槽位，
+    // 所以所有碰 Runtime / Painter 的地方都串行。每层的积木很少，锁的时间很短。
+    std::mutex lock;
+    ~FxHost() {
+        for (HBITMAP image : images)
+            if (image) DeleteObject(image);
+    }
+};
+
+static double fx_clock(const FxHost&, ULONGLONG ms) { return fx_seconds(ms); }
+
+void CandidatePopup::load_fx() {
+    fx_.reset();
+    // 对照截图用：OPENIME_FX_OFF=1 完全不装效果积木，所有模块走旧的手写实现。
+    char off[4]{};
+    if (GetEnvironmentVariableA("OPENIME_FX_OFF", off, sizeof(off)) > 0 && off[0] == '1') return;
+    auto host = std::make_shared<FxHost>();
+    char at[32]{};
+    if (GetEnvironmentVariableA("OPENIME_FX_AT", at, sizeof(at)) > 0) host->freeze = std::max(0.0, std::atof(at));
+    openime::fx::Json doc;
+    if (!skin_.fx_source.empty()) {
+        auto parsed = openime::fx::parse_json(skin_.fx_source);
+        if (parsed.ok) doc = std::move(parsed.value);
+    }
+    // 老模块 → 已迁移的预设（§15）。带参数的预设只在老皮肤上自动换算；v4 皮肤自己在 "presets" 里写。
+    using openime::fx::Json;
+    std::vector<std::string> plain;
+    std::vector<Json> legacy;
+    if (skin_.on("press")) plain.push_back("press.ring");
+    if (skin_.on("embers")) plain.push_back("embers");
+    if (!doc.is_object()) {
+        const auto hex = [](COLORREF c) {
+            char text[8];
+            std::snprintf(text, sizeof(text), "#%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c));
+            return Json::make_string(text);
+        };
+        if (const int count = skin_.amount("stars", skin_.sparkles)) {
+            // 老皮肤没写 glow_* 时星点用原来的深蓝底 + 金银青（预设的默认值）。
+            std::vector<std::pair<std::string, Json>> args{{"name", Json::make_string("stars")},
+                {"count", Json::make_number(count)}, {"orbit", Json::make_number(skin_.on("orbit") ? 1 : 0)}};
+            if (skin_.glow.custom) {
+                args.emplace_back("base", hex(skin_.glow.deep));
+                args.emplace_back("warm", hex(skin_.glow.hot));
+                args.emplace_back("middle", hex(skin_.glow.a));
+                args.emplace_back("cool", hex(skin_.glow.b));
+            }
+            legacy.push_back(Json::make_object(std::move(args)));
+            host->presets.push_back("stars");
+        }
+        // 老皮肤：主题辉光作为 glow_* 常量交给预设。
+        doc = Json::make_object({{"glow_deep", hex(skin_.glow.deep)}, {"glow_a", hex(skin_.glow.a)},
+            {"glow_b", hex(skin_.glow.b)}, {"glow_c", hex(skin_.glow.c)}, {"glow_hot", hex(skin_.glow.hot)},
+            {"presets", Json::make_array(std::move(legacy))}});
+    }
+    host->presets.insert(host->presets.end(), plain.begin(), plain.end());
+    host->runtime.load(doc, nullptr, {}, plain);
+    host->painter.load(host->runtime, doc);
+    if (host->runtime.effects().empty()) return;
+    if (!high_contrast()) {
+        for (const auto& [name, asset] : doc["assets"].members()) {
+            const std::string& data = asset.is_string() ? asset.string() : asset["png"].string();
+            SIZE size{};
+            host->images.push_back(decode_png(data, size));
+            host->sizes.push_back(size);
+        }
+    }
+    host->runtime.set_freeze(host->freeze);
+    host->active = true;
+    fx_ = std::move(host);
+}
+
+bool CandidatePopup::fx_uses(const char* preset) const {
+    if (!fx_) return false;
+    return std::find(fx_->presets.begin(), fx_->presets.end(), preset) != fx_->presets.end();
+}
+
+void CandidatePopup::fx_event(int kind, double a, double b) {
+    if (!fx_ || !fx_->active) return;
+    openime::fx::Event event;
+    event.kind = static_cast<openime::fx::EventKind>(kind);
+    switch (event.kind) {
+    case openime::fx::EventKind::key: event.count = a; break;
+    case openime::fx::EventKind::backspace: event.removed_len = a; break;
+    case openime::fx::EventKind::focus: event.from = a; event.to = b; break;
+    case openime::fx::EventKind::page:
+    case openime::fx::EventKind::arrow_press: event.direction = a; break;
+    case openime::fx::EventKind::hover:
+    case openime::fx::EventKind::unhover:
+    case openime::fx::EventKind::commit: event.index = a; event.word_len = b; break;
+    default: break;
+    }
+    {
+        const std::lock_guard<std::mutex> guard(fx_->lock);
+        fx_->runtime.set_reduced_motion(!effects_enabled_);
+        const double now = fx_seconds(frame_clock());
+        fx_->last_event = now;
+        fx_->runtime.dispatch(event, now);
+    }
+    fx_kick();
+}
+
+// 有动画就开计时器 2（和其它特效共用的那条节拍）；只在等空闲效果时，用一次性定时器 8 睡到那一刻。
+void CandidatePopup::fx_kick() {
+    if (!fx_ || !fx_->active || !window_) return;
+    double wait;
+    {
+        const std::lock_guard<std::mutex> guard(fx_->lock);
+        wait = fx_->runtime.next_frame(fx_clock(*fx_, frame_clock()));
+        if (fx_->freeze >= 0) wait = -1;   // 定格调试：时间不走，不用出帧
+    }
+    if (wait < 0) return;
+    if (wait <= openime::fx::frame_interval) {
+        pacer().start(window_, 2, kSlowFrameMs);
+    } else {
+        SetTimer(window_, 8, static_cast<UINT>(std::min(wait * 1000.0 + 1, 86400000.0)), nullptr);
+    }
+}
+
+bool CandidatePopup::fx_idle(ULONGLONG now) const {
+    if (!fx_ || !fx_->active) return true;
+    const std::lock_guard<std::mutex> guard(fx_->lock);
+    const double seconds = fx_clock(*fx_, now);
+    fx_->runtime.advance(seconds);
+    return fx_->freeze >= 0 || fx_->runtime.next_frame(seconds) != openime::fx::frame_interval;
+}
+
+void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) const {
+    if (!fx_ || !fx_->active || !effects_enabled_) return;
+    if (!fx_->painter.has_layer(static_cast<openime::fx::Layer>(layer))) return;
+    const std::lock_guard<std::mutex> guard(fx_->lock);
+    const double px = dpi_ ? dpi_ / 96.0 : 1.0;
+    const auto rect = [&](const RECT& r) {
+        return openime::fx::Rect{(r.left - frame.left) / px, (r.top - frame.top) / px, (r.right - r.left) / px,
+            (r.bottom - r.top) / px};
+    };
+    openime::fx::Layout layout;
+    layout.dpi = px;
+    layout.panel = rect(frame);
+    RECT inner = frame;
+    InflateRect(&inner, -1, -1);
+    layout.inner = rect(inner);
+    layout.code = rect(code_bounds_);
+    const int rule_y = code_bounds_.bottom + scale(skin_.gap, dpi_);
+    layout.seam = rect(RECT{frame.left + scale(skin_.padding, dpi_), rule_y, frame.right - scale(skin_.padding, dpi_), rule_y + 1});
+    layout.glow_panel = skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles);
+    layout.count = static_cast<double>(candidates_.size());
+    layout.page = static_cast<double>(page_);
+    layout.focus = static_cast<double>(focus_);
+    if (!candidates_.empty()) {
+        RECT row = candidates_.front().bounds;
+        for (const auto& choice : candidates_) UnionRect(&row, &row, &choice.bounds);
+        layout.row = rect(row);
+        layout.last = rect(candidates_.back().bounds);
+        if (focus_ < candidates_.size()) {
+            layout.focused = rect(candidates_[focus_].bounds);
+            layout.has_focused = true;
+        }
+        if (hover_ < candidates_.size()) {
+            layout.hovered = rect(candidates_[hover_].bounds);
+            layout.has_hovered = true;
+        }
+    }
+    fx_->runtime.set_layout(layout);
+    fx_->runtime.advance(fx_clock(*fx_, now));
+    GdiCanvas canvas(dc, fx_->images, fx_->sizes);
+    fx_->painter.paint(fx_->runtime, static_cast<openime::fx::Layer>(layer), canvas, px, frame.left, frame.top);
 }
 
 void CALLBACK CandidatePopup::warm_timer(HWND, UINT, UINT_PTR id, DWORD) {
@@ -2008,6 +2304,9 @@ void CandidatePopup::hide(bool animate) {
     sonar_code_length_ = 0;
     sonar_closing_ = false;
     flow_start_ = flow_until_ = press_start_ = press_until_ = 0;
+    fx_event(static_cast<int>(openime::fx::EventKind::close));
+    fx_code_length_ = 0;
+    if (window_) KillTimer(window_, 8);
     if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && skin_.on("orbit")
         && skin_.border_reveal_ms && !candidates_.empty() && pacer().start(window_, 4, kFastFrameMs)) {
         exit_started_ = frame_clock();
@@ -2026,7 +2325,7 @@ void CandidatePopup::hide(bool animate) {
         code_.clear();
         page_label_.clear();
         layout_width_ = layout_height_ = 0;
-        border_start_ = stars_until_ = 0;
+        border_start_ = 0;
         InvalidateRect(window_, nullptr, FALSE);
         return;
     }
@@ -2039,7 +2338,7 @@ void CandidatePopup::hide(bool animate) {
     if (font_) DeleteObject(std::exchange(font_, nullptr));
     dpi_ = 0;
     original_foreground_ = nullptr;
-    border_start_ = stars_until_ = 0;
+    border_start_ = 0;
     flights_.clear();
     arrivals_.clear();
     effects_enabled_ = false;
@@ -2138,6 +2437,7 @@ void CandidatePopup::refresh_skin() {
         if (!arrow_image_left_ && arrow_image_) DeleteObject(std::exchange(arrow_image_, nullptr));
     }
     star_renderer_.set_glow(skin_.glow);
+    load_fx();
     // The shadow buffer is sized and shaded from the old palette; drop it so the
     // next frame rebuilds against the new border radius.
     shadow_buffer_.clear();
@@ -2285,6 +2585,14 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         if (!(skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)) && !scene_skin()) start_fade();
     }
     update_effects(opening, code_changed);
+    if (code_changed) {
+        const bool shorter = code.size() < fx_code_length_;
+        const double letters = std::abs(double(code.size()) - double(fx_code_length_));
+        fx_event(static_cast<int>(shorter ? openime::fx::EventKind::backspace : openime::fx::EventKind::key), letters);
+    }
+    fx_code_length_ = code.size();
+    if (!opening && page_ != previous_page)
+        fx_event(static_cast<int>(openime::fx::EventKind::page), page_ > previous_page ? 1 : -1);
     if (skin_.on("sonar") && effects_enabled_ && !code.empty() &&
         (opening || code_changed || page_ != previous_page)) {
         const auto now = frame_clock();
@@ -2417,6 +2725,7 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
         effects_enabled_ = allow_effects_ && enabled && !high_contrast();
         star_seed_ = fresh_seed();
+        fx_event(static_cast<int>(openime::fx::EventKind::open));
         if (skin_.border_reveal_ms && effects_enabled_) {
             border_start_ = frame_clock();
             if (skin_.amount("stars", skin_.sparkles)) make_star_field();
@@ -2424,8 +2733,6 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
     }
     if (!effects_enabled_) return;
     const auto now = frame_clock();
-    if (skin_.amount("stars", skin_.sparkles) && (opening || changed)) stars_until_ = now + 2300;
-    if (skin_.on("embers") && changed) embers_until_ = now + 6000;
     if (skin_.on("patrol") && changed) { patrol_start_ = now; patrol_until_ = now + 1200; }
     if (skin_.on("seal") && changed) { seal_start_ = now; seal_until_ = now + 640; }
     // 撕裂：开屏和每次敲键各抖一下，信号接通的那一瞬。
@@ -2439,8 +2746,8 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
         press_start_ = now;
         press_until_ = now + pour_duration_ms;
     }
-    if ((opening && border_start_) || stars_until_ > now || flow_until_ > now || press_until_ > now
-        || embers_until_ > now || patrol_until_ > now || seal_until_ > now || glitch_until_ > now || decode_until_ > now)
+    if ((opening && border_start_) || flow_until_ > now || press_until_ > now
+        || patrol_until_ > now || seal_until_ > now || glitch_until_ > now || decode_until_ > now)
         pacer().start(window_, 2, kSlowFrameMs);
 }
 void CandidatePopup::make_star_field() {
@@ -2660,7 +2967,8 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     fill(dc, bounds, reveal ? colors.surface : colors.border);
     InflateRect(&bounds, -1, -1);
     round_box(dc, bounds, scale(2 * skin_.radius, dpi_), colors.surface);
-    if (decorative && (!skin_.layers.empty() || skin_.amount("stars", skin_.sparkles))) {
+    if (decorative && (!skin_.layers.empty() || skin_.amount("stars", skin_.sparkles)
+            || (fx_ && fx_->painter.has_layer(openime::fx::Layer::base)))) {
         const int state = SaveDC(dc);
         if (state) {
             const int radius = scale(2 * skin_.radius, dpi_);
@@ -2679,16 +2987,13 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
                 }
                 paint_layers(dc, bounds, skin_.layers, image_, image_size_, mist_seconds, effect_space_, effect_offset_);
                 if (survey_clip) RestoreDC(dc, survey_clip);
-                if (skin_.amount("stars", skin_.sparkles) && (!skin_.on("orbit") || !effects_enabled_))
-                    stars(dc, bounds, skin_.amount("stars", skin_.sparkles), dpi_, now, now < stars_until_, star_seed_, skin_.glow);
                 double pour_t = -1;
                 if (skin_.on("press") && effects_enabled_ && now < press_until_)
                     pour_t = double(now - press_start_) / pour_duration_ms;
                 if (const char* freeze = std::getenv("OPENIME_POUR_FREEZE"))  // 调试：定格浇铸的某一刻
                     pour_t = std::atof(freeze);
                 if (pour_t >= 0) pour(dc, bounds, dpi_, pour_t, skin_.glow);
-                if (skin_.on("embers") && effects_enabled_)
-                    embers(dc, bounds, dpi_, now, embers_until_, star_seed_ ^ 0x5ea1u, skin_.glow);
+                fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::base), now);
             }
             RestoreDC(dc, state);
         }
@@ -2780,6 +3085,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         if (y < floor_y) y = floor_y;
         if (x - widest > bounds.left) seal_stamp(dc, POINT{x, y}, dpi_, seal_t, skin_.glow);
     }
+    if (glow || pass == 0) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::glow), now);
     const int inset = scale(6, dpi_);
     const int badge_size = scale(19, dpi_);
     for (size_t i = 0; i < candidates_.size(); ++i) {
@@ -2790,28 +3096,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         if (background && first) round_box(dc, box, scale(12, dpi_), colors.selected);
         // 鼠标悬停：同样的圆角底，换成弱一档的悬停色；序号圆片照画，和首选区分开。
         if (background && hovered) round_box(dc, box, scale(12, dpi_), colors.hover_fill());
-        const char* press_freeze = std::getenv("OPENIME_PRESS_FREEZE");  // 调试：定格压印的某一刻
-        const bool pressing = press_freeze ? true
-            : (glow && first && skin_.on("press") && press_start_ && now >= press_start_ && now < press_start_ + 320);
-        if (pressing && glow && first) {
-            // 压印：一枚刚砸下去的印章，边缘还烫着，往外扩一圈就散掉。
-            const double progress = press_freeze
-                ? std::clamp(std::atof(press_freeze), 0.0, 1.0)
-                : std::clamp(double(now - press_start_) / 320.0, 0.0, 1.0);
-            const int inflate = scale(1, dpi_) + static_cast<int>(std::lround(scale(9, dpi_) * progress));
-            const int width = std::max(1, scale(2, dpi_) - static_cast<int>(progress * scale(1, dpi_)));
-            RECT pulse = box;
-            InflateRect(&pulse, inflate, inflate);
-            const double fade = std::min(1.0, progress * 6) * (1 - progress) * (1 - progress);
-            ring(dc, pulse, scale(12, dpi_) + inflate, width,
-                mix(skin_.glow.a, skin_.glow.hot, 0.30 + 0.55 * fade));
-            if (progress < 0.5) {
-                RECT hot = box;
-                InflateRect(&hot, inflate / 2, inflate / 2);
-                ring(dc, hot, scale(12, dpi_) + inflate / 2, std::max(1, scale(1, dpi_)),
-                    mix(skin_.glow.hot, skin_.glow.c, 0.45 * (0.5 - progress) * 2));
-            }
-        }
         const int badge_y = box.top + (box.bottom - box.top - badge_size) / 2;
         const RECT badge{box.left + inset, badge_y, box.left + inset + badge_size, badge_y + badge_size};
         if (background && !first) round_box(dc, badge, scale(8, dpi_), colors.badge);
@@ -2862,6 +3146,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
     }
+    if (foreground) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::front), now);
     paint_arrows(dc, pass, now);
     SetBkMode(dc, old_mode);
     SelectObject(dc, old_font);
@@ -3545,12 +3830,15 @@ void CandidatePopup::set_focus(size_t index) {
     if (candidates_.empty()) return;
     index = std::min(index, candidates_.size() - 1);
     if (index == focus_) return;
+    fx_event(static_cast<int>(openime::fx::EventKind::focus), double(focus_), double(index));
     focus_ = index;
     if (window_) InvalidateRect(window_, nullptr, FALSE);
 }
 void CandidatePopup::set_hover(size_t index) {
     if (index >= candidates_.size()) index = SIZE_MAX;
     if (index == hover_) return;
+    if (index != SIZE_MAX) fx_event(static_cast<int>(openime::fx::EventKind::hover), double(index));
+    else fx_event(static_cast<int>(openime::fx::EventKind::unhover), double(hover_));
     hover_ = index;
     if (window_) InvalidateRect(window_, nullptr, FALSE);
 }
@@ -3621,6 +3909,12 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             InvalidateRect(window, nullptr, FALSE);
             return 0;
         }
+        if (wparam == 8) {
+            KillTimer(window, 8);
+            self->fx_kick();
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
         if (wparam == 7) {
             const auto now = frame_clock();
             if (self->ink_ && self->ink_->exit_done(now)) {
@@ -3678,9 +3972,12 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             }
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
-                && now >= self->stars_until_ && now >= self->flow_until_ && now >= self->press_until_
+                && now >= self->flow_until_ && now >= self->press_until_
                 && now >= self->glitch_until_ && now >= self->decode_until_
-                && !self->resize_started_ && !self->skin_.on("orbit")) pacer().stop(window, 2);
+                && !self->resize_started_ && !self->skin_.on("orbit") && self->fx_idle(now)) {
+                pacer().stop(window, 2);
+                self->fx_kick();   // 只剩空闲效果在等：改用定时器 8 睡到那一刻
+            }
             return 0;
         }
         if (wparam == 1) {

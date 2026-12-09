@@ -5,6 +5,8 @@
 
 #include "fx_expr.h"
 #include "fx_json.h"
+#include "fx_paint.h"
+#include "fx_presets.h"
 #include "fx_runtime.h"
 
 #include <chrono>
@@ -471,6 +473,140 @@ struct Rng {
     size_t below(size_t n) { return n ? next() % n : 0; }
 };
 
+// 记下每一次绘制调用的画布。
+struct Recording : Canvas {
+    struct Call {
+        std::string op;
+        PixelRect rect;
+        long radius = 0, width = 0;
+        Color color;
+    };
+    std::vector<Call> calls;
+    void fill_rect(const PixelRect& r, Color c) override { calls.push_back({"rect", r, 0, 0, c}); }
+    void fill_round_rect(const PixelRect& r, long radius, Color c) override { calls.push_back({"round", r, radius, 0, c}); }
+    void stroke_round_rect(const PixelRect& r, long radius, long width, Color c) override {
+        calls.push_back({"ring", r, radius, width, c});
+    }
+    void fill_ellipse(const PixelRect& r, Color c) override { calls.push_back({"ellipse", r, 0, 0, c}); }
+    void stroke_ellipse(const PixelRect& r, long width, Color c) override { calls.push_back({"oval", r, 0, width, c}); }
+    void line(long, long, long, long, long, Color c) override { calls.push_back({"line", {}, 0, 0, c}); }
+    void draw_image(size_t, const PixelRect& src, const PixelRect& dst, double) override { calls.push_back({"image", dst, 0, 0, {}}); (void)src; }
+    bool image_size(size_t, long& w, long& h) override { w = h = 8; return true; }
+    void push_clip(const PixelRect&) override {}
+    void pop_clip() override {}
+};
+
+void test_presets() {
+    std::printf("presets\n");
+    std::string error;
+    auto args = parse_json(R"({"count": 5, "warm": "#102030"})");
+    const std::string text = expand_preset("stars", args.value, error);
+    CHECK(text.find("\"count\": \"5\"") != std::string::npos);
+    CHECK(text.find("#102030") != std::string::npos && text.find("$warm") == std::string::npos);
+    CHECK(text.find("$") == std::string::npos);
+    CHECK(parse_json(text).ok);
+    auto bad = parse_json(R"({"count": "x + 1"})");
+    CHECK(expand_preset("stars", bad.value, error).empty() && !error.empty());
+    CHECK(expand_preset("nope", Json{}, error).empty());
+    for (const auto name : migrated_presets()) {
+        const auto parsed = parse_json(expand_preset(name, Json{}, error));
+        CHECK(parsed.ok);
+    }
+
+    Layout layout;
+    layout.panel = {0, 0, 300, 100};
+    layout.inner = {10, 10, 200, 60};
+    layout.focused = {50, 20, 50, 30};
+    layout.has_focused = true;
+    layout.glow_panel = true;
+    layout.dpi = 2;
+
+    // 星点：减少动态效果时定在 0.48 的亮度，30 颗都在 inner 里，没有光芒。
+    {
+        auto doc = parse_json(R"({"presets": [{"name": "stars", "count": 30}]})");
+        CHECK(doc.ok);
+        Runtime runtime;
+        const auto report = runtime.load(doc.value);
+        for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+        Painter painter;
+        const auto painted = painter.load(runtime, doc.value);
+        for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+        runtime.set_layout(layout);
+        runtime.set_reduced_motion(true);
+        runtime.dispatch({EventKind::open}, 1);
+        runtime.advance(1.5);
+        CHECK(runtime.next_frame(1.5) < 0);
+        Recording canvas;
+        painter.paint(runtime, Layer::base, canvas, 2, 0, 0);
+        CHECK(canvas.calls.size() == 30);
+        bool inside = true, sizes = true;
+        for (const auto& call : canvas.calls) {
+            inside = inside && call.rect.left >= 20 && call.rect.top >= 20 && call.rect.left < 420 && call.rect.top < 140;
+            const long w = call.rect.right - call.rect.left;
+            sizes = sizes && (w == 2 || w == 4) && call.rect.bottom - call.rect.top == w;
+        }
+        CHECK(inside);
+        CHECK(sizes);
+        // 第 0 颗是暖色：mix(#161330, #FFE09A, 0.17 + 0.41 * 0.48²)，逐通道四舍五入，和旧 mix() 一样
+        const double b = 0.17 + 0.41 * 0.48 * 0.48;
+        CHECK(!canvas.calls.empty() && canvas.calls[0].color.r == std::lround(22 + (255 - 22) * b));
+        CHECK(!canvas.calls.empty() && canvas.calls[0].color.b == std::lround(48 + (154 - 48) * b));
+        CHECK(!canvas.calls.empty() && canvas.calls[0].rect.right - canvas.calls[0].rect.left == 4);   // i % 4 == 0 是大颗
+    }
+    // 星点：打开后在闪，部分星星带十字光芒（每颗光芒多画 3 个矩形）；2.3 秒后停帧。
+    {
+        auto doc = parse_json(R"({"presets": [{"name": "stars", "count": 60}]})");
+        Runtime runtime;
+        runtime.load(doc.value);
+        Painter painter;
+        painter.load(runtime, doc.value);
+        runtime.set_layout(layout);
+        runtime.dispatch({EventKind::open}, 1);
+        CHECK(runtime.state("stars_twinkle") > 2.2);
+        size_t most = 0;
+        for (double now = 1.05; now < 3; now += 0.1) {
+            runtime.advance(now);
+            Recording canvas;
+            painter.paint(runtime, Layer::base, canvas, 2, 0, 0);
+            CHECK((canvas.calls.size() - 60) % 3 == 0 && canvas.calls.size() <= 60 + 9 * 3);
+            most = std::max(most, canvas.calls.size());
+        }
+        CHECK(most > 60);
+        runtime.advance(3.4);
+        CHECK(runtime.state("stars_twinkle") == 0);
+        CHECK(runtime.next_frame(3.4) < 0);
+    }
+    // 压印光环：首选外扩一圈，0.1 秒时两层环；像素和旧 GDI 算式一致。
+    {
+        Json doc = Json::make_object({});
+        Runtime runtime;
+        runtime.load(doc, nullptr, {}, {"press.ring"});
+        Painter painter;
+        painter.load(runtime, doc);
+        runtime.set_layout(layout);
+        runtime.dispatch({EventKind::open}, 1);
+        Event key{EventKind::key};
+        key.count = 1;
+        runtime.dispatch(key, 2);
+        runtime.advance(2.1);
+        Recording canvas;
+        painter.paint(runtime, Layer::glow, canvas, 2, 0, 0);
+        CHECK(canvas.calls.size() == 2);
+        if (canvas.calls.size() == 2) {
+            // inflate = scale(1) + lround(scale(9) * 0.1 / 0.32) = 2 + 6
+            const auto& ring = canvas.calls[0];
+            CHECK(ring.op == "ring" && ring.rect.left == 92 && ring.rect.top == 32 && ring.rect.right == 208 && ring.rect.bottom == 108);
+            CHECK(ring.radius == 24 + 8 && ring.width == 4);
+            const auto& hot = canvas.calls[1];
+            CHECK(hot.rect.left == 96 && hot.radius == 24 + 4 && hot.width == 2);
+        }
+        runtime.advance(2.5);   // 0.32 秒之后不画了
+        Recording later;
+        painter.paint(runtime, Layer::glow, later, 2, 0, 0);
+        CHECK(later.calls.empty());
+    }
+}
+
 void fuzz(double budget_seconds) {
     std::printf("fuzz %.0fs\n", budget_seconds);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(budget_seconds);
@@ -558,6 +694,7 @@ int main(int argc, char** argv) {
     test_random();
     test_json();
     test_runtime();
+    test_presets();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -104,6 +104,9 @@ struct CandidateSkin {
     std::string arrow_image;
     int arrow_size = 22;   // 箭头按钮宽度（96 DPI 下的像素），高度跟候选行一样
     std::vector<SkinLayer> layers;
+    // v4 皮肤（写了 effects / state / assets ……）的整份原文，交给效果运行时（App/src/fx）解析。
+    // 老皮肤为空。
+    std::string fx_source;
     bool on(const char* name) const;
     // 浅/深两套配色到底有没有区别。几乎一样就按单形态处理：明暗开关不改变它的外观，
     // 设置面板也不给它挂「双」角标，免得作者明明只设计了一套配色却被当成双形态。

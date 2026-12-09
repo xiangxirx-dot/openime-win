@@ -26,6 +26,8 @@ struct ParticleLight {
 };
 
 class GpuStars;
+// 皮肤效果运行时（App/src/fx）在候选框里的宿主状态，定义在 candidate_popup.cpp。
+struct FxHost;
 class StarRenderer {
 public:
     // 一套星光画笔（渐变 + 线条 + 四种色调）。画笔属于创建它的渲染目标或设备，
@@ -160,6 +162,13 @@ private:
     void start_fade();
     void start_resize_echo();
     void update_effects(bool opening, bool changed);
+    // 效果积木（App/src/fx）：转发事件、按层绘制、让计时器在有动画时跑。
+    void load_fx();
+    void fx_event(int kind, double a = 0, double b = 0);
+    void fx_kick();
+    void fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) const;
+    bool fx_uses(const char* preset) const;
+    bool fx_idle(ULONGLONG now) const;
     int reveal_start() const;
     void make_star_field();
     size_t hit_test(POINT point) const;
@@ -191,11 +200,10 @@ private:
     RECT image_bounds_{};
     ULONGLONG fade_start_{};
     ULONGLONG border_start_{};
-    ULONGLONG stars_until_{};
     // 熔线与压印的时间窗口：只在打字后的一小段里跑计时器，静止时不占 CPU。
     ULONGLONG flow_start_{}, flow_until_{};
     ULONGLONG press_start_{}, press_until_{};
-    ULONGLONG embers_until_{}, patrol_start_{}, patrol_until_{}, seal_start_{}, seal_until_{};
+    ULONGLONG patrol_start_{}, patrol_until_{}, seal_start_{}, seal_until_{};
     // 赛博后期（glitch 模块）：信号撕裂只在敲键后两百来毫秒里跑。
     ULONGLONG glitch_start_{}, glitch_until_{};
     // 乱码解码（decode 模块）：候选先以自己的乱码出现，再逐字解出。
@@ -212,6 +220,8 @@ private:
     ULONGLONG exit_started_{};
     int layout_width_{}, layout_height_{};
     std::unique_ptr<CandidatePopup> resize_echo_;
+    std::shared_ptr<FxHost> fx_;
+    size_t fx_code_length_{};
     int effect_margin_{};
     // 面板在窗口里的位置（stage 模式下四边不等，所以分开存）。
     int margin_left_{}, margin_top_{}, margin_right_{}, margin_bottom_{};

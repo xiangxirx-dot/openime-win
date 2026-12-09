@@ -49,6 +49,26 @@ bool parse(std::string_view body, Fields& fields) {
         std::string_view value;
         if (body[pos] == '"') {
             value = string();
+        } else if (body[pos] == '{' || body[pos] == '[') {
+            // v4 皮肤的嵌套值（effects / state / assets ……）：这里只按括号配对整段跳过、留原文，
+            // 真正的解析交给效果运行时的 JSON 解析器（App/src/fx/fx_json.cpp）。
+            const size_t start = pos;
+            int depth = 0;
+            while (pos < body.size()) {
+                const char ch = body[pos];
+                if (ch == '"') {
+                    if (string().empty()) return false;
+                    continue;
+                }
+                ++pos;
+                if (ch == '{' || ch == '[') {
+                    if (++depth > 64) return false;
+                } else if (ch == '}' || ch == ']') {
+                    if (--depth == 0) break;
+                }
+            }
+            if (depth != 0) return false;
+            value = body.substr(start, pos - start);
         } else {
             const size_t start = pos;
             if (pos < body.size() && body[pos] == '-') ++pos;
@@ -195,7 +215,22 @@ CandidateSkin read_candidate_skin(const std::filesystem::path& file, std::string
     };
 
     int version = 3;
-    take("version", version, 1, 3);
+    take("version", version, 1, 4);
+    // v4：效果积木。整份原文留给效果运行时；这些键在这里不再算"未知"。
+    int format = 0;
+    take("format", format, 1, 4);
+    static constexpr const char* fx_keys[]{"effects", "state", "presets", "assets", "texts", "colors", "min_engine",
+        "license"};
+    for (const char* key : fx_keys) {
+        const auto it = fields.find(key);
+        if (it == fields.end()) continue;
+        if (std::string_view(key) != "license" && std::string_view(key) != "min_engine") format = 4;
+        fields.erase(it);
+    }
+    if (format >= 4) {
+        skin.fx_source.assign(body.data(), static_cast<size_t>(got));
+        version = std::max(version, 3);
+    }
     take("corner_radius", skin.radius, 0, 48);
     take("padding", skin.padding, 4, 48);
     take("candidate_gap", skin.gap, 2, 32);

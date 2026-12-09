@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "fx_runtime.h"
 
+#include "fx_presets.h"
+
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -83,6 +85,7 @@ void Runtime::declare_scope(const Json& skin) {
     slot_.t = scope_.variable("t");
     slot_.p = scope_.variable("p");
     slot_.now = scope_.variable("now");
+    slot_.motion = scope_.variable("motion");   // 1 = 正常，0 = 系统要求减少动态效果
     slot_.i = scope_.variable("i");
     slot_.n = scope_.variable("n");
     slot_.u = scope_.variable("u");
@@ -106,6 +109,7 @@ void Runtime::declare_scope(const Json& skin) {
         a.px = v("prev.x"); a.py = v("prev.y"); a.pw = v("prev.w"); a.ph = v("prev.h");
         anchors_.push_back({member, a});
     }
+    glow_panel_ = scope_.variable("glow_panel");
     caret_x_ = scope_.variable("caret.x");
     caret_y_ = scope_.variable("caret.y");
     has_focused_ = scope_.variable("has_focused");
@@ -134,7 +138,8 @@ void Runtime::declare_scope(const Json& skin) {
         if (value.is_array()) scope_.text_tables.push_back(name);
 }
 
-LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_prefix) {
+LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_prefix,
+    const std::vector<std::string>& presets) {
     LoadReport report;
     *this = Runtime{};
     store_ = store;
@@ -142,8 +147,47 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
     declare_scope(skin);
     const auto log = [&](std::string line) { report.lines.push_back(std::move(line)); };
 
-    // 状态变量
-    for (const auto& [name, def] : skin["state"].members()) {
+    // 预设：宿主给的名字 + 皮肤 "presets" 里的名字或 {"name": ..., 参数...}，同名只装一次。
+    // 预设可以是积木数组，也可以是 {"state": {...}, "effects": [...]}。
+    std::vector<std::pair<std::string, const Json*>> wanted;
+    static const Json no_args;
+    for (const auto& name : presets) wanted.emplace_back(name, &no_args);
+    for (const auto& entry : skin["presets"].items()) {
+        if (entry.is_string()) wanted.emplace_back(entry.string(), &no_args);
+        else if (entry.is_object() && entry["name"].is_string()) wanted.emplace_back(entry["name"].string(), &entry);
+        else log("presets 里有一项既不是名字也不是 {\"name\": ...}，跳过");
+    }
+    std::vector<Json> expanded;
+    expanded.reserve(wanted.size());
+    std::vector<std::string> installed;
+    for (const auto& [name, args] : wanted) {
+        if (std::find(installed.begin(), installed.end(), name) != installed.end()) continue;
+        installed.push_back(name);
+        std::string error;
+        const std::string text = expand_preset(name, *args, error);
+        if (text.empty()) {
+            log("预设 " + name + "：" + error + "，跳过");
+            continue;
+        }
+        auto parsed = parse_json(text);
+        if (!parsed.ok || !(parsed.value.is_array() || parsed.value.is_object())) {
+            log("预设 " + name + " 本身有错（" + parsed.error + "），跳过");
+            continue;
+        }
+        expanded.push_back(std::move(parsed.value));
+    }
+
+    // 状态变量：皮肤自己的，再接上预设带的
+    std::vector<std::pair<std::string, const Json*>> state_defs;
+    for (const auto& [name, def] : skin["state"].members()) state_defs.emplace_back(name, &def);
+    for (const auto& group : expanded)
+        for (const auto& [name, def] : group["state"].members()) state_defs.emplace_back(name, &def);
+    for (const auto& [name, def_ptr] : state_defs) {
+        const Json& def = *def_ptr;
+        if (std::any_of(states_.begin(), states_.end(), [&](const StateVar& s) { return s.name == name; })) {
+            log("状态变量 " + name + " 重名，忽略后一个");
+            continue;
+        }
         if (states_.size() >= max_state_vars) {
             log("状态变量超过 16 个，忽略 " + name);
             continue;
@@ -178,13 +222,14 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
     close_scope_ = scope_;
     close_scope_.allow_sample = true;
 
-    if (skin.has("presets") || skin.has("modules"))
-        log("presets / modules 由阶段 C 的预设展开处理，这一版运行时先忽略");
+    // 积木：皮肤自己的 effects，后面接上预设展开出来的积木。
+    std::vector<const Json*> list;
+    for (const auto& item : skin["effects"].items()) list.push_back(&item);
+    for (const auto& group : expanded)
+        for (const auto& item : (group.is_array() ? group : group["effects"]).items()) list.push_back(&item);
 
-    // 积木
-    const auto& list = skin["effects"].items();
     for (size_t k = 0; k < list.size(); ++k) {
-        const Json& item = list[k];
+        const Json& item = *list[k];
         Effect effect;
         effect.index = k;
         const auto skip = [&](const std::string& why) {
@@ -220,6 +265,17 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
                 continue;
             }
             effect.on = *kind;
+        } else if (on.is_array() && !on.items().empty() && on.items().size() <= 8) {
+            // 多个事件：只允许普通输入事件（idle / state 有自己的参数，不能混写）。
+            for (const auto& name : on.items()) {
+                const auto kind = name.is_string() ? event_of(name.string()) : std::nullopt;
+                if (!kind || *kind == EventKind::idle || *kind == EventKind::state) {
+                    ok = false;
+                    break;
+                }
+                if (&name == &on.items().front()) effect.on = *kind;
+                else effect.also.push_back(*kind);
+            }
         } else if (on.is_object() && on.has("idle")) {
             effect.on = EventKind::idle;
             ok = seconds(on["idle"], effect.idle_after, 86400);
@@ -253,10 +309,29 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
             skip("duration 应该是秒数或 \"inf\"");
             continue;
         }
+        // clip 没写 duration：按帧表算。once 播完结束；hold 播完定格（常驻，但不再出帧）。
+        if (effect.type == "clip" && !item.has("duration")) {
+            const Json& asset = skin["assets"][item["asset"].string()];
+            const double frames = std::clamp(asset["frames"]["count"].number(
+                asset["frames"]["cols"].number(1) * asset["frames"]["rows"].number(1)), 1.0, 120.0);
+            const double fps = std::clamp(item["fps"].number(asset["fps"].number(12)), 1.0, 120.0);
+            const double speed = item["speed"].is_number() ? std::clamp(item["speed"].number(), 0.05, 20.0) : 1.0;
+            const double length = frames / fps / speed;
+            const std::string& loop = item["loop"].string();
+            if (loop == "hold") {
+                effect.duration = infinity;
+                effect.settle = length;
+            } else if (loop == "loop" || loop == "pingpong") {
+                effect.duration = infinity;
+            } else {
+                effect.duration = length;
+            }
+        }
         seconds(item["delay"], effect.delay, 60);
         seconds(item["until_idle"], effect.until_idle, 3600);
         effect.still = item["static"].boolean(false);
-        if (std::isinf(effect.duration) && !effect.still && effect.until_idle <= 0 && effect.type != "set") {
+        if (std::isinf(effect.duration) && !effect.still && effect.settle <= 0 && effect.until_idle <= 0
+            && effect.type != "set") {
             log(describe(effect) + "：常驻效果没写 until_idle 或 static，按 until_idle = 5 秒处理");
             effect.until_idle = 5;
         }
@@ -357,6 +432,7 @@ void Runtime::write_layout() {
         put(a.cx, r.x + r.w / 2); put(a.cy, r.y + r.h / 2);
         put(a.px, q.x); put(a.py, q.y); put(a.pw, q.w); put(a.ph, q.h);
     }
+    put(glow_panel_, layout_.glow_panel ? 1 : 0);
     put(caret_x_, layout_.caret_x);
     put(caret_y_, layout_.caret_y);
     put(has_focused_, layout_.has_focused ? 1 : 0);
@@ -425,7 +501,8 @@ void Runtime::fire(EventKind kind, double now, const std::string* state_name, do
             trigger(effect, now);
             continue;
         }
-        if (effect.persistent || effect.on != kind) continue;
+        if (effect.persistent) continue;
+        if (effect.on != kind && std::find(effect.also.begin(), effect.also.end(), kind) == effect.also.end()) continue;
         if (kind == EventKind::state) {
             if (effect.state_name != *state_name) continue;
             const double line = effect.crosses;
@@ -478,6 +555,7 @@ void Runtime::trigger(const Effect& effect, double now) {
 void Runtime::apply_set(const Effect& effect, double now, int depth) {
     for (auto& var : states_) {
         if (var.name != effect.var) continue;
+        slots_[slot_.motion] = Value::number(reduced_motion_ ? 0 : 1);
         Frame frame;
         frame.slots = slots_.data();
         frame.seed = seed_;
@@ -550,6 +628,8 @@ void Runtime::advance(double now) {
                              if (std::isinf(effect.duration) && effect.until_idle > 0)
                                  clock = std::min(now, std::max(instance.start, last_input_ + effect.until_idle));
                              if (std::isinf(effect.duration) && effect.still) clock = instance.start;
+                             if (effect.settle > 0) clock = std::min(clock, instance.start + effect.settle);
+                             if (freeze_ >= 0) clock = instance.start + freeze_;
                              instance.clock = clock;
                              instance.t = clock - instance.start;
                              instance.started = instance.t >= 0;
@@ -565,12 +645,13 @@ void Runtime::advance(double now) {
 }
 
 bool Runtime::animating(double now) const {
-    if (reduced_motion_) return false;
+    if (reduced_motion_ || freeze_ >= 0) return false;
     for (const auto& instance : instances_) {
         const Effect& effect = *instance.effect;
         if (!std::isinf(effect.duration)) return true;           // 有限时长：还在播
         if (now < instance.start) return true;                   // delay 还没到
         if (effect.still) continue;
+        if (effect.settle > 0 && now >= instance.start + effect.settle) continue;
         if (effect.until_idle > 0 && now >= last_input_ + effect.until_idle) continue;
         return true;
     }
@@ -599,6 +680,7 @@ Frame Runtime::frame_for(const Instance& instance, std::uint32_t index) {
     slots_[slot_.t] = Value::number(instance.t);
     slots_[slot_.p] = Value::number(instance.p);
     slots_[slot_.now] = Value::number(instance.clock - (epoch_ < 0 ? 0 : epoch_));
+    slots_[slot_.motion] = Value::number(reduced_motion_ ? 0 : 1);
     slots_[slot_.i] = Value::number(index);
     Frame frame;
     frame.slots = slots_.data();

@@ -53,7 +53,9 @@ target_include_directories(openime-skin PUBLIC
 add_library(openime-fx STATIC
     ${ENGINE_DIR}/fx/fx_expr.cpp
     ${ENGINE_DIR}/fx/fx_json.cpp
-    ${ENGINE_DIR}/fx/fx_runtime.cpp)
+    ${ENGINE_DIR}/fx/fx_runtime.cpp
+    ${ENGINE_DIR}/fx/fx_paint.cpp
+    ${ENGINE_DIR}/fx/fx_presets.cpp)
 target_include_directories(openime-fx PUBLIC ${ENGINE_DIR}/fx)
 add_executable(fx_test ${ENGINE_DIR}/fx/fx_test.cpp)
 target_link_libraries(fx_test PRIVATE openime-fx)

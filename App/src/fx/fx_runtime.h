@@ -48,6 +48,7 @@ struct Layout {
     Rect panel, inner, code, seam, row, focused, hovered, last, arrow_prev, arrow_next;
     double caret_x = 0, caret_y = 0;
     bool has_focused = false, has_hovered = false, has_arrows = false;
+    bool glow_panel = false;   // 发光面板（§9.3 glow 合成）：老预设靠它区分要不要画
     double count = 0;   // 本页候选数
     double page = 0;    // 第几页（从 0 开始）
     double focus = 0;   // 聚焦的候选下标
@@ -73,6 +74,7 @@ struct Effect {
     std::string id;
     size_t index = 0;          // 在 effects 里的位置（日志、种子用）
     EventKind on = EventKind::open;
+    std::vector<EventKind> also;   // "on": ["key", "backspace"] 时其余的事件
     bool persistent = false;   // 没写 on：打开时开始、常驻
     double idle_after = 0;     // on: idle 时，空闲多少秒触发
     std::string state_name;    // on: state 时，看哪个变量
@@ -81,6 +83,7 @@ struct Effect {
     double delay = 0;
     double until_idle = 0;     // 常驻效果：距最后一次输入多少秒后冻结（0 = 不冻结，配合 still）
     bool still = false;        // "static": true —— 只画一次
+    double settle = 0;         // >0：开始后这么多秒定格不再动（clip 的 hold：播完停在最后一帧）
     Retrigger retrigger = Retrigger::restart;
     Layer layer = Layer::glow;
     Blend blend = Blend::normal;
@@ -129,7 +132,9 @@ inline constexpr double frame_interval = 1.0 / 60.0;
 class Runtime {
 public:
     // skin 是整个 v4 皮肤 JSON。store 可以为空（不持久化）。store_prefix 区分不同皮肤。
-    LoadReport load(const Json& skin, StateStore* store = nullptr, std::string store_prefix = {});
+    // presets：宿主额外要装的内置预设（老皮肤的 modules 换算来的），和皮肤自己写的 "presets" 合并。
+    LoadReport load(const Json& skin, StateStore* store = nullptr, std::string store_prefix = {},
+        const std::vector<std::string>& presets = {});
 
     // 宿主通知：排版（锚点）变了。会更新 prev 值，必要时宿主再发 resize 事件。
     void set_layout(const Layout& layout);
@@ -137,6 +142,8 @@ public:
     void set_color(std::string_view name, Value color);
     // 系统"减少动态效果" / 关闭动画：所有积木直接跳到静止状态（§7.3、§13）。
     void set_reduced_motion(bool on) { reduced_motion_ = on; }
+    // 对照截图 / 调试：每个实例都定格在自己的局部时间 t = seconds（< 0 取消）。定格时实例不会播完、不出帧。
+    void set_freeze(double seconds) { freeze_ = seconds; }
 
     // 输入事件。now 是单调递增的秒数（宿主的时钟）。
     void dispatch(const Event& event, double now);
@@ -155,7 +162,7 @@ public:
     // 槽位数组（画布层在逐粒子求值前写 i / u / x / y 等）。
     Value* slots() { return slots_.data(); }
     struct Slots {
-        std::uint16_t t, p, now, i, n, u, x, y, dpi;
+        std::uint16_t t, p, now, i, n, u, x, y, dpi, motion;
     };
     const Slots& slot_of() const { return slot_; }
     // 编译一条属于某个积木的表达式（画布层在后续阶段解析专属字段时用）。
@@ -186,6 +193,7 @@ private:
         int depth);
     double last_advance_ = -1;
     std::vector<std::pair<Rect Layout::*, Anchor>> anchors_;
+    std::uint16_t glow_panel_ = 0;
     std::uint16_t caret_x_ = 0, caret_y_ = 0, has_focused_ = 0, has_hovered_ = 0, count_ = 0, page_ = 0,
         focus_ = 0;
     std::uint16_t event_slots_[11]{};
@@ -199,6 +207,7 @@ private:
     double last_state_change_ = -1e9;
     bool reduced_motion_ = false;
     bool open_ = false;
+    double freeze_ = -1;
 };
 
 }  // namespace openime::fx

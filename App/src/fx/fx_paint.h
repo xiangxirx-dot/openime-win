@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// 积木怎么画（docs/皮肤效果引擎设计.md §9、§10）。平台无关：只调用 Canvas 接口，
+// Windows（GDI）和 macOS（Core Graphics）各实现一个 Canvas。
+//
+// 坐标约定：表达式里的几何量都是「点」（pt），Painter 乘上 px_per_pt 变成设备像素再交给 Canvas。
+// 像素取整统一用 lround，所以预设可以写 "round(9 * dpi) / dpi" 这种式子，换算回像素时一个不差，
+// 和旧的 GDI 实现逐像素一致（§16 验收）。
+
+#include "fx_runtime.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace openime::fx {
+
+struct PixelRect {
+    long left = 0, top = 0, right = 0, bottom = 0;
+    long width() const { return right - left; }
+    long height() const { return bottom - top; }
+};
+
+// 颜色：不预乘的 RGBA，0..255。a == 255 时画布走不透明快路径。
+struct Color {
+    std::uint8_t r = 0, g = 0, b = 0, a = 255;
+};
+Color to_color(const Value& value);
+
+class Canvas {
+public:
+    virtual ~Canvas() = default;
+    virtual void fill_rect(const PixelRect& rect, Color color) = 0;
+    // 圆角矩形：radius 是圆角「直径」（和 GDI CreateRoundRectRgn 一致），0 = 直角。
+    virtual void fill_round_rect(const PixelRect& rect, long radius, Color color) = 0;
+    // 圆角矩形描边：width 像素宽，向内收（和旧 ring() 一致）。
+    virtual void stroke_round_rect(const PixelRect& rect, long radius, long width, Color color) = 0;
+    virtual void fill_ellipse(const PixelRect& rect, Color color) = 0;
+    virtual void stroke_ellipse(const PixelRect& rect, long width, Color color) = 0;
+    virtual void line(long x0, long y0, long x1, long y1, long width, Color color) = 0;
+    // 贴图：asset 是 skin.assets 的下标（按 JSON 里的顺序）；src 是贴图里的像素矩形。
+    virtual void draw_image(size_t asset, const PixelRect& src, const PixelRect& dst, double opacity) = 0;
+    // 贴图尺寸（像素）；不存在返回 false。
+    virtual bool image_size(size_t asset, long& width, long& height) = 0;
+    virtual void push_clip(const PixelRect& rect) = 0;
+    virtual void pop_clip() = 0;
+};
+
+struct PaintReport {
+    std::vector<std::string> lines;
+};
+
+// 画布层：每种积木专属字段的编译结果 + 每帧求值、出图。
+class Painter {
+public:
+    // 在 runtime.load() 之后调用：编译每个积木的专属字段。编译失败的积木在绘制时跳过。
+    PaintReport load(const Runtime& runtime, const Json& skin);
+    // 画某一层上所有正在播放的实例。panel_left/top：面板左上角在画布上的像素位置。
+    void paint(Runtime& runtime, Layer layer, Canvas& canvas, double px_per_pt, long panel_left, long panel_top);
+    // 这一层有没有任何积木（宿主据此决定要不要准备这一层的绘制）。
+    bool has_layer(Layer layer) const;
+    // 当前帧画了多少粒子（性能统计 / 测试用）。
+    size_t particles_drawn() const { return particles_drawn_; }
+
+    struct Field {
+        bool present = false;
+        Program program;
+    };
+    struct Plan {
+        bool ok = false;
+        Layer layer = Layer::glow;
+        std::string kind;              // shape 的形状 / particles 的点形
+        std::string around;            // 锚点名（shape / image / clip 用）
+        Field x, y, w, h, inflate, corner, width, color, size, alpha, count, halo_radius, halo_color;
+        // particles 的附加矩形：每个粒子画完主点后按顺序再画，坐标是绝对的（点）。
+        struct Part {
+            Field when, x, y, w, h, color;
+        };
+        std::vector<Part> parts;
+        Field x2, y2;                  // line
+        Field frame, speed, scale;     // clip
+        std::vector<std::pair<std::uint16_t, Program>> lets;   // 逐粒子局部量（按顺序）
+        long asset = -1;
+        // clip：帧表
+        long cols = 1, rows = 1, frames = 1;
+        double fps = 12;
+        std::string loop = "once";
+        long range_from = 0, range_to = -1;
+        double anchor_x = 0, anchor_y = 0;
+        Scope scope;                   // runtime 的 scope + 本积木的 let
+    };
+
+private:
+    std::vector<Plan> plans_;          // 与 runtime.effects() 一一对应
+    std::vector<Value> slots_;
+    size_t particles_drawn_ = 0;
+};
+
+inline constexpr size_t max_particles_per_frame = 2048;
+
+}  // namespace openime::fx

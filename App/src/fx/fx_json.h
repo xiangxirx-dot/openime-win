@@ -40,6 +40,8 @@ public:
 
     static Json make_number(double value);
     static Json make_string(std::string value);
+    static Json make_object(std::vector<std::pair<std::string, Json>> members);
+    static Json make_array(std::vector<Json> items);
 
 private:
     friend class JsonParser;

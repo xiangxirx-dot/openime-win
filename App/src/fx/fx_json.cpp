@@ -34,6 +34,20 @@ Json Json::make_number(double value) {
     return json;
 }
 
+Json Json::make_object(std::vector<std::pair<std::string, Json>> members) {
+    Json json;
+    json.kind_ = Kind::object;
+    json.members_ = std::move(members);
+    return json;
+}
+
+Json Json::make_array(std::vector<Json> items) {
+    Json json;
+    json.kind_ = Kind::array;
+    json.items_ = std::move(items);
+    return json;
+}
+
 Json Json::make_string(std::string value) {
     Json json;
     json.kind_ = Kind::string;
