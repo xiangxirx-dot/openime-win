@@ -22,7 +22,9 @@ using HKEY = void*;
 using HANDLE = void*;
 using HMODULE = void*;
 using BYTE = unsigned char;
-using BOOL = int;
+#ifndef __OBJC__
+using BOOL = int;   // Objective-C 自己有 BOOL（signed char / bool），.mm 里引这个头时让给它
+#endif
 using ULONGLONG = unsigned long long;
 using LPCWSTR = const wchar_t*;
 using LPWSTR = wchar_t*;
@@ -285,4 +287,34 @@ inline LONG RegCreateKeyExW(HKEY, const wchar_t*, DWORD, const wchar_t*, DWORD, 
 }
 inline LONG RegSetValueExW(HKEY, const wchar_t*, DWORD, DWORD, const unsigned char*, DWORD) {
     return ERROR_FILE_NOT_FOUND;
+}
+
+// ---- 皮肤解析（App/src/candidate_skin.*）用到的 GDI 颜色类型 ----
+// COLORREF 的内存布局和 Windows 一致：0x00BBGGRR。
+using COLORREF = DWORD;
+using HRESULT = long;
+using PWSTR = wchar_t*;
+#ifndef RGB
+#define RGB(r, g, b) ((COLORREF)(((BYTE)(r) | ((DWORD)((BYTE)(g)) << 8)) | (((DWORD)(BYTE)(b)) << 16)))
+#endif
+#define GetRValue(rgb) ((BYTE)(rgb))
+#define GetGValue(rgb) ((BYTE)(((DWORD)(rgb)) >> 8))
+#define GetBValue(rgb) ((BYTE)(((DWORD)(rgb)) >> 16))
+#define CLR_INVALID 0xFFFFFFFF
+#ifndef S_OK
+#define S_OK ((HRESULT)0L)
+#endif
+#ifndef FAILED
+#define FAILED(hr) (((HRESULT)(hr)) < 0)
+#endif
+#ifndef SUCCEEDED
+#define SUCCEEDED(hr) (((HRESULT)(hr)) >= 0)
+#endif
+inline int MulDiv(int number, int numerator, int denominator) {
+    if (denominator == 0) return -1;
+    const long long product = static_cast<long long>(number) * numerator;
+    // 与 Win32 一致：四舍五入（远离零）
+    const long long half = (denominator > 0 ? denominator : -denominator) / 2;
+    const long long adjusted = (product >= 0) == (denominator > 0) ? product + half : product - half;
+    return static_cast<int>(adjusted / denominator);
 }

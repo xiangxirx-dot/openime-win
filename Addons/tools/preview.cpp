@@ -3,6 +3,7 @@
 #include "candidate_popup.h"
 #include "engine.h"
 #include <windows.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -137,17 +138,21 @@ int main(int argc, char** argv) {
         (mode_arg.empty() || mode_arg.rfind("--", 0) == 0) ? std::string("gonggongjiaotong") : mode_arg;
     const int word_from = (mode_arg.rfind("--", 0) == 0) ? 2 : 2;
     std::vector<pinyin::Choice> words;
-    for (int i = 2; i < argc; ++i) {
-        const int length = MultiByteToWideChar(CP_UTF8, 0, argv[i], -1, nullptr, 0);
-        std::wstring word(length ? length - 1 : 0, L'\0');
-        if (length > 1) MultiByteToWideChar(CP_UTF8, 0, argv[i], -1, word.data(), length);
-        words.push_back({word, {}, -1});
+    // 候选词从宽字符命令行取：argv 是按系统代码页转过的，PowerShell / bash 传进来的中文会变成乱码。
+    int wide_count = 0;
+    if (LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &wide_count)) {
+        for (int i = 2; i < wide_count; ++i) words.push_back({wide[i], {}, -1});
+        LocalFree(wide);
     }
     if (words.empty()) words = {{L"公共交通", L"gong gong jiao tong", -1}, {L"公共", L"gong gong", -1},
         {L"公交", L"gong jiao", -1}, {L"公共汽车", L"gong gong qi che", -1}};
 
     // 挂一个什么都不做的选词回调：没有回调时候选不可点，鼠标直接穿透，悬停反馈也就不会出现。
     CandidatePopup popup([](void*, size_t) {});
+    // OPENIME_SHOT_STATIC=1：关掉所有动效，拍「静止的一帧」，给 macOS 版渲染当对照。
+    char static_arg[4]{};
+    if (GetEnvironmentVariableA("OPENIME_SHOT_STATIC", static_arg, sizeof(static_arg)) > 0 && static_arg[0] == '1')
+        popup.set_effects(false);
     const std::string mode = mode_arg;
     const bool flash = mode == "--flash" || mode == "--flash-trad";
     std::string shown_code = code;

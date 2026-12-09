@@ -11,6 +11,8 @@ on:
     branches: [main]
     paths:
       - "Mac/**"
+      - "App/src/candidate_skin.*"
+      - "skins/**"
       - ".github/workflows/mac.yml"
   workflow_dispatch:
 
@@ -68,6 +70,13 @@ jobs:
         run: |
           clang++ -fobjc-arc -framework Cocoa Mac/tools/probe_shot.mm -o probe_shot 2>&1 | tee shots/probe.log
           ./probe_shot shots/probe.png 2>&1 | tee -a shots/probe.log
+
+      - name: 皮肤预览（每套皮肤一张，和 Windows preview.exe 静态截图对照）
+        continue-on-error: true
+        env:
+          OPENIME_FORCE_THEME: light
+          OPENIME_SHOT_SCALE: "1.5"
+        run: ./mac-build/skin_preview shots/skins skins/*.openime-skin 2>&1 | tee shots/skins.log
 
       - name: 整屏截图（看有没有显示器、要不要录屏权限）
         continue-on-error: true

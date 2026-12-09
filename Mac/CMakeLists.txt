@@ -42,11 +42,28 @@ if(RIME_INCLUDE_DIR)
 endif()
 target_link_libraries(openime-engine PUBLIC ${RIME_LIBRARY})
 
+# 皮肤解析：同一份 App/src/candidate_skin.cpp，Linux 上也编，保证非 Windows 平台读得懂皮肤。
+add_library(openime-skin STATIC ${ENGINE_DIR}/candidate_skin.cpp)
+target_include_directories(openime-skin PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/compat
+    ${ENGINE_DIR})
+
 # 命令行自测：macOS 和 Linux 都能编，CI 用它验证引擎
 add_executable(openime-cli ${CMAKE_CURRENT_SOURCE_DIR}/tools/cli.cpp)
 target_link_libraries(openime-cli PRIVATE openime-engine)
 
 if(APPLE)
+    # 皮肤渲染器（Core Graphics + AppKit 文字），候选窗和预览工具共用
+    add_library(openime-render STATIC ${CMAKE_CURRENT_SOURCE_DIR}/render/skin_render.mm)
+    target_include_directories(openime-render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/render)
+    target_compile_options(openime-render PRIVATE -fobjc-arc)
+    target_link_libraries(openime-render PUBLIC openime-skin "-framework AppKit" "-framework CoreGraphics")
+
+    # 皮肤预览：每套皮肤画一张 PNG，和 Windows 的 preview.exe 截图对照
+    add_executable(skin_preview ${CMAKE_CURRENT_SOURCE_DIR}/tools/skin_preview.mm)
+    target_compile_options(skin_preview PRIVATE -fobjc-arc)
+    target_link_libraries(skin_preview PRIVATE openime-render)
+
     # 输入法本体：.inputmethod 包（本质是个 bundle），只有 macOS 能编
     add_executable(OpenIME MACOSX_BUNDLE
         ${CMAKE_CURRENT_SOURCE_DIR}/Sources/main.mm
