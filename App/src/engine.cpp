@@ -1969,8 +1969,10 @@ static std::vector<Choice> build_candidates(const std::string& raw, bool persona
                 [&hit](const Choice& choice) { return choice.word == hit.second->word; });
             if (at != result.end()) result.erase(at);
             else if (present(hit.second->word)) continue;   // 已经搬到前面了（同词多条）
-            result.insert(result.begin() + static_cast<long>(slot++),
-                {hit.second->word, {}, -100 - static_cast<int>(slot)});
+            // 先算好标记再自增：以前写在同一条调用里，slot 读写的先后由编译器决定（clang 报 -Wunsequenced）。
+            const int marker = -100 - static_cast<int>(slot);
+            result.insert(result.begin() + static_cast<long>(slot), {hit.second->word, {}, marker});
+            ++slot;
             if (result.size() == 90) break;
         }
         // 5) 只吃掉一半拼音的候选：按契合度从高到低，最后才是它们。

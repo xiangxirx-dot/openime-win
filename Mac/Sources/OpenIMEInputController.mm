@@ -25,10 +25,8 @@ static NSString* ns(const std::wstring& wide) {
         _candidateHints = @[];
         _panel = [[IMKCandidates alloc] initWithServer:server
                                             panelType:kIMKSingleColumnScrollingCandidatePanel];
-        [_panel setAttributes:@{
-            (NSString*)kIMKCandidatesFontSizeAttribute : @(18),
-            (NSString*)kIMKCandidatesVerticalPanelAttribute : @YES,
-        }];
+        // IMKCandidates 的外观键就是 NSAttributedString 的那套（字体等），没有单独的字号键。
+        [_panel setAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:18]}];
     }
     return self;
 }
@@ -71,7 +69,7 @@ static NSString* ns(const std::wstring& wide) {
           replacementRange:NSMakeRange(NSNotFound, 0)];
     [self refreshCandidates];
     [_panel setCandidateData:_candidateWords];
-    [_panel show:kIMKLocateCaretPosition];
+    [_panel show:kIMKLocateCandidatesBelowHint];
 }
 
 - (void)clearComposition:(id)client {
