@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// macOS 上的 rime 后端：与 App/src/rime_backend.cpp 同一组接口，改用 librime 的 C API。
-// 词库、方案都来自 Resources/rime-data（Windows 版 resources/rime/runtime/rime-data 的副本）。
+// 非 Windows 平台（macOS / Linux）上的 rime 后端：与 App/src/rime_backend.cpp 同一组接口，
+// 改用 librime 的 C API。词库、方案都来自 Resources/rime-data（Windows 版
+// resources/rime/runtime/rime-data 的副本）。
 
 #include "rime_backend.h"
 #include "rime_api.h"
@@ -11,6 +12,7 @@
 #include <string>
 #include <vector>
 
+namespace pinyin {
 namespace {
 
 std::string env_or(const char* key, const char* fallback) {
@@ -39,7 +41,7 @@ std::wstring widen(const std::string& utf8) {
     return out;
 }
 
-// rime 的 C API 是全局状态，这里只开一个 session，所有调用串行化。
+// librime 的 C API 是全局状态：一个进程只有一个 session，所有调用串行化。
 struct RimeState {
     std::mutex lock;
     bool ready = false;
@@ -56,8 +58,8 @@ bool ensure_ready_locked() {
     if (s.ready && s.session) return true;
 
     const std::string shared = env_or("OPENIME_RIME_DATA", "");
-    const std::string user = env_or("OPENIME_RIME_USER", "");
-    if (shared.empty() || user.empty()) return false;
+    const std::string user = env_or("OPENIME_RIME_USER", env_or("HOME", "/tmp"));
+    if (shared.empty()) return false;
 
     RimeApi* api = rime_get_api();
     if (!api) return false;
@@ -74,7 +76,7 @@ bool ensure_ready_locked() {
 
     api->setup(&traits);
     api->initialize(&traits);
-    // 第一次跑（user 目录里还没有 build/）需要现编词库，可能要几十秒。
+    // 第一次跑（user 目录里还没有 build/）要现编词库，几十秒。
     api->start_maintenance(True);
     api->join_maintenance_thread();
 
@@ -85,8 +87,8 @@ bool ensure_ready_locked() {
 
 }  // namespace
 
-std::vector<pinyin::Choice> rime_choices(const std::string& code, size_t want, bool* more) {
-    std::vector<pinyin::Choice> out;
+std::vector<Choice> rime_choices(const std::string& code, size_t want, bool* more) {
+    std::vector<Choice> out;
     if (more) *more = false;
     RimeState& s = state();
     std::lock_guard<std::mutex> guard(s.lock);
@@ -100,7 +102,7 @@ std::vector<pinyin::Choice> rime_choices(const std::string& code, size_t want, b
 
     const int count = ctx.menu.num_candidates;
     for (int i = 0; i < count && out.size() < want; ++i) {
-        pinyin::Choice choice;
+        Choice choice;
         choice.word = widen(ctx.menu.candidates[i].text ? ctx.menu.candidates[i].text : "");
         choice.hint = widen(ctx.menu.candidates[i].comment ? ctx.menu.candidates[i].comment : "");
         choice.index = i;
@@ -111,11 +113,29 @@ std::vector<pinyin::Choice> rime_choices(const std::string& code, size_t want, b
     return out;
 }
 
-std::vector<pinyin::Choice> rime_choices(const std::string& code) {
-    return rime_choices(code, 64, nullptr);
+std::vector<Choice> rime_choices(const std::string& code) {
+    return rime_choices(code, kRimeFull, nullptr);
 }
 
-// 取「整串提交」会得到什么，用于长句的首选预判（Windows 版是 commit_text_preview）。
+Resolution rime_resolve(const std::string& code, int index, bool allow_partial) {
+    (void)allow_partial;
+    Resolution resolution;
+    RimeState& s = state();
+    std::lock_guard<std::mutex> guard(s.lock);
+    if (!ensure_ready_locked()) return resolution;
+
+    RimeApi* api = rime_get_api();
+    if (!api->set_input(s.session, code.c_str())) return resolution;
+    if (index >= 0 && !api->select_candidate(s.session, static_cast<size_t>(index))) return resolution;
+
+    RIME_STRUCT(RimeCommit, commit);
+    if (api->get_commit(s.session, &commit)) {
+        if (commit.text) resolution.text = widen(commit.text);
+        api->free_commit(&commit);
+    }
+    return resolution;
+}
+
 std::vector<std::wstring> rime_preview(const std::string& code, size_t limit) {
     std::vector<std::wstring> out;
     RimeState& s = state();
@@ -133,3 +153,27 @@ std::vector<std::wstring> rime_preview(const std::string& code, size_t limit) {
     if (out.size() > limit) out.resize(limit);
     return out;
 }
+
+bool rime_loaded() {
+    RimeState& s = state();
+    std::lock_guard<std::mutex> guard(s.lock);
+    return ensure_ready_locked();
+}
+
+bool rime_set_option(const std::string& name, bool value) {
+    RimeState& s = state();
+    std::lock_guard<std::mutex> guard(s.lock);
+    if (!ensure_ready_locked()) return false;
+    RimeApi* api = rime_get_api();
+    return api->set_option(s.session, name.c_str(), value ? True : False) == True;
+}
+
+bool rime_get_option(const std::string& name) {
+    RimeState& s = state();
+    std::lock_guard<std::mutex> guard(s.lock);
+    if (!ensure_ready_locked()) return false;
+    RimeApi* api = rime_get_api();
+    return api->get_option(s.session, name.c_str()) == True;
+}
+
+}  // namespace pinyin
