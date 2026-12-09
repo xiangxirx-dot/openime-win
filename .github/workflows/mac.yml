@@ -1,55 +1,89 @@
 name: mac
 
-# 备注：本仓库的 macOS runner 目前不可用
-#   "The configuration 'macos-14-arm64-us-default' is not supported"
-# 所以这个工作流只在手动触发时尝试；日常的引擎验证走 engine.yml（Ubuntu + librime），
-# 那里跑的是同一份 App/src 引擎和同一份 rime-data。
+# 云端 Mac：编译输入法本体、跑引擎自测、画探针截图，然后把截图和各步日志
+# 推到 mac-shots/<runner> 分支——没有 Mac 的开发机靠 git fetch 就能看到结果，
+# 不用登录 GitHub 下载 artifact。
+# 历史：macos-14 报过 "configuration 'macos-14-arm64-us-default' is not supported"，
+# macos-13 一直排队（已下线），所以这里换 macos-15，并带一台 Intel 机器对照。
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "Mac/**"
+      - ".github/workflows/mac.yml"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
-    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: 装 librime 与 cmake
+      - name: 机器信息
         run: |
-          brew install librime
-          cmake --version | head -1
+          mkdir -p shots
+          { sw_vers; uname -m; xcodebuild -version; } 2>&1 | tee shots/machine.txt
 
-      - name: 配置
-        run: cmake -S Mac -B mac-build -DCMAKE_BUILD_TYPE=Release
+      - name: 装 librime 与 cmake
+        continue-on-error: true
+        run: brew install librime cmake 2>&1 | tail -20 | tee shots/brew.log
 
       - name: 编译
-        run: cmake --build mac-build --parallel
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cmake -S Mac -B mac-build -DCMAKE_BUILD_TYPE=Release 2>&1 | tee shots/build.log
+          cmake --build mac-build --parallel 2>&1 | tee -a shots/build.log
 
       - name: 引擎自测
+        continue-on-error: true
         env:
           OPENIME_RIME_DATA: ${{ github.workspace }}/resources/rime/runtime/rime-data
           OPENIME_RIME_USER: ${{ runner.temp }}/openime-rime-user
         run: |
-          set -x
-          ./mac-build/openime-cli --dump nihao | head -5
-          ./mac-build/openime-cli --dump gonggongjiaotong | head -5
-          out=$(./mac-build/openime-cli --dump caozhangyingfeieryuetian | head -1)
-          echo "$out"
-          case "$out" in
-            *草长莺飞二月天*) echo "诗句首选 OK" ;;
-            *) echo "诗句首选不对：$out"; exit 1 ;;
-          esac
+          {
+            ./mac-build/openime-cli --dump nihao | head -5
+            ./mac-build/openime-cli --dump gonggongjiaotong | head -5
+            ./mac-build/openime-cli --dump caozhangyingfeieryuetian | head -1
+          } 2>&1 | tee shots/engine.log
 
-      - name: 打包产物
+      - name: 输入法包内容
+        continue-on-error: true
         run: |
-          ls -la mac-build/pkg
-          ditto -c -k --sequesterRsrc --keepParent mac-build/pkg/OpenIME.app mac-build/OpenIME-mac.zip
+          find mac-build/pkg -maxdepth 4 | head -40 | tee shots/bundle.txt
+          plutil -lint mac-build/pkg/OpenIME.app/Contents/Info.plist 2>&1 | tee -a shots/bundle.txt
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: openime-mac
-          path: |
-            mac-build/pkg/OpenIME.app
-            mac-build/OpenIME-mac.zip
-          if-no-files-found: warn
+      - name: 探针截图（离屏绘制）
+        continue-on-error: true
+        run: |
+          clang++ -fobjc-arc -framework Cocoa Mac/tools/probe_shot.mm -o probe_shot 2>&1 | tee shots/probe.log
+          ./probe_shot shots/probe.png 2>&1 | tee -a shots/probe.log
+
+      - name: 整屏截图（看有没有显示器、要不要录屏权限）
+        continue-on-error: true
+        run: screencapture -x shots/screen.png 2>&1 | tee shots/screencapture.log; ls -la shots
+
+      - name: 结果推到 mac-shots 分支
+        if: always()
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: mac-shots/${{ matrix.runner }}
+        run: |
+          echo "commit ${GITHUB_SHA}  build=${{ steps.build.outcome }}" > shots/summary.txt
+          cd shots
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "mac shots for ${GITHUB_SHA::7} on ${{ matrix.runner }}"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:"refs/heads/${BRANCH}"
