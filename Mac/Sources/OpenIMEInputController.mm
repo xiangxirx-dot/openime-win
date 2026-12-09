@@ -89,9 +89,6 @@ static NSString* ns(const std::wstring& wide) {
         return;
     }
     NSString* word = _candidateWords[index];
-    const std::wstring wide((const wchar_t*)word.UTF8String);   // 占位，下面用 UTF-16 走正经路径
-    (void)wide;
-
     [client insertText:word replacementRange:NSMakeRange(NSNotFound, 0)];
     // 上屏后记一次上文搭配（engine 内部维护 bigram）
     std::wstring logged;
@@ -115,11 +112,11 @@ static NSString* ns(const std::wstring& wide) {
     // 字母：进入组合
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
         if (_code.length == 0 && (flags & NSEventModifierFlagShift)) return NO;   // Shift+字母交给系统
-        NSString* lower = [[chars lowercaseString] copy];
-        NSString* merged = [_code stringByAppendingString:lower];
+        // 手动内存管理（未开 ARC）：stringByAppendingString 返回的是 autorelease 对象，
+        // 这次按键处理完就会被释放，存进成员之前必须 copy 一份自己持有。
+        NSString* merged = [[_code stringByAppendingString:[chars lowercaseString]] copy];
         [_code release];
         _code = merged;
-        [lower release];
         [self updateComposition:client];
         return YES;
     }

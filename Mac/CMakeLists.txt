@@ -64,5 +64,8 @@ if(APPLE)
     add_custom_command(TARGET OpenIME POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${RIME_DATA} "$<TARGET_BUNDLE_DIR:OpenIME>/Contents/Resources/rime-data"
-        COMMENT "复制 rime-data 进包")
+        # 引擎在「模块所在目录」找基础词表；main.mm 把模块路径指到 Resources 下
+        COMMAND ${CMAKE_COMMAND} -E copy
+            ${REPO_ROOT}/App/data/base-phrases.txt "$<TARGET_BUNDLE_DIR:OpenIME>/Contents/Resources/base-phrases.txt"
+        COMMENT "复制 rime-data 与基础词表进包")
 endif()

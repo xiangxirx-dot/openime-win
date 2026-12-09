@@ -58,9 +58,15 @@ bool ensure_ready_locked() {
     if (s.ready && s.session) return true;
 
     const std::string shared = env_or("OPENIME_RIME_DATA", "");
-    const std::string home = env_or("HOME", "/tmp");
-    const std::string user = env_or("OPENIME_RIME_USER", home.c_str());
     if (shared.empty()) return false;
+    // 用户目录绝不能落在 $HOME 根上：rime 会往里写 build/、user.yaml、installation.yaml。
+#ifdef __APPLE__
+    const std::string fallback = env_or("HOME", "/tmp") + "/Library/Application Support/OpenIME/Rime";
+#else
+    const std::string data_home = env_or("XDG_DATA_HOME", (env_or("HOME", "/tmp") + "/.local/share").c_str());
+    const std::string fallback = data_home + "/openime/rime";
+#endif
+    const std::string user = env_or("OPENIME_RIME_USER", fallback.c_str());
 
     RimeApi* api = rime_get_api();
     if (!api) return false;
