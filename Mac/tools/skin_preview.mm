@@ -3,7 +3,7 @@
 // Addons/tools/preview.exe（OPENIME_SHOT_STATIC=1）截图并排对照。
 //
 //   skin_preview <输出目录> <皮肤文件>...
-//   OPENIME_SHOT_SCALE=1.5   每点多少像素（默认 1.5，对应 Windows 150% 缩放的截图）
+//   OPENIME_SHOT_SCALE=2     每点多少像素（默认 2，对应 Windows 200% 缩放的截图）
 //   OPENIME_SHOT_FOCUS=N     键盘聚焦第 N 个候选（从 1 数）
 //   OPENIME_SHOT_HOVER=N     鼠标悬停第 N 个候选
 //   OPENIME_FORCE_THEME=light|dark
@@ -49,7 +49,7 @@ int main(int argc, const char** argv) {
         [[NSFileManager defaultManager] createDirectoryAtPath:out_dir withIntermediateDirectories:YES
                                                    attributes:nil error:nil];
         const char* scale_text = std::getenv("OPENIME_SHOT_SCALE");
-        const double scale = scale_text && *scale_text ? std::atof(scale_text) : 1.5;
+        const double scale = scale_text && *scale_text ? std::atof(scale_text) : 2.0;
         const double margin = env_int("OPENIME_SHOT_MARGIN", 0);   // 像素
 
         int failures = 0;
@@ -77,7 +77,7 @@ int main(int argc, const char** argv) {
             const size_t sheet_w = w + 2 * static_cast<size_t>(margin), sheet_h = h + 2 * static_cast<size_t>(margin);
             CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             CGContextRef sheet = CGBitmapContextCreate(nullptr, sheet_w, sheet_h, 8, sheet_w * 4, space,
-                kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) | static_cast<uint32_t>(kCGBitmapByteOrder32Big));
             CGColorSpaceRelease(space);
             CGContextSetRGBFillColor(sheet, 18 / 255.0, 15 / 255.0, 24 / 255.0, 1);
             CGContextFillRect(sheet, CGRectMake(0, 0, sheet_w, sheet_h));

@@ -75,7 +75,7 @@ jobs:
         continue-on-error: true
         env:
           OPENIME_FORCE_THEME: light
-          OPENIME_SHOT_SCALE: "1.5"
+          OPENIME_SHOT_SCALE: "2"
         run: ./mac-build/skin_preview shots/skins skins/*.openime-skin 2>&1 | tee shots/skins.log
 
       - name: 整屏截图（看有没有显示器、要不要录屏权限）

@@ -448,7 +448,7 @@ struct Canvas {
         height = static_cast<size_t>(std::ceil(points_h * scale));
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         ctx = CGBitmapContextCreate(nullptr, width, height, 8, width * 4, space,
-            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+            static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) | static_cast<uint32_t>(kCGBitmapByteOrder32Big));
         CGColorSpaceRelease(space);
         if (!ctx) return;
         if (opaque_black) {
