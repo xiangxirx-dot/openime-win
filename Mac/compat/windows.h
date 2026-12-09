@@ -318,3 +318,6 @@ inline int MulDiv(int number, int numerator, int denominator) {
     const long long adjusted = (product >= 0) == (denominator > 0) ? product + half : product - half;
     return static_cast<int>(adjusted / denominator);
 }
+#ifndef ARRAYSIZE
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
