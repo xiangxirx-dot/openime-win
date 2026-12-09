@@ -58,7 +58,8 @@ bool ensure_ready_locked() {
     if (s.ready && s.session) return true;
 
     const std::string shared = env_or("OPENIME_RIME_DATA", "");
-    const std::string user = env_or("OPENIME_RIME_USER", env_or("HOME", "/tmp"));
+    const std::string home = env_or("HOME", "/tmp");
+    const std::string user = env_or("OPENIME_RIME_USER", home.c_str());
     if (shared.empty()) return false;
 
     RimeApi* api = rime_get_api();
@@ -165,7 +166,8 @@ bool rime_set_option(const std::string& name, bool value) {
     std::lock_guard<std::mutex> guard(s.lock);
     if (!ensure_ready_locked()) return false;
     RimeApi* api = rime_get_api();
-    return api->set_option(s.session, name.c_str(), value ? True : False) == True;
+    api->set_option(s.session, name.c_str(), value ? True : False);   // librime 的 set_option 返回 void
+    return true;
 }
 
 bool rime_get_option(const std::string& name) {
@@ -173,7 +175,7 @@ bool rime_get_option(const std::string& name) {
     std::lock_guard<std::mutex> guard(s.lock);
     if (!ensure_ready_locked()) return false;
     RimeApi* api = rime_get_api();
-    return api->get_option(s.session, name.c_str()) == True;
+    return api->get_option(s.session, name.c_str()) != 0;
 }
 
 }  // namespace pinyin
