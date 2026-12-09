@@ -21,6 +21,10 @@ struct PixelRect {
     long height() const { return bottom - top; }
 };
 
+struct PixelPoint {
+    long x = 0, y = 0;
+};
+
 // 颜色：不预乘的 RGBA，0..255。a == 255 时画布走不透明快路径。
 struct Color {
     std::uint8_t r = 0, g = 0, b = 0, a = 255;
@@ -38,6 +42,11 @@ public:
     virtual void fill_ellipse(const PixelRect& rect, Color color) = 0;
     virtual void stroke_ellipse(const PixelRect& rect, long width, Color color) = 0;
     virtual void line(long x0, long y0, long x1, long y1, long width, Color color) = 0;
+    // 折线（trace 用）：圆头圆角的笔画。默认拆成一段段 line()，后端可以换成一次画完（GDI 的 Polyline）。
+    virtual void polyline(const std::vector<PixelPoint>& points, long width, Color color) {
+        for (size_t k = 1; k < points.size(); ++k)
+            line(points[k - 1].x, points[k - 1].y, points[k].x, points[k].y, width, color);
+    }
     // 贴图：asset 是 skin.assets 的下标（按 JSON 里的顺序）；src 是贴图里的像素矩形。
     virtual void draw_image(size_t asset, const PixelRect& src, const PixelRect& dst, double opacity) = 0;
     // 贴图尺寸（像素）；不存在返回 false。
@@ -45,6 +54,28 @@ public:
     virtual void push_clip(const PixelRect& rect) = 0;
     virtual void pop_clip() = 0;
 };
+
+// text_fx（§10.5）的查询结果：宿主画第 i 个候选的文字时问一次。
+struct TextFx {
+    bool garbled = false;        // 有没有还没解出的部分
+    size_t revealed = 0;         // 已解出的前缀字数（其余用乱码补齐）
+    std::uint32_t flicker = 0;   // 乱码选字用的滚动数（随时间变）
+    Color color;                 // 乱码部分的颜色
+};
+
+// 乱码选字（旧 decode 的规则）：多数时候取这个词自己的乱码 junk（宿主按平台把 UTF-8 当 GBK 读回来），
+// 偶尔闪过经典的 classic（锟斤拷烫屯）。String 是任意字符串类型（Windows 用 wstring）。
+template <class String>
+String garble_tail(const String& word, const String& junk, const String& classic, size_t revealed, std::uint32_t flicker) {
+    String out;
+    if (classic.empty()) return out;
+    for (size_t i = revealed; i < word.size(); ++i) {
+        const std::uint32_t roll = (flicker >> ((i * 5) % 27)) + static_cast<std::uint32_t>(i) * 7919u;
+        if (!junk.empty() && roll % 5 != 0) out.push_back(junk[(i + roll / 5) % junk.size()]);
+        else out.push_back(classic[roll % classic.size()]);
+    }
+    return out;
+}
 
 struct PaintReport {
     std::vector<std::string> lines;
@@ -59,6 +90,9 @@ public:
     void paint(Runtime& runtime, Layer layer, Canvas& canvas, double px_per_pt, long panel_left, long panel_top);
     // 这一层有没有任何积木（宿主据此决定要不要准备这一层的绘制）。
     bool has_layer(Layer layer) const;
+    // text_fx：第 candidate 个候选（共 count 个，词长 glyphs 字）现在该怎么显示。focused / hovered 是宿主的下标
+    // （没有时传 -1）。多个 text_fx 同时作用时后面的覆盖前面的。
+    TextFx text_fx(Runtime& runtime, size_t candidate, size_t count, size_t glyphs, size_t focused, size_t hovered);
     // 当前帧画了多少粒子（性能统计 / 测试用）。
     size_t particles_drawn() const { return particles_drawn_; }
 
@@ -77,10 +111,20 @@ public:
             Field when, x, y, w, h, color;
         };
         std::vector<Part> parts;
+        // trace：沿路径从 from 画到 to（整圈的比例），多层描边从下往上画。
+        struct Stroke {
+            Field width, color;
+        };
+        std::vector<Stroke> strokes;
+        Field from, to;
         // particles 的 along：沿锚点矩形（内缩 inset、圆角半径 corner）的路径，s 是弧长（点）。
         std::string along;
         Field path_inset, path_corner, path_s;
         std::uint16_t path_length = 0, path_x = 0, path_y = 0;
+        // text_fx
+        std::string target = "all";    // all / focused / hovered / 候选下标
+        Field revealed, flicker;
+        std::uint16_t glyphs = 0;
         Field x2, y2;                  // line
         Field frame, speed, scale;     // clip
         std::vector<std::pair<std::uint16_t, Program>> lets;   // 逐粒子局部量（按顺序）

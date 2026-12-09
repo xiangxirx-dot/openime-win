@@ -168,6 +168,12 @@ private:
     void fx_kick();
     void fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) const;
     bool fx_uses(const char* preset) const;
+    // text_fx（乱码解码）：第 index 个候选现在显示成什么。revealed 之后的部分用 garbage 补齐，颜色写进 color。
+    struct Decoding {
+        size_t revealed = 0;
+        std::wstring garbage;
+    };
+    Decoding fx_text(size_t index, const std::wstring& word, COLORREF& color) const;
     bool fx_idle(ULONGLONG now) const;
     int reveal_start() const;
     void make_star_field();
@@ -200,14 +206,11 @@ private:
     RECT image_bounds_{};
     ULONGLONG fade_start_{};
     ULONGLONG border_start_{};
-    // 熔线与压印的时间窗口：只在打字后的一小段里跑计时器，静止时不占 CPU。
-    ULONGLONG flow_start_{}, flow_until_{};
+    // 浇铸的时间窗口：只在打字后的一小段里跑计时器，静止时不占 CPU。
     ULONGLONG press_start_{}, press_until_{};
-    ULONGLONG seal_start_{}, seal_until_{};
     // 赛博后期（glitch 模块）：信号撕裂只在敲键后两百来毫秒里跑。
     ULONGLONG glitch_start_{}, glitch_until_{};
     // 乱码解码（decode 模块）：候选先以自己的乱码出现，再逐字解出。
-    ULONGLONG decode_start_{}, decode_until_{};
     ULONGLONG sonar_scan_start_{}, sonar_scan_until_{}, sonar_echo_start_{};
     size_t sonar_code_length_{};
     int sonar_direction_ = 1;

@@ -764,116 +764,6 @@ COLORREF mix(COLORREF from, COLORREF to, double progress) {
 }
 
 
-void reveal_border(HDC dc, RECT bounds, int radius, int dpi, COLORREF color, double phase, int density,
-    const SkinGlow& glow) {
-    COLORREF deep = RGB(30, 10, 84), body = RGB(83, 24, 158), core = RGB(148, 104, 255), finish = RGB(220, 224, 255);
-    COLORREF neon[5]{RGB(182, 97, 255), RGB(89, 193, 255), RGB(245, 115, 245), RGB(149, 247, 255),
-        RGB(255, 219, 156)};
-    if (glow.custom) {
-        deep = glow.deep;
-        body = mix(glow.deep, glow.a, 0.42);
-        core = glow.a;
-        finish = mix(glow.a, glow.hot, 0.72);
-        neon[0] = glow.a;
-        neon[1] = glow.b;
-        neon[2] = glow.c;
-        neon[3] = mix(glow.b, glow.hot, 0.55);
-        neon[4] = glow.hot;
-    }
-    const double progress = std::clamp(phase, 0.0, 1.0);
-    if (progress <= 0) return;
-    const int inset = std::max(1, scale(2, dpi));
-    InflateRect(&bounds, -inset, -inset);
-    const int r = std::max<LONG>(0, std::min<LONG>({radius - inset, (bounds.right - bounds.left) / 2,
-        (bounds.bottom - bounds.top) / 2}));
-    std::vector<POINT> path{{(bounds.left + bounds.right) / 2, bounds.top}};
-    const POINT centers[]{{bounds.right - r, bounds.top + r}, {bounds.right - r, bounds.bottom - r},
-        {bounds.left + r, bounds.bottom - r}, {bounds.left + r, bounds.top + r}};
-    for (int corner = 0; corner < 4; ++corner) {
-        for (int part = 0; part <= 6; ++part) {
-            const double angle = (corner - 1 + part / 6.0) * 1.57079632679;
-            path.push_back({centers[corner].x + std::lround(r * std::cos(angle)),
-                centers[corner].y + std::lround(r * std::sin(angle))});
-        }
-    }
-    path.push_back(path.front());
-    const auto length = [](POINT a, POINT b) { return std::hypot(double(b.x - a.x), double(b.y - a.y)); };
-    std::vector<double> distances(path.size());
-    for (size_t i = 1; i < path.size(); ++i)
-        distances[i] = distances[i - 1] + length(path[i - 1], path[i]);
-    const double perimeter = distances.back();
-    double remaining = perimeter * progress;
-    std::vector<POINT> trace{path.front()};
-    for (size_t i = 1; i < path.size() && remaining > 0; ++i) {
-        const auto previous = path[i - 1];
-        const auto next = path[i];
-        const double segment = length(previous, next);
-        const double fraction = segment > 0 ? std::min(1.0, remaining / segment) : 1;
-        trace.push_back({previous.x + std::lround((next.x - previous.x) * fraction),
-            previous.y + std::lround((next.y - previous.y) * fraction)});
-        remaining -= segment;
-    }
-    const auto stroke = [&](int width, COLORREF ink) {
-        if (HPEN pen = CreatePen(PS_SOLID, width, ink)) {
-            const auto old = SelectObject(dc, pen);
-            Polyline(dc, trace.data(), static_cast<int>(trace.size()));
-            SelectObject(dc, old);
-            DeleteObject(pen);
-        }
-    };
-    stroke(std::max(2, scale(9, dpi)), deep);
-    stroke(std::max(2, scale(5, dpi)), body);
-    stroke(std::max(1, scale(2, dpi)), mix(core, color, 0.65));
-    stroke(std::max(1, scale(1, dpi)), finish);
-
-    if (density && phase < 1.42 && trace.size() > 1 && perimeter > 0) {
-        const auto point_at = [&](double distance) {
-            auto segment = std::upper_bound(distances.begin(), distances.end(), distance);
-            const size_t next = std::min(path.size() - 1, static_cast<size_t>(segment - distances.begin()));
-            const size_t previous = next - 1;
-            const double span = distances[next] - distances[previous];
-            const double ratio = span > 0 ? (distance - distances[previous]) / span : 0;
-            return POINT{path[previous].x + std::lround((path[next].x - path[previous].x) * ratio),
-                path[previous].y + std::lround((path[next].y - path[previous].y) * ratio)};
-        };
-        unsigned state = 0xcb98f39u;
-        const auto random = [&] {
-            state = state * 1664525u + 1013904223u;
-            return static_cast<double>(state >> 8) / 16777216.0;
-        };
-        const double head = perimeter * progress;
-        const double tail = std::min(head, perimeter * 0.49);
-        const double afterglow = std::clamp((1.42 - phase) / 0.42, 0.0, 1.0);
-        for (int i = 0; i < density * 3; ++i) {
-            const double age = random();
-            const auto anchor = point_at(head - tail * age);
-            const double angle = random() * 6.283 + phase * (i % 2 ? 2 : -2);
-            const double drift = scale(27, dpi) * random() * (0.18 + 0.82 * age);
-            const auto x = anchor.x + std::lround(drift * std::cos(angle));
-            const auto y = anchor.y + std::lround(drift * std::sin(angle));
-            const double intensity = (0.15 + 0.85 * random()) * (1 - 0.55 * age) * afterglow;
-            const auto dot_color = mix(glow.custom ? glow.deep : RGB(8, 4, 28), neon[i % 5], intensity);
-            const int dot = std::max(1, scale(i % 11 == 0 ? 2 : 1, dpi));
-            if (i % 9 == 0 && intensity > 0.20) {
-                const int ray = std::max(2, scale(i % 18 == 0 ? 5 : 3, dpi));
-                const auto halo_color = mix(glow.custom ? glow.deep : RGB(8, 4, 28), dot_color, 0.52);
-                fill(dc, {x - ray, y, x + ray + 1, y + dot}, halo_color);
-                fill(dc, {x, y - ray, x + dot, y + ray + 1}, halo_color);
-            }
-            fill(dc, {x, y, x + dot, y + dot}, dot_color);
-        }
-        if (phase < 1) {
-            const auto tip = trace.back();
-            const int arm = std::max(3, scale(7, dpi));
-            const COLORREF tail = glow.custom ? mix(glow.a, glow.hot, 0.45) : RGB(164, 112, 255);
-            const COLORREF spark = glow.custom ? glow.hot : RGB(255, 245, 199);
-            fill(dc, {tip.x - arm, tip.y - 1, tip.x + arm + 1, tip.y + 2}, tail);
-            fill(dc, {tip.x - 1, tip.y - arm, tip.x + 2, tip.y + arm + 1}, tail);
-            fill(dc, {tip.x - arm / 2, tip.y, tip.x + arm / 2 + 1, tip.y + 1}, spark);
-            fill(dc, {tip.x, tip.y - arm / 2, tip.x + 1, tip.y + arm / 2 + 1}, spark);
-        }
-    }
-}
 constexpr double reveal_delay = 130.0;
 constexpr double reveal_sweep = 0.66;
 constexpr double reveal_feather = 1 - reveal_sweep;
@@ -1260,92 +1150,6 @@ void resize_stars(HDC dc, int from, int to, int height, int dpi, double time, un
         white_spark(dc, x, y, dpi, std::clamp(flash, 0.0, 1.0), i % 12 == 0);
     }
 }
-// 熔线：分隔线上缓缓流过的一道赤金高光。它是"输入还活着"的信号——只在你敲键后的
-// 一小段时间里亮，松手就暗下去，所以静止时既不抢眼也不烧 CPU。
-void seam_flow(HDC dc, RECT frame, int seam, int dpi, double seconds, double strength,
-    COLORREF base, const SkinGlow& glow) {
-    const int left = scale(3, dpi), right = static_cast<int>(frame.right) - scale(3, dpi);
-    const int span = right - left;
-    if (span < 40) return;
-    const int head = left + static_cast<int>((0.5 - 0.5 * std::cos(seconds * 0.9)) * span);
-    const int trail = std::max(16, scale(54, dpi));
-    const int band = std::max(1, scale(1, dpi));
-    for (int step = 0; step < trail; ++step) {
-        const int x = head - step;
-        if (x < left) break;
-        const double fade = 1.0 - double(step) / trail;
-        const double amount = fade * fade;
-        const auto hot = mix(base, glow.hot, strength * (0.30 + 0.62 * fade));
-        const auto warm = mix(base, glow.a, strength * (0.26 + 0.52 * fade));
-        fill(dc, {x, seam - band, x + 1, seam}, mix(warm, hot, 0.25 + amount * 0.6));
-        fill(dc, {x, seam, x + 1, seam + band + 1}, mix(warm, hot, amount));
-        fill(dc, {x, seam - 2 * band, x + 1, seam - band}, mix(base, hot, amount * 0.34));
-        fill(dc, {x, seam + band + 1, x + 1, seam + 2 * band + 1}, mix(base, warm, amount * 0.30));
-    }
-    // 头部一小簇飞散的火星，像刚浇下去的铅液溅起来。
-    unsigned random = 0x51ed2fu;
-    for (int i = 0; i < 9; ++i) {
-        const double along = random_unit(random);
-        const double rise = random_unit(random) * (0.75 + 0.25 * std::sin(seconds * 2 + i));
-        const double phase = random_unit(random);
-        const int x = head - static_cast<int>(along * scale(15, dpi));
-        const int y = seam - static_cast<int>(rise * scale(8, dpi));
-        const int dot = std::max(1, scale(phase > 0.82 ? 2 : 1, dpi));
-        fill(dc, {x, y, x + dot, y + dot}, mix(base, glow.hot, strength * (0.26 + 0.58 * (1 - rise))));
-    }
-    // 熔线走过的尾巴上，两滴铅液顺着版面滴下来（滴到一半就看不见了）。
-    for (int i = 0; i < 2; ++i) {
-        const double slot = std::fmod(seconds * 0.55 + i * 0.5, 1.0);
-        const int dx = head - static_cast<int>(scale(30 + 40 * i, dpi));
-        if (dx < left || dx > right) continue;
-        const double fall = slot * slot;
-        const int drop = scale(2, dpi);
-        const int dy = seam + static_cast<int>(fall * scale(26, dpi));
-        const COLORREF liquid = mix(base, mix(glow.c, glow.hot, 0.35), strength * (1.0 - slot) * 0.9);
-        fill(dc, {dx, dy, dx + drop, dy + drop + static_cast<int>(fall * drop)}, liquid);
-    }
-}
-
-
-// ── 落款：右下角砸下一枚朱印。整块面板的"是谁做的"，也是上屏那一刻的句号。
-void seal_stamp(HDC dc, POINT corner, int dpi, double t, const SkinGlow& glow) {
-    // 落款落在文末：corner 是候选行最后一个字的右下角。
-    if (t <= 0 || t >= 1) return;
-    const double press = std::clamp(t / 0.20, 0.0, 1.0);
-    const double ease = 1 - std::pow(1 - press, 3);
-    const double fade = t < 0.74 ? 1.0 : 1.0 - (t - 0.74) / 0.26;
-    const int size = static_cast<int>(scale(27, dpi) * (1.30 - 0.30 * ease));
-    RECT stamp{corner.x - size, corner.y - size, corner.x, corner.y};
-    if (size < 8) return;
-    const COLORREF ink = mix(RGB(158, 38, 30), glow.c, 0.22);
-    const int thin = std::max(1, scale(1, dpi));
-    const int heavy = std::max(2, scale(2, dpi));
-    // 印面：整块压上去的朱色，靠边更亮，像刚按下去的印泥还在渗。
-    fill(dc, stamp, mix(glow.deep, ink, 0.86 * fade));
-    const COLORREF edge = mix(glow.deep, mix(ink, glow.hot, 0.55), fade);
-    fill(dc, {stamp.left, stamp.top, stamp.right, stamp.top + heavy}, edge);
-    fill(dc, {stamp.left, stamp.bottom - heavy, stamp.right, stamp.bottom}, edge);
-    fill(dc, {stamp.left, stamp.top, stamp.left + heavy, stamp.bottom}, edge);
-    fill(dc, {stamp.right - heavy, stamp.top, stamp.right, stamp.bottom}, edge);
-    // 印面里刻出来的界格：两道竖、一道横，远看就是一方篆印。
-    const COLORREF carve = mix(glow.deep, mix(ink, glow.hot, 0.30), 0.55 * fade);
-    const int third = size / 3;
-    fill(dc, {stamp.left + third, stamp.top + heavy, stamp.left + third + thin, stamp.bottom - heavy}, carve);
-    fill(dc, {stamp.right - third - thin, stamp.top + heavy, stamp.right - third, stamp.bottom - heavy}, carve);
-    const int row = stamp.top + size / 2;
-    fill(dc, {stamp.left + heavy, row, stamp.right - heavy, row + thin}, carve);
-    // 边缘一圈很淡的热晕（只在按住的那一下）。
-    if (t < 0.35) {
-        const int bloom = std::max(1, scale(2, dpi));
-        const double heat = (0.35 - t) / 0.35;
-        const COLORREF halo = mix(glow.deep, glow.hot, 0.42 * heat * fade);
-        fill(dc, {stamp.left - bloom, stamp.top - bloom, stamp.right + bloom, stamp.top}, halo);
-        fill(dc, {stamp.left - bloom, stamp.bottom, stamp.right + bloom, stamp.bottom + bloom}, halo);
-        fill(dc, {stamp.left - bloom, stamp.top, stamp.left, stamp.bottom}, halo);
-        fill(dc, {stamp.right, stamp.top, stamp.right + bloom, stamp.bottom}, halo);
-    }
-}
-
 constexpr ULONGLONG pour_duration_ms = 760;
 
 void pour(HDC dc, RECT bounds, int dpi, double t, const SkinGlow& glow) {
@@ -1438,9 +1242,8 @@ void draw(HDC dc, const wchar_t* text, RECT rect, COLORREF color, UINT flags) {
     SetTextColor(dc, color);
     DrawTextW(dc, text, -1, &rect, flags);
 }
-// 乱码解码（decode 模块）：把词按 UTF-8 编码、再当 GBK 读回来——这就是真实世界里
-// 「锟斤拷」「鏂囨湰」那种乱码的来历。敲键后每个候选先以它自己的乱码出现，
-// 再从左到右逐字「解码」成正确的汉字。返回已解出的字数（其余用乱码补齐）。
+// 乱码（text_fx garble，decode 预设用）：把词按 UTF-8 编码、再当 GBK 读回来——这就是真实世界里
+// 「锟斤拷」「鏂囨湰」那种乱码的来历。逐字解出的节奏、选哪个乱码字由效果引擎决定，这里只负责编码转换。
 std::wstring mojibake_of(const std::wstring& word) {
     if (word.empty()) return {};
     const int bytes = WideCharToMultiByte(CP_UTF8, 0, word.c_str(), static_cast<int>(word.size()), nullptr, 0, nullptr, nullptr);
@@ -1455,30 +1258,6 @@ std::wstring mojibake_of(const std::wstring& word) {
     for (const wchar_t ch : wide)
         if (ch >= 0x4E00 && ch <= 0x9FFF) clean.push_back(ch);   // 只留看起来像字的部分
     return clean;
-}
-struct Decoding {
-    size_t revealed = 0;       // 已解码的前缀长度
-    std::wstring garbage;      // 尚未解码部分的乱码
-};
-Decoding decoding_of(const std::wstring& word, size_t index, double elapsed_ms, unsigned seed) {
-    Decoding out;
-    const size_t length = word.size();
-    out.revealed = length;
-    if (elapsed_ms < 0 || length == 0) return out;
-    const double begin = 30.0 + 22.0 * index;
-    const double step = std::min(34.0, 170.0 / double(length));
-    if (elapsed_ms >= begin + step * length) return out;
-    out.revealed = elapsed_ms < begin ? 0 : std::min(length, static_cast<size_t>((elapsed_ms - begin) / step));
-    static const wchar_t classic[] = L"锟斤拷烫屯";
-    const std::wstring junk = mojibake_of(word);
-    const unsigned flicker = static_cast<unsigned>(elapsed_ms / 48) * 2654435761u ^ seed ^ static_cast<unsigned>(index * 40503u);
-    for (size_t i = out.revealed; i < length; ++i) {
-        const unsigned roll = (flicker >> ((i * 5) % 27)) + static_cast<unsigned>(i) * 7919u;
-        // 多数时候是这个词自己的乱码，偶尔闪过一下经典的锟斤拷烫烫烫。
-        if (!junk.empty() && roll % 5 != 0) out.garbage.push_back(junk[(i + roll / 5) % junk.size()]);
-        else out.garbage.push_back(classic[roll % 5]);
-    }
-    return out;
 }
 }
 
@@ -1632,6 +1411,33 @@ public:
         if (region && GetRgnBox(region, &box) != ERROR) blend(region, box, c);
         else if (region) DeleteObject(region);
     }
+    void polyline(const std::vector<openime::fx::PixelPoint>& points, long width, openime::fx::Color c) override {
+        if (points.size() < 2) return;
+        std::vector<POINT> line(points.size());
+        for (size_t k = 0; k < points.size(); ++k) line[k] = {points[k].x, points[k].y};
+        if (c.a == 255) {
+            if (HPEN pen = CreatePen(PS_SOLID, static_cast<int>(width), RGB(c.r, c.g, c.b))) {
+                const auto old = SelectObject(dc_, pen);
+                Polyline(dc_, line.data(), static_cast<int>(line.size()));
+                SelectObject(dc_, old);
+                DeleteObject(pen);
+            }
+            return;
+        }
+        HPEN pen = CreatePen(PS_SOLID, static_cast<int>(width), 0);
+        if (!pen) return;
+        const auto old = SelectObject(dc_, pen);
+        BeginPath(dc_);
+        Polyline(dc_, line.data(), static_cast<int>(line.size()));
+        EndPath(dc_);
+        WidenPath(dc_);
+        HRGN region = PathToRegion(dc_);
+        SelectObject(dc_, old);
+        DeleteObject(pen);
+        RECT box{};
+        if (region && GetRgnBox(region, &box) != ERROR) blend(region, box, c);
+        else if (region) DeleteObject(region);
+    }
     void draw_image(size_t asset, const openime::fx::PixelRect& src, const openime::fx::PixelRect& dst,
         double opacity) override {
         if (asset >= images_.size() || !images_[asset]) return;
@@ -1743,6 +1549,8 @@ void CandidatePopup::load_fx() {
     if (skin_.on("press")) plain.push_back("press.ring");
     if (skin_.on("embers")) plain.push_back("embers");
     if (skin_.on("arrow_glow")) plain.push_back("arrow_glow");
+    if (skin_.on("seal")) plain.push_back("seal");
+    if (skin_.on("decode")) plain.push_back("decode");
     if (!doc.is_object()) {
         const auto hex = [](COLORREF c) {
             char text[8];
@@ -1761,6 +1569,23 @@ void CandidatePopup::load_fx() {
             }
             legacy.push_back(Json::make_object(std::move(args)));
             host->presets.push_back("stars");
+        }
+        if (skin_.border_reveal_ms && !skin_.amount("stars", skin_.sparkles)) {
+            // 描边显形（有星点的皮肤走发光面板，描边由 particle_reveal 画，阶段 E 迁移）。
+            std::vector<std::pair<std::string, Json>> args{{"name", Json::make_string("border")},
+                {"radius", Json::make_number(skin_.radius)}, {"seconds", Json::make_number(skin_.border_reveal_ms / 1000.0)}};
+            if (skin_.glow.custom) {
+                args.emplace_back("deep", hex(skin_.glow.deep));
+                args.emplace_back("body", hex(mix(skin_.glow.deep, skin_.glow.a, 0.42)));
+                args.emplace_back("core", hex(skin_.glow.a));
+                args.emplace_back("finish", hex(mix(skin_.glow.a, skin_.glow.hot, 0.72)));
+            }
+            legacy.push_back(Json::make_object(std::move(args)));
+            host->presets.push_back("border");
+        }
+        if (skin_.on("seam") && skin_.on("orbit") && skin_.border_reveal_ms) {   // 熔线也只在环绕皮肤的光层上
+            legacy.push_back(Json::make_string("seam"));
+            host->presets.push_back("seam");
         }
         if (skin_.on("patrol") && skin_.on("orbit") && skin_.border_reveal_ms) {   // 巡边只画在环绕皮肤的光层上
             legacy.push_back(Json::make_object({{"name", Json::make_string("patrol")},
@@ -1787,6 +1612,20 @@ void CandidatePopup::load_fx() {
     host->runtime.set_freeze(host->freeze);
     host->active = true;
     fx_ = std::move(host);
+}
+
+CandidatePopup::Decoding CandidatePopup::fx_text(size_t index, const std::wstring& word, COLORREF& color) const {
+    Decoding out;
+    out.revealed = word.size();
+    if (!fx_ || !fx_->active || high_contrast() || word.empty()) return out;
+    const std::lock_guard<std::mutex> guard(fx_->lock);
+    const auto style = fx_->painter.text_fx(fx_->runtime, index, candidates_.size(), word.size(), focus_, hover_);
+    if (!style.garbled) return out;
+    out.revealed = style.revealed;
+    static const std::wstring classic = L"锟斤拷烫屯";
+    out.garbage = openime::fx::garble_tail(word, mojibake_of(word), classic, style.revealed, style.flicker);
+    color = RGB(style.color.r, style.color.g, style.color.b);
+    return out;
 }
 
 bool CandidatePopup::fx_uses(const char* preset) const {
@@ -1888,6 +1727,19 @@ void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) cons
         layout.arrow_hover = arrow_hover_ && can_page(arrow_hover_) ? arrow_hover_ : 0;
     }
     fx_->runtime.set_layout(layout);
+    // 面板配色（随深浅色主题变）：background / border / text …… 是表达式里的颜色变量。
+    const auto colors = palette(skin_);
+    const auto put = [&](const char* name, COLORREF c) {
+        fx_->runtime.set_color(name, openime::fx::Value::rgba(GetRValue(c) / 255.0, GetGValue(c) / 255.0, GetBValue(c) / 255.0, 1));
+    };
+    put("background", colors.surface);
+    put("border", colors.border);
+    put("text", colors.primary);
+    put("muted_text", colors.muted);
+    put("selected_text", colors.accent);
+    put("selected_background", colors.selected);
+    put("badge_background", colors.badge);
+    put("badge_text", colors.badge_text);
     fx_->runtime.advance(fx_clock(*fx_, now));
     GdiCanvas canvas(dc, fx_->images, fx_->sizes);
     fx_->painter.paint(fx_->runtime, static_cast<openime::fx::Layer>(layer), canvas, px, frame.left, frame.top);
@@ -2236,7 +2088,7 @@ void CandidatePopup::hide(bool animate) {
     sonar_scan_start_ = sonar_scan_until_ = sonar_echo_start_ = 0;
     sonar_code_length_ = 0;
     sonar_closing_ = false;
-    flow_start_ = flow_until_ = press_start_ = press_until_ = 0;
+    press_start_ = press_until_ = 0;
     fx_event(static_cast<int>(openime::fx::EventKind::close));
     fx_code_length_ = 0;
     if (window_) KillTimer(window_, 8);
@@ -2666,20 +2518,14 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
     }
     if (!effects_enabled_) return;
     const auto now = frame_clock();
-    if (skin_.on("seal") && changed) { seal_start_ = now; seal_until_ = now + 640; }
     // 撕裂：开屏和每次敲键各抖一下，信号接通的那一瞬。
-    if (skin_.on("decode") && (opening || changed)) { decode_start_ = now; decode_until_ = now + 420; }
     if (skin_.on("glitch") && (opening || changed)) { glitch_start_ = now; glitch_until_ = now + (opening ? 340 : 230); }
-    if (skin_.on("seam") && changed && now >= flow_until_) {
-        flow_start_ = now;
-        flow_until_ = now + 1500;
-    }
     if (skin_.on("press") && changed && now >= press_until_) {
         press_start_ = now;
         press_until_ = now + pour_duration_ms;
     }
-    if ((opening && border_start_) || flow_until_ > now || press_until_ > now
-        || seal_until_ > now || glitch_until_ > now || decode_until_ > now)
+    if ((opening && border_start_) || press_until_ > now
+        || glitch_until_ > now)
         pacer().start(window_, 2, kSlowFrameMs);
 }
 void CandidatePopup::make_star_field() {
@@ -2932,8 +2778,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     }
     } else InflateRect(&bounds, -1, -1);
     if (reveal && foreground) {
-        const double delay = glow ? 180.0 : 0.0;
-        const double phase = border_start_ ? (double(now - border_start_) - delay) / skin_.border_reveal_ms : 2.0;
         if (glow) {
             const double time = border_start_ ? double(now - border_start_) : 0;
             particle_reveal(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border,
@@ -2947,11 +2791,9 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
                 orbit_stars(dc, frame, dpi_, time, skin_.border_reveal_ms, star_seed_, star_renderer_,
                     effect_space_, effect_offset_, right);
             }
-        } else {
-            reveal_border(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border, phase,
-                effects_enabled_ ? skin_.amount("stars", skin_.sparkles) : 0, skin_.glow);
         }
     }
+    if (foreground) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::content), now);
     const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
     if (skin_.on("sonar") && decorative && background) paint_sonar(dc, bounds, now);
     if (sonar_closing_) {
@@ -2985,31 +2827,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             1, static_cast<int>(frame.bottom - 2));
         draw_cut(dc, frame, seam, dpi_, double(now - border_start_), skin_.border_reveal_ms,
             scale(skin_.radius, dpi_), star_seed_ ^ 0xb12eaul, star_renderer_, skin_.glow);
-        if (skin_.on("seam") && effects_enabled_ && flow_until_ > now) {
-            const double strength = std::min({1.0, double(now - flow_start_) / 160.0,
-                double(flow_until_ - now) / 250.0});
-            seam_flow(dc, frame, seam, dpi_, double(now - flow_start_) / 1000.0,
-                strength, colors.border, skin_.glow);
-        }
-    }
-    double seal_t = -1;
-    if (skin_.on("seal") && effects_enabled_ && now < seal_until_)
-        seal_t = double(now - seal_start_) / 640.0;
-    if (const char* freeze = std::getenv("OPENIME_SEAL_FREEZE"))  // 调试：定格落款
-        seal_t = std::atof(freeze);
-    if (seal_t >= 0 && !candidates_.empty()) {
-        // 落款贴在文末的右下角，放不下就整体往回收，不压最后一个词。
-        const RECT& last = candidates_.back().bounds;
-        const int widest = scale(37, dpi_);
-        int x = last.right + scale(6, dpi_);
-        int y = last.bottom + scale(2, dpi_);
-        const int limit_x = bounds.right - scale(5, dpi_);
-        const int limit_y = bounds.bottom - scale(2, dpi_);
-        const int floor_y = bounds.top + widest + scale(2, dpi_);
-        if (x > limit_x) x = limit_x;
-        if (y > limit_y) y = limit_y;
-        if (y < floor_y) y = floor_y;
-        if (x - widest > bounds.left) seal_stamp(dc, POINT{x, y}, dpi_, seal_t, skin_.glow);
     }
     if (glow || pass == 0) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::glow), now);
     const int inset = scale(6, dpi_);
@@ -3029,12 +2846,8 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         const wchar_t number[] = {static_cast<wchar_t>(L'1' + i), L'\0'};
         draw(dc, number, badge, first ? colors.accent : colors.badge_text, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
         const RECT text{badge.right + inset, box.top, box.right - inset, box.bottom};
-        double decode_ms = -1;
-        if (skin_.on("decode") && effects_enabled_ && decode_start_ && now < decode_until_)
-            decode_ms = double(now - decode_start_);
-        if (const char* freeze = std::getenv("OPENIME_DECODE_FREEZE"))  // 调试：定格解码（毫秒）
-            decode_ms = std::atof(freeze);
-        const Decoding decoding = decoding_of(choice.word, i, decode_ms, star_seed_);
+        COLORREF garbage_color = skin_.glow.a;
+        const Decoding decoding = fx_text(i, choice.word, garbage_color);
         const std::wstring shown = choice.word.substr(0, decoding.revealed) + decoding.garbage;
         if (glow) {
             const POINT directions[]{{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,1},{-1,1},{1,-1}};
@@ -3068,7 +2881,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             }
             RECT tail = text;
             tail.left += extent.cx;
-            draw(dc, decoding.garbage.c_str(), tail, skin_.glow.a,
+            draw(dc, decoding.garbage.c_str(), tail, garbage_color,
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
     }
@@ -3884,8 +3697,8 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             }
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
-                && now >= self->flow_until_ && now >= self->press_until_
-                && now >= self->glitch_until_ && now >= self->decode_until_
+                && now >= self->press_until_
+                && now >= self->glitch_until_
                 && !self->resize_started_ && !self->skin_.on("orbit") && self->fx_idle(now)) {
                 pacer().stop(window, 2);
                 self->fx_kick();   // 只剩空闲效果在等：改用定时器 8 睡到那一刻

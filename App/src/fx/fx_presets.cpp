@@ -11,6 +11,10 @@
 //   embers      —— embers 模块（余烬）
 //   patrol      —— 巡边（环绕皮肤：敲键后一颗亮珠拖着光尾沿版框内侧走一圈）
 //   arrow_glow  —— 翻页箭头：悬停亮一圈辉光，点击迸一圈往外散的光环
+//   border      —— 描边显形（没有发光面板的皮肤：打开时描一圈霓虹边）
+//   seam        —— 熔线（环绕皮肤：拼音行下的分隔线上流过一段熔液）
+//   seal        —— 落款（文末右下角砸下一枚朱印）
+//   decode      —— 乱码解码：打开 / 敲键后每个候选先是乱码，再从左到右逐字解出来
 //   stars       —— 底板上的星点（sparkles / modules.stars）；GPU 星场（光层）仍是旧代码
 //
 // 写法说明：旧实现都在设备像素上取整（scale() = MulDiv(v, dpi, 96)，int 截断），
@@ -167,13 +171,147 @@ constexpr const char* arrow_glow = R"json([
     "width": "max(1, round(2 * dpi) - floor(p * max(1, round(dpi)))) / dpi", "color": "mix(glow_hot, glow_c, p)" }
 ])json";
 
+// 熔线：敲键后一段熔液沿拼音行下的分隔线来回流一趟，头部溅起火星，尾巴上滴下两滴。
+// 头部火星的位置是旧代码里固定种子 0x51ed2f 的随机序列，原样写成常量（所以每次都一样）。
+constexpr const char* seam = R"json({ "effects": [
+  { "type": "group", "id": "seam", "on": ["key", "backspace"], "duration": 1.5, "retrigger": "ignore", "layer": "glow",
+    "effects": [
+  { "type": "particles", "id": "trail",
+    "count": "max(16, round(54 * dpi))",
+    "let": {
+      "left": "round(panel.x * dpi) + round(3 * dpi)",
+      "right": "round(panel.right * dpi) - round(3 * dpi)",
+      "span": "right - left",
+      "S": "clamp(round(seam.y * dpi), 1, max(1, round(panel.bottom * dpi) - 2))",
+      "head": "left + floor((0.5 - 0.5 * cos(t * 0.9)) * span)",
+      "strength": "min(1, t / 0.16, (1.5 - t) / 0.25)",
+      "trail": "max(16, round(54 * dpi))",
+      "band": "max(1, round(dpi))",
+      "col": "head - i",
+      "fade": "1 - i / trail",
+      "amount": "fade * fade",
+      "hot": "snap(mix(border, glow_hot, strength * (0.30 + 0.62 * fade)))",
+      "warm": "snap(mix(border, glow_a, strength * (0.26 + 0.52 * fade)))"
+    },
+    "alpha": "span >= 40 and col >= left ? 1 : 0",
+    "x": "col / dpi", "y": "(S - band) / dpi", "w": "1 / dpi", "h": "band / dpi",
+    "color": "mix(warm, hot, 0.25 + amount * 0.6)",
+    "parts": [
+      { "x": "col / dpi", "y": "S / dpi", "w": "1 / dpi", "h": "(band + 1) / dpi", "color": "mix(warm, hot, amount)" },
+      { "x": "col / dpi", "y": "(S - 2 * band) / dpi", "w": "1 / dpi", "h": "band / dpi", "color": "mix(border, hot, amount * 0.34)" },
+      { "x": "col / dpi", "y": "(S + band + 1) / dpi", "w": "1 / dpi", "h": "band / dpi", "color": "mix(border, warm, amount * 0.30)" } ] },
+  { "type": "particles", "id": "splash", "count": 9,
+    "let": {
+      "left": "round(panel.x * dpi) + round(3 * dpi)",
+      "right": "round(panel.right * dpi) - round(3 * dpi)",
+      "span": "right - left",
+      "S": "clamp(round(seam.y * dpi), 1, max(1, round(panel.bottom * dpi) - 2))",
+      "head": "left + floor((0.5 - 0.5 * cos(t * 0.9)) * span)",
+      "strength": "min(1, t / 0.16, (1.5 - t) / 0.25)",
+      "along": "pick(i, 0.05736875534057617, 0.5336467623710632, 0.3600271940231323, 0.2992119789123535, 0.4757428765296936, 0.696634829044342, 0.33131301403045654, 0.5505005717277527, 0.2260088324546814)",
+      "rise": "pick(i, 0.03873640298843384, 0.6949772238731384, 0.5725089311599731, 0.05565458536148071, 0.19645512104034424, 0.34929877519607544, 0.0881047248840332, 0.20526129007339478, 0.6351909637451172) * (0.75 + 0.25 * sin(t * 2 + i))",
+      "phase": "pick(i, 0.9693427681922913, 0.20816153287887573, 0.7356290817260742, 0.7266224026679993, 0.7727654576301575, 0.8364338278770447, 0.8412299156188965, 0.7880277633666992, 0.5311908721923828)",
+      "dot": "max(1, round((phase > 0.82 ? 2 : 1) * dpi))"
+    },
+    "alpha": "span >= 40 ? 1 : 0",
+    "x": "(head - floor(along * round(15 * dpi))) / dpi", "y": "(S - floor(rise * round(8 * dpi))) / dpi",
+    "size": "dot / dpi",
+    "color": "mix(border, glow_hot, strength * (0.26 + 0.58 * (1 - rise)))" },
+  { "type": "particles", "id": "drops", "count": 2,
+    "let": {
+      "left": "round(panel.x * dpi) + round(3 * dpi)",
+      "right": "round(panel.right * dpi) - round(3 * dpi)",
+      "span": "right - left",
+      "S": "clamp(round(seam.y * dpi), 1, max(1, round(panel.bottom * dpi) - 2))",
+      "head": "left + floor((0.5 - 0.5 * cos(t * 0.9)) * span)",
+      "strength": "min(1, t / 0.16, (1.5 - t) / 0.25)",
+      "slot": "fract(t * 0.55 + i * 0.5)",
+      "dx": "head - round((30 + 40 * i) * dpi)",
+      "fall": "slot * slot",
+      "drop": "round(2 * dpi)",
+      "dy": "S + floor(fall * round(26 * dpi))"
+    },
+    "alpha": "span >= 40 and dx >= left and dx <= right ? 1 : 0",
+    "x": "dx / dpi", "y": "dy / dpi", "w": "drop / dpi", "h": "(drop + floor(fall * drop)) / dpi",
+    "color": "mix(border, snap(mix(glow_c, glow_hot, 0.35)), strength * (1 - slot) * 0.9)" } ] } ] })json";
+
+// 落款：敲键后文末右下角砸下一枚朱印（印面 + 四边 + 界格 + 按下那一下的热晕，共 12 块）。
+// 旧代码在底板和光层都画了一遍（发光面板两张图都要有），这里同样放两份，只有 layer 不同。
+constexpr const char* seal_body = R"json(
+  { "type": "particles", "id": "seal.$layer", "on": ["key", "backspace"], "duration": 0.64, "retrigger": "restart",
+    "layer": "$layer", "when": "count > 0 and p > 0 and p < 1",
+    "count": "p < 0.35 ? 12 : 8",
+    "let": {
+      "L": "round(inner.x * dpi)", "T": "round(inner.y * dpi)",
+      "R": "round(inner.right * dpi)", "B": "round(inner.bottom * dpi)",
+      "widest": "round(37 * dpi)",
+      "cx": "min(round(last.right * dpi) + round(6 * dpi), R - round(5 * dpi))",
+      "cy": "max(min(round(last.bottom * dpi) + round(2 * dpi), B - round(2 * dpi)), T + widest + round(2 * dpi))",
+      "press": "clamp(p / 0.2, 0, 1)",
+      "ease": "1 - (1 - press) ^ 3",
+      "fade": "p < 0.74 ? 1 : 1 - (p - 0.74) / 0.26",
+      "size": "floor(round(27 * dpi) * (1.30 - 0.30 * ease))",
+      "heavy": "max(2, round(2 * dpi))", "thin": "max(1, round(dpi))", "bloom": "max(1, round(2 * dpi))",
+      "third": "floor(size / 3)",
+      "SL": "cx - size", "ST": "cy - size", "row": "cy - size + floor(size / 2)",
+      "ink": "snap(mix(#9E261E, glow_c, 0.22))",
+      "edge": "mix(glow_deep, snap(mix(ink, glow_hot, 0.55)), fade)",
+      "carve": "mix(glow_deep, snap(mix(ink, glow_hot, 0.30)), 0.55 * fade)",
+      "halo": "mix(glow_deep, glow_hot, 0.42 * (0.35 - p) / 0.35 * fade)",
+      "x0": "pick(i, SL, SL, SL, SL, cx - heavy, SL + third, cx - third - thin, SL + heavy, SL - bloom, SL - bloom, SL - bloom, cx)",
+      "y0": "pick(i, ST, ST, cy - heavy, ST, ST, ST + heavy, ST + heavy, row, ST - bloom, cy, ST, ST)",
+      "x1": "pick(i, cx, cx, cx, SL + heavy, cx, SL + third + thin, cx - third, cx - heavy, cx + bloom, cx + bloom, SL, cx + bloom)",
+      "y1": "pick(i, cy, ST + heavy, cy, cy, cy, cy - heavy, cy - heavy, row + thin, ST, cy + bloom, cy, cy)"
+    },
+    "alpha": "size >= 8 and cx - widest > L ? 1 : 0",
+    "x": "x0 / dpi", "y": "y0 / dpi", "w": "(x1 - x0) / dpi", "h": "(y1 - y0) / dpi",
+    "color": "pick(i, mix(glow_deep, ink, 0.86 * fade), edge, edge, edge, edge, carve, carve, carve, halo, halo, halo, halo)" })json";
+
+std::string seal_json() {
+    std::string out = "[";
+    for (const char* layer : {"base", "glow"}) {
+        std::string body = seal_body;
+        for (size_t at = body.find("$layer"); at != std::string::npos; at = body.find("$layer", at))
+            body.replace(at, 6, layer);
+        if (out.size() > 1) out += ",";
+        out += body;
+    }
+    return out + "]";
+}
+
+// 解码：第 i 个候选晚 22 毫秒开始，每字最多 34 毫秒（整个词 170 毫秒内解完）；乱码每 48 毫秒换一次。
+constexpr const char* decode = R"json([
+  { "type": "text_fx", "id": "decode", "on": ["open", "key", "backspace"], "duration": 0.42, "retrigger": "restart",
+    "target": "all",
+    "garble": {
+      "revealed": "t * 1000 < 30 + 22 * i ? 0 : min(glyphs, floor((t * 1000 - 30 - 22 * i) / min(34, 170 / max(1, glyphs))))",
+      "flicker": "floor(t * 1000 / 48)",
+      "color": "glow_a" } }
+])json";
+
+// 描边显形：打开时沿面板轮廓从上沿中点顺时针描一圈霓虹管（四层描边），之后常驻。
+// 系统要求减少动态效果时直接画满。第三层混入面板描边色 border，跟着深浅色主题走。
+constexpr const char* border = R"json({
+  "state": { "border_left": { "min": 0, "max": $seconds, "decay_per_s": 1 } },
+  "effects": [
+  { "type": "set", "id": "border.start", "on": "open", "var": "border_left", "value": $seconds },
+  { "type": "trace", "id": "border", "layer": "content", "static": true,
+    "path": { "around": "panel", "inset": "max(1, round(2 * dpi)) / dpi",
+              "corner": "(round($radius * dpi) - max(1, round(2 * dpi))) / dpi" },
+    "to": "motion == 0 ? 1 : 1 - state.border_left / $seconds",
+    "strokes": [
+      { "width": "max(2, round(9 * dpi)) / dpi", "color": "$deep" },
+      { "width": "max(2, round(5 * dpi)) / dpi", "color": "$body" },
+      { "width": "max(1, round(2 * dpi)) / dpi", "color": "snap(mix($core, border, 0.65))" },
+      { "width": "max(1, round(dpi)) / dpi", "color": "$finish" } ] } ] })json";
+
 struct Param {
     const char* name;
     const char* fallback;
 };
 struct Preset {
     std::string_view name;
-    const char* json;
+    std::string json;
     std::vector<Param> params;
 };
 const std::vector<Preset>& presets() {
@@ -182,6 +320,11 @@ const std::vector<Preset>& presets() {
         {"embers", embers, {}},
         {"patrol", patrol, {{"radius", "8"}}},
         {"arrow_glow", arrow_glow, {}},
+        {"seam", seam, {}},
+        {"border", border, {{"radius", "8"}, {"seconds", "1"}, {"deep", "#1E0A54"}, {"body", "#53189E"},
+            {"core", "#9468FF"}, {"finish", "#DCE0FF"}}},
+        {"seal", seal_json(), {}},
+        {"decode", decode, {}},
         {"stars", stars, {{"count", "40"}, {"orbit", "0"}, {"base", "#161330"}, {"warm", "#FFE09A"},
             {"middle", "#BF97FF"}, {"cool", "#9CDAFF"}}},
     };
@@ -198,7 +341,7 @@ bool is_hex_color(const std::string& text) {
 
 const char* preset_json(std::string_view name) {
     for (const auto& preset : presets())
-        if (preset.name == name) return preset.json;
+        if (preset.name == name) return preset.json.c_str();
     return nullptr;
 }
 

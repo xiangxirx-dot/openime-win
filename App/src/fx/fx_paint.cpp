@@ -65,6 +65,58 @@ bool known_shape(const std::string& kind) {
     return kind == "rect" || kind == "round_rect" || kind == "ring" || kind == "ellipse" || kind == "ellipse_ring"
         || kind == "line";
 }
+// trace 的路径：锚点矩形内缩后，四个圆角各用 6 段折线近似，从上沿中点顺时针走一圈回到起点。
+// 取整方式和旧 reveal_border() 一致（圆角上的点 lround）。
+std::vector<PixelPoint> polygon_path(PixelRect bounds, long radius) {
+    const long r = std::max(0L, std::min({radius, bounds.width() / 2, bounds.height() / 2}));
+    std::vector<PixelPoint> path{{(bounds.left + bounds.right) / 2, bounds.top}};
+    const PixelPoint centers[]{{bounds.right - r, bounds.top + r}, {bounds.right - r, bounds.bottom - r},
+        {bounds.left + r, bounds.bottom - r}, {bounds.left + r, bounds.top + r}};
+    for (int corner = 0; corner < 4; ++corner)
+        for (int part = 0; part <= 6; ++part) {
+            const double angle = (corner - 1 + part / 6.0) * 1.57079632679;
+            path.push_back({centers[corner].x + std::lround(r * std::cos(angle)),
+                centers[corner].y + std::lround(r * std::sin(angle))});
+        }
+    path.push_back(path.front());
+    return path;
+}
+
+// 折线上弧长 [from, to]（像素）这一段。
+std::vector<PixelPoint> sub_path(const std::vector<PixelPoint>& path, double from, double to) {
+    std::vector<PixelPoint> out;
+    const auto length = [](PixelPoint a, PixelPoint b) { return std::hypot(double(b.x - a.x), double(b.y - a.y)); };
+    const auto at = [](PixelPoint a, PixelPoint b, double fraction) {
+        return PixelPoint{a.x + std::lround((b.x - a.x) * fraction), a.y + std::lround((b.y - a.y) * fraction)};
+    };
+    if (path.empty() || to <= from) return out;
+    if (from <= 0) out.push_back(path.front());
+    double skip = from, remaining = to;
+    for (size_t i = 1; i < path.size() && remaining > 0; ++i) {
+        const double segment = length(path[i - 1], path[i]);
+        if (skip > 0) {
+            if (skip >= segment) {
+                skip -= segment;
+                remaining -= segment;
+                continue;
+            }
+            out.push_back(at(path[i - 1], path[i], skip / segment));
+            skip = 0;
+        }
+        const double fraction = segment > 0 ? std::min(1.0, remaining / segment) : 1;
+        out.push_back(at(path[i - 1], path[i], fraction));
+        remaining -= segment;
+    }
+    return out;
+}
+
+double polygon_length(const std::vector<PixelPoint>& path) {
+    double total = 0;
+    for (size_t i = 1; i < path.size(); ++i)
+        total += std::hypot(double(path[i].x - path[i - 1].x), double(path[i].y - path[i - 1].y));
+    return total;
+}
+
 }  // namespace
 
 PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
@@ -175,6 +227,8 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             field("x", plan.x, Type::number, plan.along.empty() ? nullptr : "path.x");
             field("y", plan.y, Type::number, plan.along.empty() ? nullptr : "path.y");
             field("size", plan.size, Type::number, "1");
+            if (item.has("w")) field("w", plan.w, Type::number, nullptr);   // 长方形粒子：w / h 覆盖 size
+            if (item.has("h")) field("h", plan.h, Type::number, nullptr);
             field("alpha", plan.alpha, Type::number, "1");
             field("color", plan.color, Type::color, nullptr);
             const Json& halo = item["halo"];
@@ -224,6 +278,41 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             field("speed", plan.speed, Type::number, "1");
             field("alpha", plan.alpha, Type::number, "1");
             if (item.has("frame")) field("frame", plan.frame, Type::number, nullptr);
+        } else if (effect.type == "trace") {
+            // 路径：{ "around": 锚点, "inset": 内缩, "corner": 圆角半径 }（点）；from / to 是整圈的比例 0–1。
+            const Json& path = item["path"];
+            if (!path.is_object()) fail("trace 的 path 应该是对象");
+            plan.along = path["around"].is_string() ? path["around"].string() : "panel";
+            if (!plan.scope.find(plan.along + ".x")) fail("没有锚点 " + plan.along);
+            field("inset", plan.path_inset, Type::number, "0", &path);
+            field("corner", plan.path_corner, Type::number, "0", &path);
+            field("from", plan.from, Type::number, "0");
+            field("to", plan.to, Type::number, "1");
+            const auto& strokes = item["strokes"].items();
+            if (strokes.empty() || strokes.size() > 8) fail("strokes 要有 1–8 层");
+            for (const auto& stroke_json : strokes) {
+                if (!stroke_json.is_object() || plan.strokes.size() >= 8) break;
+                Plan::Stroke stroke;
+                field("width", stroke.width, Type::number, "1", &stroke_json);
+                field("color", stroke.color, Type::color, nullptr, &stroke_json);
+                plan.strokes.push_back(std::move(stroke));
+            }
+            plan.kind = "trace";
+        } else if (effect.type == "text_fx") {
+            // 不画东西：宿主画候选文字时用 text_fx() 查询。glyphs = 词长；i / n = 候选下标 / 个数。
+            const Json& target = item["target"];
+            if (target.is_number()) plan.target = std::to_string(static_cast<long>(target.number()));
+            else if (target.is_string()) plan.target = target.string();
+            if (plan.target != "all" && plan.target != "focused" && plan.target != "hovered"
+                && !(target.is_number() && target.number() >= 0))
+                fail("target 只能是 all / focused / hovered / 候选下标");
+            const Json& garble = item["garble"];
+            if (!garble.is_object()) fail("text_fx 目前支持 garble（halo / per_glyph 在后续版本）");
+            plan.glyphs = plan.scope.variable("glyphs");
+            field("revealed", plan.revealed, Type::number, "glyphs", &garble);
+            field("flicker", plan.flicker, Type::number, "floor(t * 1000 / 48)", &garble);
+            field("color", plan.color, Type::color, "glow_a", &garble);
+            plan.kind = "text_fx";
         } else if (effect.type == "set" || effect.type == "native") {
             ok = false;   // 不画（native 由宿主自己处理）
         } else {
@@ -239,7 +328,39 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
 }
 
 bool Painter::has_layer(Layer layer) const {
-    return std::any_of(plans_.begin(), plans_.end(), [&](const Plan& plan) { return plan.ok && plan.layer == layer; });
+    return std::any_of(plans_.begin(), plans_.end(),
+        [&](const Plan& plan) { return plan.ok && plan.layer == layer && plan.kind != "text_fx"; });
+}
+
+TextFx Painter::text_fx(Runtime& runtime, size_t candidate, size_t count, size_t glyphs, size_t focused, size_t hovered) {
+    TextFx out;
+    const size_t base_slots = runtime.scope().slot_count();
+    for (const auto& instance : runtime.instances()) {
+        const Effect& effect = *instance.effect;
+        if (effect.type != "text_fx" || !instance.started) continue;
+        const size_t index = static_cast<size_t>(&effect - runtime.effects().data());
+        if (index >= plans_.size() || !plans_[index].ok) continue;
+        const Plan& plan = plans_[index];
+        const bool hit = plan.target == "all" || (plan.target == "focused" && candidate == focused)
+            || (plan.target == "hovered" && candidate == hovered) || plan.target == std::to_string(candidate);
+        if (!hit) continue;
+        Frame frame = runtime.frame_for(instance);
+        std::copy(runtime.slots(), runtime.slots() + base_slots, slots_.begin());
+        frame.slots = slots_.data();
+        const auto& slot = runtime.slot_of();
+        slots_[slot.i] = Value::number(double(candidate));
+        slots_[slot.n] = Value::number(double(count));
+        slots_[plan.glyphs] = Value::number(double(glyphs));
+        frame.index = static_cast<std::uint32_t>(candidate);
+        if (effect.when && effect.when->number(frame) == 0) continue;
+        const double shown = std::clamp(std::floor(plan.revealed.program.number(frame)), 0.0, double(glyphs));
+        out.revealed = static_cast<size_t>(shown);
+        out.garbled = out.revealed < glyphs;
+        const double roll = std::clamp(std::floor(plan.flicker.program.number(frame)), 0.0, 4294967295.0);
+        out.flicker = static_cast<std::uint32_t>(roll) * 2654435761u ^ instance.seed ^ static_cast<std::uint32_t>(candidate * 40503u);
+        out.color = to_color(plan.color.program.eval(frame));
+    }
+    return out;
 }
 
 void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, long left, long top) {
@@ -322,6 +443,27 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
             else if (plan.kind == "ring") canvas.stroke_round_rect(rect, diameter, width, color);
             else if (plan.kind == "ellipse") canvas.fill_ellipse(rect, color);
             else if (plan.kind == "ellipse_ring") canvas.stroke_ellipse(rect, width, color);
+        } else if (effect.type == "trace") {
+            const auto get = [&](const char* suffix) {
+                const auto* entry = plan.scope.find(plan.along + suffix);
+                return entry ? slots_[entry->slot].num() : 0.0;
+            };
+            const long inset = px(number(plan.path_inset));
+            PixelRect bounds{left + px(get(".x")), top + px(get(".y")), 0, 0};
+            bounds.right = bounds.left + px(get(".w")) - inset;
+            bounds.bottom = bounds.top + px(get(".h")) - inset;
+            bounds.left += inset;
+            bounds.top += inset;
+            const auto outline = polygon_path(bounds, px(number(plan.path_corner)));
+            const double total = polygon_length(outline);
+            const double from = std::clamp(number(plan.from), 0.0, 1.0), to = std::clamp(number(plan.to, 1), 0.0, 1.0);
+            const auto points = sub_path(outline, total * from, total * to);
+            if (points.size() < 2) continue;
+            for (const auto& stroke : plan.strokes) {
+                const long width = px(number(stroke.width, 1));
+                const Color color = faded(stroke.color.program.eval(frame), opacity);
+                if (width > 0 && color.a) canvas.polyline(points, width, color);
+            }
         } else if (effect.type == "particles") {
             const double wanted = std::floor(std::clamp(number(plan.count), 0.0, double(max_particles_per_frame)));
             const auto count = static_cast<std::uint32_t>(
@@ -344,21 +486,23 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                 const double alpha = std::clamp(number(plan.alpha, 1), 0.0, 1.0) * opacity;
                 if (alpha <= 0.03) continue;
                 const long size = px(number(plan.size, 1));
-                if (size <= 0) continue;
+                const long width = plan.w.present ? px(number(plan.w)) : size;
+                const long height = plan.h.present ? px(number(plan.h)) : size;
+                if (width <= 0 || height <= 0) continue;
                 const long x = left + px(number(plan.x));
                 const long y = top + px(number(plan.y));
                 if (plan.halo_color.present) {
                     const long reach = px(number(plan.halo_radius, 1));
                     const Color halo = faded(plan.halo_color.program.eval(frame), alpha);
                     if (reach > 0 && halo.a) {
-                        const PixelRect glow{x - reach, y - reach, x + size + reach, y + size + reach};
+                        const PixelRect glow{x - reach, y - reach, x + width + reach, y + height + reach};
                         if (plan.kind == "circle") canvas.fill_ellipse(glow, halo);
                         else canvas.fill_rect(glow, halo);
                     }
                 }
                 const Color color = faded(plan.color.program.eval(frame), alpha);
                 if (!color.a) continue;
-                const PixelRect dot{x, y, x + size, y + size};
+                const PixelRect dot{x, y, x + width, y + height};
                 if (plan.kind == "circle") canvas.fill_ellipse(dot, color);
                 else canvas.fill_rect(dot, color);
                 ++particles_drawn_;

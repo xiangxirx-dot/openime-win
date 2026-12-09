@@ -482,8 +482,12 @@ struct Recording : Canvas {
         PixelRect rect;
         long radius = 0, width = 0;
         Color color;
+        std::vector<PixelPoint> points;
     };
     std::vector<Call> calls;
+    void polyline(const std::vector<PixelPoint>& p, long width, Color c) override {
+        calls.push_back({"polyline", {}, 0, width, c, p});
+    }
     void fill_rect(const PixelRect& r, Color c) override { calls.push_back({"rect", r, 0, 0, c}); }
     void fill_round_rect(const PixelRect& r, long radius, Color c) override { calls.push_back({"round", r, radius, 0, c}); }
     void stroke_round_rect(const PixelRect& r, long radius, long width, Color c) override {
@@ -595,6 +599,158 @@ std::vector<Ring> arrow_glow(const long box[4], int dpi, bool hovered, double pr
         out.push_back({box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow, radius + grow,
             std::max(1L, scale(2, dpi) - static_cast<long>(press * px)), mix(glow.hot, glow.c, press)});
     }
+    return out;
+}
+// paint() 里落款的定位 + seal_stamp()。inner 是 paint() 的 bounds（面板内缩 1 像素）。
+std::vector<Fill> seal(long L, long T, long R, long B, long last_right, long last_bottom, int dpi, double t, const Glow& glow) {
+    std::vector<Fill> out;
+    const long widest = scale(37, dpi);
+    long x = last_right + scale(6, dpi), y = last_bottom + scale(2, dpi);
+    const long limit_x = R - scale(5, dpi), limit_y = B - scale(2, dpi), floor_y = T + widest + scale(2, dpi);
+    if (x > limit_x) x = limit_x;
+    if (y > limit_y) y = limit_y;
+    if (y < floor_y) y = floor_y;
+    if (!(x - widest > L)) return out;
+    if (t <= 0 || t >= 1) return out;
+    const double press = std::clamp(t / 0.20, 0.0, 1.0);
+    const double ease = 1 - std::pow(1 - press, 3);
+    const double fade = t < 0.74 ? 1.0 : 1.0 - (t - 0.74) / 0.26;
+    const long size = static_cast<long>(scale(27, dpi) * (1.30 - 0.30 * ease));
+    const long sl = x - size, st = y - size, sr = x, sb = y;
+    if (size < 8) return out;
+    const Rgb ink = mix({158, 38, 30}, glow.c, 0.22);
+    const long thin = std::max(1L, scale(1, dpi)), heavy = std::max(2L, scale(2, dpi));
+    const auto put = [&](long l, long tp, long r, long b, Rgb c) { out.push_back({l, tp, r, b, c}); };
+    put(sl, st, sr, sb, mix(glow.deep, ink, 0.86 * fade));
+    const Rgb edge = mix(glow.deep, mix(ink, glow.hot, 0.55), fade);
+    put(sl, st, sr, st + heavy, edge);
+    put(sl, sb - heavy, sr, sb, edge);
+    put(sl, st, sl + heavy, sb, edge);
+    put(sr - heavy, st, sr, sb, edge);
+    const Rgb carve = mix(glow.deep, mix(ink, glow.hot, 0.30), 0.55 * fade);
+    const long third = size / 3;
+    put(sl + third, st + heavy, sl + third + thin, sb - heavy, carve);
+    put(sr - third - thin, st + heavy, sr - third, sb - heavy, carve);
+    const long row = st + size / 2;
+    put(sl + heavy, row, sr - heavy, row + thin, carve);
+    if (t < 0.35) {
+        const long bloom = std::max(1L, scale(2, dpi));
+        const double heat = (0.35 - t) / 0.35;
+        const Rgb halo = mix(glow.deep, glow.hot, 0.42 * heat * fade);
+        put(sl - bloom, st - bloom, sr + bloom, st, halo);
+        put(sl - bloom, sb, sr + bloom, sb + bloom, halo);
+        put(sl - bloom, st, sl, sb, halo);
+        put(sr, st, sr + bloom, sb, halo);
+    }
+    return out;
+}
+double random_unit(unsigned& state) {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<double>(state >> 8) / 16777216.0;
+}
+// seam_flow()：frame 左边是 0，right 是面板宽。
+std::vector<Fill> seam(long right_edge, long seam_y, int dpi, double seconds, double strength, Rgb base, const Glow& glow) {
+    std::vector<Fill> out;
+    const auto put = [&](long l, long t, long r, long b, Rgb c) { out.push_back({l, t, r, b, c}); };
+    const long left = scale(3, dpi), right = right_edge - scale(3, dpi);
+    const long span = right - left;
+    if (span < 40) return out;
+    const long head = left + static_cast<long>((0.5 - 0.5 * std::cos(seconds * 0.9)) * span);
+    const long trail = std::max(16L, scale(54, dpi));
+    const long band = std::max(1L, scale(1, dpi));
+    for (long step = 0; step < trail; ++step) {
+        const long x = head - step;
+        if (x < left) break;
+        const double fade = 1.0 - double(step) / trail;
+        const double amount = fade * fade;
+        const Rgb hot = mix(base, glow.hot, strength * (0.30 + 0.62 * fade));
+        const Rgb warm = mix(base, glow.a, strength * (0.26 + 0.52 * fade));
+        put(x, seam_y - band, x + 1, seam_y, mix(warm, hot, 0.25 + amount * 0.6));
+        put(x, seam_y, x + 1, seam_y + band + 1, mix(warm, hot, amount));
+        put(x, seam_y - 2 * band, x + 1, seam_y - band, mix(base, hot, amount * 0.34));
+        put(x, seam_y + band + 1, x + 1, seam_y + 2 * band + 1, mix(base, warm, amount * 0.30));
+    }
+    unsigned random = 0x51ed2fu;
+    for (int i = 0; i < 9; ++i) {
+        const double along = random_unit(random);
+        const double rise = random_unit(random) * (0.75 + 0.25 * std::sin(seconds * 2 + i));
+        const double phase = random_unit(random);
+        const long x = head - static_cast<long>(along * scale(15, dpi));
+        const long y = seam_y - static_cast<long>(rise * scale(8, dpi));
+        const long dot = std::max(1L, scale(phase > 0.82 ? 2 : 1, dpi));
+        put(x, y, x + dot, y + dot, mix(base, glow.hot, strength * (0.26 + 0.58 * (1 - rise))));
+    }
+    for (int i = 0; i < 2; ++i) {
+        const double slot = std::fmod(seconds * 0.55 + i * 0.5, 1.0);
+        const long dx = head - scale(30 + 40 * i, dpi);
+        if (dx < left || dx > right) continue;
+        const double fall = slot * slot;
+        const long drop = scale(2, dpi);
+        const long dy = seam_y + static_cast<long>(fall * scale(26, dpi));
+        const Rgb liquid = mix(base, mix(glow.c, glow.hot, 0.35), strength * (1.0 - slot) * 0.9);
+        put(dx, dy, dx + drop, dy + drop + static_cast<long>(fall * drop), liquid);
+    }
+    return out;
+}
+// decoding_of() 里「解出了几个字」那段（elapsed_ms 是整数毫秒）。
+size_t decode_revealed(size_t length, size_t index, double elapsed_ms) {
+    if (elapsed_ms < 0 || length == 0) return length;
+    const double begin = 30.0 + 22.0 * index;
+    const double step = std::min(34.0, 170.0 / double(length));
+    if (elapsed_ms >= begin + step * length) return length;
+    return elapsed_ms < begin ? 0 : std::min(length, static_cast<size_t>((elapsed_ms - begin) / step));
+}
+// decoding_of() 里选乱码字那段。
+std::u32string decode_garbage(const std::u32string& junk, size_t length, size_t revealed, unsigned flicker) {
+    static const char32_t classic[] = U"锟斤拷烫屯";
+    std::u32string out;
+    for (size_t i = revealed; i < length; ++i) {
+        const unsigned roll = (flicker >> ((i * 5) % 27)) + static_cast<unsigned>(i) * 7919u;
+        if (!junk.empty() && roll % 5 != 0) out.push_back(junk[(i + roll / 5) % junk.size()]);
+        else out.push_back(classic[roll % 5]);
+    }
+    return out;
+}
+// reveal_border() 的描边部分（density = 0：没有发光面板的皮肤星点数总是 0）。
+struct Stroke {
+    long width;
+    Rgb color;
+    std::vector<std::pair<long, long>> points;
+};
+std::vector<Stroke> border(long L, long T, long R, long B, long radius, int dpi, Rgb color, double phase) {
+    const Rgb deep{30, 10, 84}, body{83, 24, 158}, core{148, 104, 255}, finish{220, 224, 255};
+    std::vector<Stroke> out;
+    const double progress = std::clamp(phase, 0.0, 1.0);
+    if (progress <= 0) return out;
+    const long inset = std::max(1L, scale(2, dpi));
+    L += inset; T += inset; R -= inset; B -= inset;
+    const long r = std::max<long>(0, std::min<long>({radius - inset, (R - L) / 2, (B - T) / 2}));
+    std::vector<std::pair<long, long>> path{{(L + R) / 2, T}};
+    const std::pair<long, long> centers[]{{R - r, T + r}, {R - r, B - r}, {L + r, B - r}, {L + r, T + r}};
+    for (int corner = 0; corner < 4; ++corner)
+        for (int part = 0; part <= 6; ++part) {
+            const double angle = (corner - 1 + part / 6.0) * 1.57079632679;
+            path.push_back({centers[corner].first + std::lround(r * std::cos(angle)),
+                centers[corner].second + std::lround(r * std::sin(angle))});
+        }
+    path.push_back(path.front());
+    const auto length = [](auto a, auto b) { return std::hypot(double(b.first - a.first), double(b.second - a.second)); };
+    double perimeter = 0;
+    for (size_t i = 1; i < path.size(); ++i) perimeter += length(path[i - 1], path[i]);
+    double remaining = perimeter * progress;
+    std::vector<std::pair<long, long>> trace{path.front()};
+    for (size_t i = 1; i < path.size() && remaining > 0; ++i) {
+        const auto previous = path[i - 1], next = path[i];
+        const double segment = length(previous, next);
+        const double fraction = segment > 0 ? std::min(1.0, remaining / segment) : 1;
+        trace.push_back({previous.first + std::lround((next.first - previous.first) * fraction),
+            previous.second + std::lround((next.second - previous.second) * fraction)});
+        remaining -= segment;
+    }
+    out.push_back({std::max(2L, scale(9, dpi)), deep, trace});
+    out.push_back({std::max(2L, scale(5, dpi)), body, trace});
+    out.push_back({std::max(1L, scale(2, dpi)), mix(core, color, 0.65), trace});
+    out.push_back({std::max(1L, scale(1, dpi)), finish, trace});
     return out;
 }
 }  // namespace legacy
@@ -777,6 +933,156 @@ void test_group() {
         if (instance.effect->id == "dots/pair" && instance.effect->copy == 0) b = &instance;
     }
     CHECK(a && b && a->seed == b->seed);
+}
+
+void test_legacy_seal_seam() {
+    std::printf("legacy seal / seam\n");
+    const legacy::Glow glow{{2, 8, 5}, {0x45, 0xE8, 0x8F}, {0x56, 0xD8, 0xFF}, {0xFF, 0xAE, 0x4D}, {0xF4, 0xFF, 0xE9}};
+    const legacy::Rgb border{0x3E, 0x9E, 0x6C};
+    auto doc = parse_json(R"({"glow_deep": "#020805", "glow_a": "#45E88F", "glow_b": "#56D8FF", "glow_c": "#FFAE4D",
+        "glow_hot": "#F4FFE9", "presets": ["seal", "seam"]})");
+    CHECK(doc.ok);
+    for (const int dpi : {96, 120, 144, 192}) {
+        const double s = dpi / 96.0;
+        const long W = 661, H = 187;
+        // 两种末尾位置：一种正常贴在词后，一种被夹到右下角
+        for (const long last_right : {420L, 655L}) {
+            const long last_bottom = 120, seam_y = 64;
+            for (const double t : {0.04, 0.15, 0.3, 0.5, 0.8, 0.97}) {
+                Runtime runtime;
+                const auto report = runtime.load(doc.value);
+                for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+                Painter painter;
+                const auto painted = painter.load(runtime, doc.value);
+                for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+                Layout layout;
+                layout.panel = {0, 0, W / s, H / s};
+                layout.inner = {1 / s, 1 / s, (W - 2) / s, (H - 2) / s};
+                layout.last = {300 / s, 70 / s, (last_right - 300) / s, (last_bottom - 70) / s};
+                layout.seam = {20 / s, seam_y / s, (W - 40) / s, 1 / s};
+                layout.count = 4;
+                layout.dpi = s;
+                runtime.set_layout(layout);
+                runtime.set_color("border", Value::rgba(border.r / 255.0, border.g / 255.0, border.b / 255.0));
+                runtime.dispatch({EventKind::open}, 1);
+                Event key{EventKind::key};
+                key.count = 1;
+                runtime.dispatch(key, 2);
+                char what[80];
+                // 落款：0.64 秒
+                runtime.advance(2 + t * 0.64);
+                Recording base, glow_layer;
+                painter.paint(runtime, Layer::base, base, s, 0, 0);
+                const auto old_seal = legacy::seal(1, 1, W - 1, H - 1, last_right, last_bottom, dpi, t, glow);
+                std::snprintf(what, sizeof(what), "seal dpi %d last %ld t %.2f", dpi, last_right, t);
+                CHECK(same_fills(old_seal, base.calls, what));
+                // 熔线：1.5 秒，光层（落款在光层也有一份，先画；熔线是另一个时刻，单独取）
+                Runtime flow;
+                flow.load(doc.value);
+                Painter flow_painter;
+                flow_painter.load(flow, doc.value);
+                flow.set_layout(layout);
+                flow.set_color("border", Value::rgba(border.r / 255.0, border.g / 255.0, border.b / 255.0));
+                flow.dispatch({EventKind::open}, 1);
+                flow.dispatch(key, 2);
+                const double seconds = t * 1.5;
+                flow.advance(2 + seconds + 0.7);   // 落款 0.64 秒后已经画完，光层里只剩熔线
+                Recording seam_calls;
+                flow_painter.paint(flow, Layer::glow, seam_calls, s, 0, 0);
+                const double at = seconds + 0.7;
+                const double strength = std::min({1.0, at / 0.16, (1.5 - at) / 0.25});
+                const auto old_seam = at < 1.5 ? legacy::seam(W, seam_y, dpi, at, strength, border, glow) : std::vector<legacy::Fill>{};
+                // 新的把每列 4 块写成「主点 + 3 个 parts」，顺序和旧的一样
+                std::snprintf(what, sizeof(what), "seam dpi %d t %.2f", dpi, at);
+                CHECK(same_fills(old_seam, seam_calls.calls, what));
+                (void)glow_layer;
+            }
+        }
+    }
+}
+
+void test_legacy_decode() {
+    std::printf("legacy decode\n");
+    auto doc = parse_json(R"({"presets": ["decode"]})");
+    Runtime runtime;
+    runtime.load(doc.value);
+    Painter painter;
+    const auto painted = painter.load(runtime, doc.value);
+    for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+    runtime.dispatch({EventKind::open}, 10);
+    bool same = true;
+    // 时间取半毫秒处：旧代码是整数毫秒，新的是秒，正好落在整数毫秒上时浮点会差一点点
+    for (int ms = 0; ms < 420 && same; ++ms) {
+        runtime.advance(10 + (ms + 0.5) / 1000.0);
+        for (size_t length = 1; length <= 7 && same; ++length)
+            for (size_t index = 0; index < 5 && same; ++index) {
+                const auto style = painter.text_fx(runtime, index, 5, length, 0, size_t(-1));
+                const size_t old = legacy::decode_revealed(length, index, ms + 0.5);
+                const size_t now = style.garbled ? style.revealed : length;
+                if (now != old) {
+                    std::printf("  decode ms %d len %zu index %zu: old %zu new %zu\n", ms, length, index, old, now);
+                    same = false;
+                }
+            }
+    }
+    CHECK(same);
+    runtime.advance(10.5);   // 0.42 秒后不再乱码
+    CHECK(!painter.text_fx(runtime, 0, 5, 4, 0, 0).garbled);
+    // 选字规则和旧代码一模一样
+    const std::u32string junk = U"鍏叡浜ら€";
+    const std::u32string classic = U"锟斤拷烫屯";
+    const std::u32string word = U"公共交通汽车";
+    std::uint32_t state = 7;
+    bool rule = true;
+    for (int k = 0; k < 2000; ++k) {
+        state = state * 1664525u + 1013904223u;
+        const size_t revealed = k % 7;
+        for (const auto& j : {junk, std::u32string{}})
+            rule = rule && garble_tail(word, j, classic, std::min(revealed, word.size()), state)
+                == legacy::decode_garbage(j, word.size(), std::min(revealed, word.size()), state);
+    }
+    CHECK(rule);
+}
+
+void test_legacy_border() {
+    std::printf("legacy border\n");
+    const legacy::Rgb border{0x3E, 0x9E, 0x6C};
+    auto doc = parse_json(R"({"presets": [{"name": "border", "radius": 10, "seconds": 0.9}]})");
+    for (const int dpi : {96, 120, 144, 192}) {
+        const double s = dpi / 96.0;
+        const long W = 640, H = 120;
+        for (const double phase : {0.0, 0.03, 0.2, 0.49, 0.77, 0.999, 1.5}) {
+            Runtime runtime;
+            const auto report = runtime.load(doc.value);
+            for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+            Painter painter;
+            const auto painted = painter.load(runtime, doc.value);
+            for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+            Layout layout;
+            layout.panel = {0, 0, W / s, H / s};
+            layout.inner = {1 / s, 1 / s, (W - 2) / s, (H - 2) / s};
+            layout.dpi = s;
+            runtime.set_layout(layout);
+            runtime.set_color("border", Value::rgba(border.r / 255.0, border.g / 255.0, border.b / 255.0));
+            runtime.dispatch({EventKind::open}, 1);
+            runtime.advance(1 + phase * 0.9);
+            Recording calls;
+            painter.paint(runtime, Layer::content, calls, s, 0, 0);
+            // 静止后（1.5）画满；旧代码 phase 2 也是画满
+            const auto old = legacy::border(0, 0, W, H, legacy::scale(10, dpi), dpi, border, phase);
+            bool same = old.size() == calls.calls.size();
+            for (size_t k = 0; same && k < old.size(); ++k) {
+                const auto& call = calls.calls[k];
+                same = call.op == "polyline" && call.width == old[k].width && call.color.r == old[k].color.r
+                    && call.color.g == old[k].color.g && call.color.b == old[k].color.b
+                    && call.points.size() == old[k].points.size();
+                for (size_t j = 0; same && j < call.points.size(); ++j)
+                    same = call.points[j].x == old[k].points[j].first && call.points[j].y == old[k].points[j].second;
+            }
+            if (!same) std::printf("  border dpi %d phase %.3f: old %zu strokes, new %zu\n", dpi, phase, old.size(), calls.calls.size());
+            CHECK(same);
+        }
+    }
 }
 
 void test_presets() {
@@ -981,6 +1287,9 @@ int main(int argc, char** argv) {
     test_legacy_patrol();
     test_group();
     test_legacy_arrow_glow();
+    test_legacy_seal_seam();
+    test_legacy_decode();
+    test_legacy_border();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
