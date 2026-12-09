@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "no candidates (rime 初始化失败？看 OPENIME_RIME_DATA)\n");
         return 3;
     }
+    std::fprintf(stderr, "rows: %zu\n", choices.size());
     for (size_t i = 0; i < choices.size(); ++i) {
         const std::string word = to_utf8(choices[i].word);
         const std::string hint = to_utf8(choices[i].hint);
