@@ -1,0 +1,10 @@
+mac-build/pkg
+mac-build/pkg/OpenIME.app
+mac-build/pkg/OpenIME.app/Contents
+mac-build/pkg/OpenIME.app/Contents/MacOS
+mac-build/pkg/OpenIME.app/Contents/MacOS/OpenIME
+mac-build/pkg/OpenIME.app/Contents/Resources
+mac-build/pkg/OpenIME.app/Contents/Resources/rime-data
+mac-build/pkg/OpenIME.app/Contents/Resources/base-phrases.txt
+mac-build/pkg/OpenIME.app/Contents/Info.plist
+mac-build/pkg/OpenIME.app/Contents/Info.plist: OK

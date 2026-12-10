@@ -1,0 +1,20 @@
+[34m==>[0m [1mPouring snappy--1.2.2.sonoma.bottle.tar.gz[0m
+🍺  /usr/local/Cellar/snappy/1.2.2: 19 files, 145.0KB
+[32m==>[0m [1mInstalling librime dependency: [32mleveldb[39m[0m
+[34m==>[0m [1mPouring leveldb--1.23_2.sonoma.bottle.tar.gz[0m
+🍺  /usr/local/Cellar/leveldb/1.23_2: 32 files, 849.3KB
+[32m==>[0m [1mInstalling librime dependency: [32mlua[39m[0m
+[34m==>[0m [1mPouring lua--5.5.1.sonoma.bottle.tar.gz[0m
+🍺  /usr/local/Cellar/lua/5.5.1: 30 files, 867KB
+[32m==>[0m [1mInstalling librime dependency: [32mmarisa[39m[0m
+[34m==>[0m [1mPouring marisa--0.3.1.sonoma.bottle.tar.gz[0m
+🍺  /usr/local/Cellar/marisa/0.3.1: 30 files, 369.3KB
+[32m==>[0m [1mInstalling librime dependency: [32mopencc[39m[0m
+[34m==>[0m [1mPouring opencc--1.4.2.sonoma.bottle.tar.gz[0m
+🍺  /usr/local/Cellar/opencc/1.4.2: 94 files, 21.8MB
+[32m==>[0m [1mInstalling librime dependency: [32myaml-cpp[39m[0m
+[34m==>[0m [1mPouring yaml-cpp--0.9.0.sonoma.bottle.tar.gz[0m
+🍺  /usr/local/Cellar/yaml-cpp/0.9.0: 51 files, 433.2KB
+[32m==>[0m [1mInstalling [32mlibrime[39m[0m
+[34m==>[0m [1mPouring librime--1.17.0_2.sonoma.bottle.tar.gz[0m
+🍺  /usr/local/Cellar/librime/1.17.0_2: 23 files, 4.6MB
