@@ -512,6 +512,7 @@ struct Recording : Canvas {
         (void)src;
     }
     bool image_size(size_t, long& w, long& h) override { w = h = 8; return true; }
+    void stroke_oval(const PixelRect& r, long width, Color c) override { calls.push_back({"pen", r, 0, width, c}); }
     void push_clip(const PixelRect& r) override { calls.push_back({"clip", r, 0, 0, {}}); }
     void pop_clip() override { calls.push_back({"unclip", {}, 0, 0, {}}); }
 };
@@ -1962,6 +1963,278 @@ void test_legacy_layers() {
     }
 }
 
+// 旧 paint_sonar 的参照副本（声呐），线段换成等价的 1 像素宽矩形，Ellipse + 宽笔记成 pen。
+namespace legacy {
+struct Sonar {
+    long long start = 0, until = 0, echo = 0;   // 毫秒；0 = 没有
+    int dir = 1;
+    long echo_x = 0;
+};
+std::vector<Recording::Call> sonar(long W, long H, int dpi, int pad, size_t letters, long long now, const Sonar& st,
+    bool enabled, bool closing, Rgb surface, Rgb border) {
+    static constexpr double trench[25]{.26, .22, .29, .25, .37, .33, .40, .39, .58, .88, .95, .89, .77, .80, .74, .46, .28,
+        .31, .24, .51, .83, .76, .38, .32, .36};
+    std::vector<Recording::Call> out;
+    const auto put = [&](const char* op, long l, long t, long r, long b, Rgb c, long width = 0) {
+        out.push_back({op, {l, t, r, b}, 0, width,
+            {static_cast<std::uint8_t>(c.r), static_cast<std::uint8_t>(c.g), static_cast<std::uint8_t>(c.b), 255}});
+    };
+    const long bl = 1, bt = 1, br = W - 1, bb = H - 1;
+    const long left = bl + scale(pad, dpi), right = br - scale(pad, dpi), rail = bb - scale(12, dpi);
+    const long dot = std::max(1L, scale(1, dpi)), step = std::max(1L, scale(12, dpi));
+    if (left >= right) return out;
+    const Rgb trace{68, 230, 206}, warm{255, 206, 125};
+    put("rect", left, rail, right, rail + dot, mix(surface, border, .35));
+    const double trail = now < st.until ? std::min(1.0, double(st.until - now) / 112.0) : 0;
+    const bool echoing = st.echo && now - st.echo < 220;
+    const double age = echoing ? double(now - st.echo) : 0;
+    const long origin = std::clamp(st.echo_x, left, right - 1);
+    const auto radius_at = [&](int delay) {
+        const double t = std::clamp((age - delay) / (220 - delay), 0.0, 1.0);
+        return step + static_cast<long>((right - left) * .73 * (1 - (1 - t) * (1 - t)));
+    };
+    const long first_radius = echoing ? radius_at(0) : 0;
+    const long second_radius = echoing && age >= 42 ? radius_at(42) : 0;
+    const double remaining = st.until > now ? std::min(1.0, double(st.until - now) / 264.0) : 0;
+    const double sampled = double(std::min<size_t>(letters, 24)) - remaining * remaining;
+    const double extent = enabled ? 1.0 - .9 * std::exp(-.16 * std::max(0.0, sampled)) : 1.0;
+    const long frontier = right - static_cast<long>((right - left) * extent);
+    const long shelf = rail - scale(19, dpi), relief = scale(14, dpi);
+    const long stride = std::max(2L, scale(3, dpi));
+    for (long x = left; x <= right; x += stride) {
+        const double u = (x - left) / double(right - left);
+        const double sample = u * 24;
+        const size_t i = std::min(static_cast<size_t>(sample), size_t(23));
+        const double f = sample - double(i);
+        const double slope = trench[i + 1] - trench[i];
+        const double depth = trench[i] + slope * f * f * (3 - 2 * f);
+        const long y = shelf + static_cast<long>(relief * depth);
+        if (x < frontier) {
+            if ((x - left) / stride % 8 == 0) put("rect", x, y, x + 1, y + 1, mix(surface, trace, .36));
+            continue;
+        }
+        const double distance = std::abs(double(x - origin));
+        const double hit = echoing ? std::max(0.0, 1 - std::abs(distance - first_radius) / (step * 3.0)) : 0;
+        const double glint = hit * std::min(1.0, .28 + 3 * std::abs(slope));
+        const double sweep = trail * std::max(0.0, 1 - (x - frontier) / (step * 2.0));
+        const Rgb crest = mix(trace, {239, 255, 247}, glint);
+        put("rect", x, y, x + 1, rail - dot, mix(surface, crest, .15 + .48 * glint));
+        const Rgb lit = mix(surface, crest, std::min(1.0, .48 + .52 * glint + .40 * sweep));
+        const long x2 = std::min(right, x + stride);
+        if (x2 > x) put("rect", x, y, x2, y + 1, lit);
+        if (glint > .25) put("rect", x, y - static_cast<long>(scale(5, dpi) * glint), x + 1, y + dot, lit);
+    }
+    const double phase = double((now - st.start) % 264) / 264.0;
+    const double head = st.dir > 0 ? phase : 1.0 - phase;
+    for (long x = left, index = 0; x < right; x += step, ++index) {
+        const double position = (x - left) / double(right - left);
+        const double behind = (head - position) * st.dir;
+        const double light = behind >= 0.0 && behind < .27 ? trail * (1.0 - behind / .27) : 0;
+        const long from_origin = std::abs(x - origin);
+        const double wake = echoing ? std::max(0.0, 1.0 - std::abs(double(from_origin - first_radius)) / (3.0 * step)) : 0;
+        const double afterglow = second_radius
+            ? std::max(0.0, 1.0 - std::abs(double(from_origin - second_radius)) / (2.0 * step)) : 0;
+        const double response = std::max(wake, .55 * afterglow) * (1 - age / 220);
+        const Rgb ink = mix(surface, mix(trace, warm, .65 * response), .22 + .78 * std::max(light, response));
+        const long tick = (index % 4 == 0 ? 4 : 2) + static_cast<long>(2 * response);
+        put("rect", x, rail - dot * tick, x + dot, rail + dot, ink);
+    }
+    if (trail > 0) {
+        const long x = left + static_cast<long>((right - left - dot) * head);
+        put("rect", x, rail - 5 * dot, x + dot, rail + 3 * dot, mix(surface, trace, trail));
+    }
+    if (!echoing) return out;
+    const long center = closing ? (bt + bb) / 2 : rail - dot;
+    const long depth = closing ? std::max(1L, (bb - bt) / 2 - scale(5, dpi)) : scale(6, dpi);
+    const PixelRect clip{left, closing ? bt : rail - depth, right, bb};
+    const auto clipped = [&](auto draw) {
+        out.push_back({"clip", clip, 0, 0, {}});
+        draw();
+        out.push_back({"unclip", {}, 0, 0, {}});
+    };
+    for (int delay : {42, 0}) {
+        if (age < delay) continue;
+        const double progress = (age - delay) / (220 - delay);
+        const double travel = 1 - (1 - progress) * (1 - progress);
+        const long rx = delay ? second_radius : first_radius;
+        const long ry = dot + static_cast<long>((depth - dot) * travel);
+        const Rgb hue = delay ? border : trace;
+        const double energy = (1 - progress) * (delay ? .72 : 1.0);
+        clipped([&] { put("pen", origin - rx, center - ry, origin + rx + 1, center + ry + 1, mix(surface, hue, .25 * energy),
+                          (delay ? 3 : 5) * dot); });
+        clipped([&] { put("pen", origin - rx, center - ry, origin + rx + 1, center + ry + 1,
+                          mix(surface, mix(hue, {234, 255, 249}, .40), energy), dot); });
+    }
+    const double flash = std::max(0.0, 1 - age / 115);
+    const long reach = (2 + static_cast<long>(3 * flash)) * dot;
+    const Rgb beacon = mix(surface, warm, .88 * (1 - age / 220));
+    clipped([&] {
+        for (long y = -reach; y <= reach; y += dot) {
+            const long half = reach - std::abs(y);
+            put("rect", origin - half, center + y, origin + half + dot, center + y + dot, beacon);
+        }
+    });
+    if (flash > 0) {
+        const long distance = 7 * dot + static_cast<long>((1 - flash) * 8 * dot);
+        const Rgb flare = mix(surface, warm, flash);
+        clipped([&] {
+            put("rect", origin - distance - 4 * dot, center, origin - distance, center + dot, flare);
+            put("rect", origin + distance, center, origin + distance + 4 * dot, center + dot, flare);
+            put("rect", origin, center - distance, origin + dot, center - distance + 3 * dot, flare);
+            put("rect", origin, center + distance - 3 * dot, origin + dot, center + distance, flare);
+        });
+    }
+    return out;
+}
+}  // namespace legacy
+
+bool same_calls(const std::vector<Recording::Call>& old, const std::vector<Recording::Call>& now, const char* what) {
+    bool same = old.size() == now.size();
+    bool printed = false;
+    for (size_t k = 0; k < std::min(old.size(), now.size()) && !printed; ++k) {
+        const auto& a = old[k];
+        const auto& b = now[k];
+        const bool equal = a.op == b.op && a.rect.left == b.rect.left && a.rect.top == b.rect.top && a.rect.right == b.rect.right
+            && a.rect.bottom == b.rect.bottom && a.width == b.width && a.color.r == b.color.r && a.color.g == b.color.g
+            && a.color.b == b.color.b && a.color.a == b.color.a;
+        same = same && equal;
+        printed = !equal;
+        if (!equal)
+            std::printf("  #%zu 旧 %s (%ld,%ld,%ld,%ld) w%ld %02X%02X%02X%02X / 新 %s (%ld,%ld,%ld,%ld) w%ld %02X%02X%02X%02X\n", k,
+                a.op.c_str(), a.rect.left, a.rect.top, a.rect.right, a.rect.bottom, a.width, a.color.r, a.color.g, a.color.b,
+                a.color.a, b.op.c_str(), b.rect.left, b.rect.top, b.rect.right, b.rect.bottom, b.width, b.color.r, b.color.g,
+                b.color.b, b.color.a);
+    }
+    if (!same) std::printf("  FAIL %s: 旧 %zu 条 / 新 %zu 条\n", what, old.size(), now.size());
+    return same;
+}
+
+void test_legacy_sonar() {
+    std::printf("legacy sonar\n");
+    const legacy::Rgb surface{20, 33, 55}, border{118, 220, 217};
+    const int pad = 15;
+    for (const bool enabled : {true, false}) {
+        for (const int dpi : {96, 120, 144, 192}) {
+            const double s = dpi / 96.0;
+            for (const auto& [W, H] : {std::array<long, 2>{520, 118}, std::array<long, 2>{361, 97}}) {
+                Json args = Json::make_object({{"pad", Json::make_number(pad)}});
+                std::string error;
+                auto extra = parse_json(expand_preset("sonar.layers", args, error));
+                CHECK(extra.ok);
+                std::vector<LayerSpec> layers{{LayerSpec::Kind::image, 0, 0, 10000, 10000, 235}};
+                Json doc = Json::make_object({{"effects", Json::make_array(layer_effects(layers, false, "skin.image", &extra.value))},
+                    {"assets", Json::make_object({{"skin.image", Json::make_string("AAAA")}})},
+                    {"presets", Json::make_array({Json::make_object({{"name", Json::make_string("sonar")}, {"pad", Json::make_number(pad)}})})}});
+                Runtime runtime;
+                const auto report = runtime.load(doc);
+                for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+                Painter painter;
+                const auto painted = painter.load(runtime, doc);
+                for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+                CHECK(report.skipped == 0 && painted.lines.empty());
+                runtime.set_color("background", Value::rgba(surface.r / 255.0, surface.g / 255.0, surface.b / 255.0, 1));
+                runtime.set_color("border", Value::rgba(border.r / 255.0, border.g / 255.0, border.b / 255.0, 1));
+                runtime.set_reduced_motion(!enabled);
+                legacy::Sonar st;
+                size_t letters = 3;
+                bool closing = false;
+                const auto layout_now = [&] {
+                    Layout layout;
+                    layout.panel = {0, 0, W / s, H / s};
+                    layout.inner = {1 / s, 1 / s, (W - 2) / s, (H - 2) / s};
+                    layout.world = layout.panel;
+                    layout.dpi = s;
+                    layout.letters = double(letters);
+                    layout.closing = closing;
+                    runtime.set_layout(layout);
+                };
+                layout_now();
+                // 旧宿主的状态机：敲键 / 删字 / 翻页 / 上屏（只在开着动效时动）
+                const auto scan = [&](long long now, int dir, bool page) {
+                    if (!enabled) return;
+                    if (page || now >= st.until || dir != st.dir) st.start = now;
+                    st.dir = dir;
+                    st.until = now + 264;
+                };
+                const auto send = [&](long long ms, Event event) {
+                    layout_now();
+                    runtime.dispatch(event, ms / 1000.0);
+                };
+                const auto look = [&](long long ms, const char* label) {
+                    layout_now();
+                    runtime.advance(ms / 1000.0);
+                    Recording calls;
+                    painter.paint(runtime, Layer::base, calls, s, 0, 0);
+                    // 图层：按勘测进度裁掉左边（关着动效时不裁）
+                    std::vector<Recording::Call> old;
+                    const long IL = 1, IR = W - 1;
+                    const double remaining = st.until > ms ? std::min(1.0, double(st.until - ms) / 264.0) : 0;
+                    const double extent = 1.0 - .9 * std::exp(-.16 * std::max(0.0, double(std::min<size_t>(letters, 24)) - remaining * remaining));
+                    const long cut = enabled ? IR - static_cast<long>((IR - IL) * extent) : IL;
+                    old.push_back({"clip", {cut, 1, IR, H - 1}, 0, 0, {}});
+                    old.push_back({"image", {1, 1, W - 1, H - 1}, 0, 0, {0, 0, 0, 235}});
+                    old.push_back({"unclip", {}, 0, 0, {}});
+                    const auto sonar = legacy::sonar(W, H, dpi, pad, letters, ms, st, enabled, closing, surface, border);
+                    old.insert(old.end(), sonar.begin(), sonar.end());
+                    char what[96];
+                    std::snprintf(what, sizeof(what), "sonar %s dpi %d %ldx%ld %s @%lld", enabled ? "on" : "off", dpi, W, H, label, ms);
+                    CHECK(same_calls(old, calls.calls, what));
+                };
+                send(1000, {EventKind::open});
+                scan(1000, 1, true);
+                for (const long long dt : {0, 50, 130, 263, 400}) look(1000 + dt, "open");
+                letters = 4;
+                send(1100, {EventKind::key});
+                scan(1100, 1, false);
+                look(1150, "key");
+                letters = 5;
+                send(1180, {EventKind::key});
+                scan(1180, 1, false);
+                for (const long long dt : {0, 33, 200, 290}) look(1180 + dt, "key2");
+                letters = 4;
+                send(1500, {EventKind::backspace});
+                scan(1500, -1, false);
+                for (const long long dt : {10, 140}) look(1500 + dt, "backspace");
+                Event page{EventKind::page};
+                page.direction = 1;
+                send(1900, page);
+                scan(1900, 1, true);
+                look(1977, "page");
+                // 上屏（不关面板）：回声从选中的词发出
+                Event commit{EventKind::commit};
+                commit.x = 140 / s;
+                commit.w = 61 / s;
+                send(2300, commit);
+                if (enabled) {
+                    st.echo = 2300;
+                    st.echo_x = (140 + 201) / 2;
+                }
+                for (const long long dt : {0, 20, 41, 42, 43, 100, 219, 220, 260}) look(2300 + dt, "echo");
+                // 上屏并关掉面板：回声挪到面板中线，窗口淡出
+                commit.x = 300 / s;
+                commit.w = 44 / s;
+                commit.committed = true;
+                send(2700, commit);
+                if (enabled) {
+                    st.echo = 2700;
+                    st.echo_x = (300 + 344) / 2;
+                    st.until = 0;
+                }
+                closing = true;
+                for (const long long dt : {0, 30, 71, 72, 150, 219}) {
+                    look(2700 + dt, "closing");
+                    const double raw = painter.window_opacity(runtime);
+                    const double opacity = raw < 0 ? 1 : raw;   // 没有窗口积木在作用：宿主当不透明
+                    const long long expect = enabled ? 255 * (148 - (std::max<long long>(dt, 72) - 72)) / 148 : 255;
+                    if (std::lround(opacity * 255) != expect)
+                        std::printf("  FAIL sonar fade dpi %d @%lld: %.4f vs %lld\n", dpi, dt, opacity * 255, expect);
+                    CHECK(std::lround(opacity * 255) == expect);
+                }
+            }
+        }
+    }
+}
+
 void test_legacy_reveal_cut() {
     std::printf("legacy reveal / cut\n");
     const legacy::Glow glow{{8, 4, 28}, {148, 104, 255}, {89, 193, 255}, {245, 115, 245}, {255, 245, 199}};
@@ -2393,6 +2666,7 @@ int main(int argc, char** argv) {
     test_legacy_resize_fade();
     test_legacy_reveal_cut();
     test_legacy_layers();
+    test_legacy_sonar();
     bench_mask();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);

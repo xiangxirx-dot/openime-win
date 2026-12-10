@@ -344,8 +344,10 @@ Value call(Fn fn, std::uint8_t argc, const Value* x, const Frame* frame) {
         return Value::number(x[0].v[std::clamp(k, 0, 3)]);
     }
     case fn_snap: {   // 每个通道取整到 8 位（和旧 GDI 代码里逐步 lround 的 mix 对齐）
+        // 旧代码在 0–255 上算 a + (b − a)·t 再 lround，正好 x.5 时进位；这里在 0–1 上算、乘回 255 时
+        // 可能差一点点落到 x.4999…，所以加一个远小于 1/255 精度的偏移，让平局同样进位。
         Value out = x[0];
-        for (double& v : out.v) v = std::round(clamp01(v) * 255.0) / 255.0;
+        for (double& v : out.v) v = std::round(clamp01(v) * 255.0 + 1e-9) / 255.0;
         return out;
     }
     }

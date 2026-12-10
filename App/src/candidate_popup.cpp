@@ -731,9 +731,6 @@ COLORREF mix(COLORREF from, COLORREF to, double progress) {
 
 
 constexpr double resize_duration = 420.0;
-constexpr ULONGLONG sonar_echo_ms = 220;
-constexpr ULONGLONG sonar_hold_ms = 72;
-constexpr int sonar_echo_delay_ms = 42;
 
 void ring(HDC dc, RECT box, int radius, int width, COLORREF color) {
     if (box.right - box.left < 4 || box.bottom - box.top < 4) return;
@@ -866,6 +863,32 @@ public:
         }
         if (inner) DeleteObject(inner);
         if (outer) DeleteObject(outer);
+    }
+    void stroke_oval(const openime::fx::PixelRect& r, long width, openime::fx::Color c) override {
+        // GDI 的 Ellipse + 宽笔（笔压在椭圆线上居中），不填充。半透明时把笔画的路径加宽成区域再铺。
+        const int state = SaveDC(dc_);
+        if (!state) return;
+        SelectObject(dc_, GetStockObject(NULL_BRUSH));
+        if (HPEN pen = CreatePen(PS_SOLID, static_cast<int>(width), c.a == 255 ? RGB(c.r, c.g, c.b) : 0)) {
+            SelectObject(dc_, pen);
+            if (c.a == 255) {
+                Ellipse(dc_, r.left, r.top, r.right, r.bottom);
+                RestoreDC(dc_, state);
+            } else {
+                BeginPath(dc_);
+                Ellipse(dc_, r.left, r.top, r.right, r.bottom);
+                EndPath(dc_);
+                WidenPath(dc_);
+                HRGN region = PathToRegion(dc_);
+                RestoreDC(dc_, state);
+                RECT box{};
+                if (region && GetRgnBox(region, &box) != ERROR) blend(region, box, c);
+                else if (region) DeleteObject(region);
+            }
+            DeleteObject(pen);
+        } else {
+            RestoreDC(dc_, state);
+        }
     }
     void line(long x0, long y0, long x1, long y1, long width, openime::fx::Color c) override {
         if (c.a == 255) {
@@ -1158,6 +1181,10 @@ void CandidatePopup::load_fx() {
                 {"radius", Json::make_number(skin_.radius)}}));
             host->presets.push_back("patrol");
         }
+        if (skin_.on("sonar")) {   // 声呐画在底板最上面（星点之后）
+            legacy.push_back(Json::make_object({{"name", Json::make_string("sonar")}, {"pad", Json::make_number(skin_.padding)}}));
+            host->presets.push_back("sonar");
+        }
         // 老皮肤：主题辉光作为 glow_* 常量交给预设。
         doc = Json::make_object({{"glow_deep", hex(skin_.glow.deep)}, {"glow_a", hex(skin_.glow.a)},
             {"glow_b", hex(skin_.glow.b)}, {"glow_c", hex(skin_.glow.c)}, {"glow_hot", hex(skin_.glow.hot)},
@@ -1167,7 +1194,7 @@ void CandidatePopup::load_fx() {
     // 皮肤图层列表 → base 层积木，排在皮肤自己的积木前面（先于星点、浇铸）。位置是 inner 里的万分比，
     // 先在像素上按 MulDiv 取整再除以 dpi，和旧 paint_layers 逐像素一致。底图开了 mist 时换成 mist 预设
     // （就地展开，仍夹在原来的位置）。声呐皮肤的图层要按扫描进度裁切，仍由宿主画。
-    if (!skin_.layers.empty() && !skin_.on("sonar")) {
+    if (!skin_.layers.empty()) {
         using openime::fx::Json;
         const bool has_image = !skin_.image.empty();
         const auto str = [](std::string v) { return Json::make_string(std::move(v)); };
@@ -1188,7 +1215,16 @@ void CandidatePopup::load_fx() {
             spec.b = GetBValue(layer.fill);
             specs.push_back(spec);
         }
-        std::vector<Json> blocks = openime::fx::layer_effects(specs, skin_.on("mist") && skin_.border_reveal_ms, "skin.image");
+        // 声呐皮肤：图层按勘测进度裁切（sonar.layers 合进每个图层积木）。
+        Json extra;
+        if (skin_.on("sonar")) {
+            std::string error;
+            auto parsed = openime::fx::parse_json(openime::fx::expand_preset("sonar.layers",
+                Json::make_object({{"pad", Json::make_number(skin_.padding)}}), error));
+            if (parsed.ok) extra = std::move(parsed.value);
+        }
+        std::vector<Json> blocks = openime::fx::layer_effects(specs, skin_.on("mist") && skin_.border_reveal_ms, "skin.image",
+            extra.is_object() ? &extra : nullptr);
         std::vector<std::pair<std::string, Json>> members;
         bool has_assets = false, has_effects = false;
         for (const auto& [key, value] : doc.members()) {
@@ -1256,6 +1292,38 @@ double CandidatePopup::fx_close_ms() const {
         if (effect.on == openime::fx::EventKind::close && std::isfinite(effect.duration))
             longest = std::max(longest, (effect.delay + effect.duration) * 1000);
     return longest;
+}
+
+double CandidatePopup::fx_hold_ms() const {
+    // 上屏关闭时要留多久：on: commit 且 hold 的积木里最长的那个。
+    if (!fx_ || !fx_->active || high_contrast()) return 0;
+    double longest = 0;
+    for (const auto& effect : fx_->runtime.effects())
+        if (effect.hold && effect.on == openime::fx::EventKind::commit && std::isfinite(effect.duration))
+            longest = std::max(longest, (effect.delay + effect.duration) * 1000);
+    return longest;
+}
+
+void CandidatePopup::fx_commit(size_t index, RECT box, bool closing) {
+    if (!fx_ || !fx_->active) return;
+    const double px = dpi_ ? dpi_ / 96.0 : 1.0;
+    openime::fx::Event event;
+    event.kind = openime::fx::EventKind::commit;
+    event.index = double(index);
+    event.word_len = index < candidates_.size() ? double(candidates_[index].word.size()) : 0;
+    event.committed = closing;
+    event.x = box.left / px;
+    event.y = box.top / px;
+    event.w = (box.right - box.left) / px;
+    event.h = (box.bottom - box.top) / px;
+    {
+        const std::lock_guard<std::mutex> guard(fx_->lock);
+        fx_->runtime.set_reduced_motion(!effects_enabled_);
+        const double now = fx_seconds(frame_clock());
+        fx_->last_event = now;
+        fx_->runtime.dispatch(event, now);
+    }
+    fx_kick();
 }
 
 bool CandidatePopup::fx_uses(const char* preset) const {
@@ -1337,6 +1405,8 @@ void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) cons
     layout.count = static_cast<double>(candidates_.size());
     layout.page = static_cast<double>(page_);
     layout.focus = static_cast<double>(focus_);
+    layout.letters = static_cast<double>(code_.size());
+    layout.closing = closing_hold_;
     layout.first = rect(candidates_.empty() ? code_bounds_ : candidates_.front().bounds);
     if (!candidates_.empty()) {
         RECT row = candidates_.front().bounds;
@@ -1700,22 +1770,21 @@ void CandidatePopup::confirm_sonar(size_t index, bool closing) {
         }
         return;
     }
-    if (!skin_.on("sonar") || !effects_enabled_ || !window_ || index < first_index_ ||
-        index - first_index_ >= candidates_.size() || !pacer().start(window_, 6, kMidFrameMs)) return;
-    const RECT box = candidates_[index - first_index_].bounds;
-    sonar_echo_x_ = (box.left + box.right) / 2;
-    sonar_echo_start_ = frame_clock();
-    sonar_closing_ = closing;
-    if (closing) {
-        sonar_scan_until_ = 0;
-        candidates_.clear();
-        SetWindowLongPtrW(window_, GWL_EXSTYLE, GetWindowLongPtrW(window_, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
-    }
+    if (!effects_enabled_ || !window_ || index < first_index_ || index - first_index_ >= candidates_.size()) return;
+    // 上屏事件带上选中候选的矩形（声呐回声从那里发出）。会关掉面板、又有 hold 的积木时先留着窗口播完。
+    fx_commit(index - first_index_, candidates_[index - first_index_].bounds, closing);
+    if (!closing) return;
+    hold_ms_ = fx_hold_ms();
+    if (hold_ms_ <= 0 || !pacer().start(window_, 6, kMidFrameMs)) return;
+    closing_hold_ = true;
+    hold_start_ = frame_clock();
+    candidates_.clear();
+    SetWindowLongPtrW(window_, GWL_EXSTYLE, GetWindowLongPtrW(window_, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
     InvalidateRect(window_, nullptr, FALSE);
 }
 
 void CandidatePopup::hide(bool animate) {
-    if (animate && sonar_closing_) return;
+    if (animate && closing_hold_) return;
     if (scene_skin() && ink_) {
         if (animate && ink_->closing()) return;
         if (animate && window_ && effects_enabled_ && !flashing_ && !candidates_.empty()) {
@@ -1728,9 +1797,7 @@ void CandidatePopup::hide(bool animate) {
         ink_->reset();
     }
     if (window_) pacer().stop(window_, 6);
-    sonar_scan_start_ = sonar_scan_until_ = sonar_echo_start_ = 0;
-    sonar_code_length_ = 0;
-    sonar_closing_ = false;
+    closing_hold_ = false;
     fx_event(static_cast<int>(openime::fx::EventKind::close));
     fx_code_length_ = 0;
     if (window_) KillTimer(window_, 8);
@@ -1883,7 +1950,7 @@ void CandidatePopup::refresh_skin() {
 void CandidatePopup::show(const std::string& code, const std::vector<std::wstring>& words, size_t page,
     const std::wstring& hint) {
     if (stage_idle_) stage_idle_ = false;
-    if (exit_started_ || flashing_ || sonar_closing_ || (ink_ && ink_->closing())) hide();
+    if (exit_started_ || flashing_ || closing_hold_ || (ink_ && ink_->closing())) hide();
     GUITHREADINFO info{sizeof(info)};
     GetGUIThreadInfo(view_window_ ? GetWindowThreadProcessId(view_window_, nullptr) : GetCurrentThreadId(), &info);
     POINT point{};
@@ -2021,25 +2088,15 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     update_effects(opening);
     // 淡入要在打开事件之后问效果引擎（发光面板和场景皮肤用逐像素透明度，不走整窗淡入）。
     if (opening && !(skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)) && !scene_skin()) start_fade();
+    // 翻页先于敲键发：敲键把页码打回第一页时，声呐的方向跟着敲键走（翻页先重置扫描，敲键再定方向）。
+    if (!opening && page_ != previous_page)
+        fx_event(static_cast<int>(openime::fx::EventKind::page), page_ > previous_page ? 1 : -1);
     if (code_changed) {
         const bool shorter = code.size() < fx_code_length_;
         const double letters = std::abs(double(code.size()) - double(fx_code_length_));
         fx_event(static_cast<int>(shorter ? openime::fx::EventKind::backspace : openime::fx::EventKind::key), letters);
     }
     fx_code_length_ = code.size();
-    if (!opening && page_ != previous_page)
-        fx_event(static_cast<int>(openime::fx::EventKind::page), page_ > previous_page ? 1 : -1);
-    if (skin_.on("sonar") && effects_enabled_ && !code.empty() &&
-        (opening || code_changed || page_ != previous_page)) {
-        const auto now = frame_clock();
-        const int direction = page_ != previous_page && !code_changed
-            ? (page_ > previous_page ? 1 : -1) : (code.size() < sonar_code_length_ ? -1 : 1);
-        if (now >= sonar_scan_until_ || direction != sonar_direction_ || page_ != previous_page)
-            sonar_scan_start_ = now;
-        sonar_direction_ = direction;
-        sonar_code_length_ = code.size();
-        if (pacer().start(window_, 6, kMidFrameMs)) sonar_scan_until_ = now + 264;
-    }
     const bool particle_panel = skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles);
     const bool candidate_row_disappeared = had_candidates && candidates_.empty() && height < layout_height_;
     if (!opening && effects_enabled_ && particle_panel && skin_.on("orbit") && candidate_row_disappeared)
@@ -2168,142 +2225,6 @@ void CandidatePopup::update_effects(bool opening) {
     }
     if (effects_enabled_ && opening && border_start_) pacer().start(window_, 2, kSlowFrameMs);
 }
-namespace {
-// Soundings are stored in chart coordinates so resizing preserves the same trench.
-constexpr std::array<double, 25> trench_depth{
-    .26,.22,.29,.25,.37,.33,.40,.39,.58,.88,.95,.89,.77,
-    .80,.74,.46,.28,.31,.24,.51,.83,.76,.38,.32,.36
-};
-
-double survey_extent(size_t letters, ULONGLONG scan_until, ULONGLONG now) {
-    const double remaining = scan_until > now ? std::min(1.0, (scan_until - now) / 264.0) : 0;
-    const double sampled = std::min<size_t>(letters, 24) - remaining * remaining;
-    return 1.0 - .9 * std::exp(-.16 * std::max(0.0, sampled));
-}
-}
-
-void CandidatePopup::paint_sonar(HDC dc, RECT bounds, ULONGLONG now) const {
-    const int left = bounds.left + scale(skin_.padding, dpi_);
-    const int right = bounds.right - scale(skin_.padding, dpi_);
-    const int rail = bounds.bottom - scale(12, dpi_);
-    const int dot = std::max(1, scale(1, dpi_));
-    const int step = std::max(1, scale(12, dpi_));
-    if (left >= right) return;
-
-    const auto colors = palette(skin_);
-    const COLORREF trace = RGB(68, 230, 206);
-    const COLORREF warm = RGB(255, 206, 125);
-    fill(dc, {left, rail, right, rail + dot}, mix(colors.surface, colors.border, .35));
-    const double trail = now < sonar_scan_until_ ? std::min(1.0, (sonar_scan_until_ - now) / 112.0) : 0;
-    const bool echoing = sonar_echo_start_ && now - sonar_echo_start_ < sonar_echo_ms;
-    const double age = echoing ? double(now - sonar_echo_start_) : 0;
-    const int origin = std::clamp(sonar_echo_x_, left, right - 1);
-    const auto radius_at = [&](int delay) {
-        const double t = std::clamp((age - delay) / (sonar_echo_ms - delay), 0.0, 1.0);
-        return step + static_cast<int>((right - left) * .73 * (1 - (1 - t) * (1 - t)));
-    };
-    const int first_radius = echoing ? radius_at(0) : 0;
-    const int second_radius = echoing && age >= sonar_echo_delay_ms ? radius_at(sonar_echo_delay_ms) : 0;
-    const double extent = effects_enabled_ ? survey_extent(sonar_code_length_, sonar_scan_until_, now) : 1.0;
-    const int frontier = right - static_cast<int>((right - left) * extent);
-    const int shelf = rail - scale(19, dpi_);
-    const int relief = scale(14, dpi_);
-    const auto previous_pen = SelectObject(dc, GetStockObject(DC_PEN));
-    const int stride = std::max(2, scale(3, dpi_));
-    for (int x = left; x <= right; x += stride) {
-        const double u = (x - left) / double(right - left);
-        const double sample = u * (trench_depth.size() - 1);
-        const size_t i = std::min(static_cast<size_t>(sample), trench_depth.size() - 2);
-        const double f = sample - i;
-        const double slope = trench_depth[i + 1] - trench_depth[i];
-        const double depth = trench_depth[i] + slope * f * f * (3 - 2 * f);
-        const int y = shelf + static_cast<int>(relief * depth);
-        if (x < frontier) {
-            if ((x - left) / stride % 8 == 0) SetPixelV(dc, x, y, mix(colors.surface, trace, .36));
-            continue;
-        }
-        const double distance = std::abs(x - origin);
-        const double hit = echoing ? std::max(0.0, 1 - std::abs(distance - first_radius) / (step * 3.0)) : 0;
-        const double glint = hit * std::min(1.0, .28 + 3 * std::abs(slope));
-        const double sweep = trail * std::max(0.0, 1 - (x - frontier) / (step * 2.0));
-        const COLORREF crest = mix(trace, RGB(239,255,247), glint);
-        SetDCPenColor(dc, mix(colors.surface, crest, .15 + .48 * glint));
-        MoveToEx(dc, x, y, nullptr);
-        LineTo(dc, x, rail - dot);
-        SetDCPenColor(dc, mix(colors.surface, crest, std::min(1.0, .48 + .52 * glint + .40 * sweep)));
-        MoveToEx(dc, x, y, nullptr);
-        LineTo(dc, std::min(right, x + stride), y);
-        if (glint > .25) {
-            MoveToEx(dc, x, y - static_cast<int>(scale(5, dpi_) * glint), nullptr);
-            LineTo(dc, x, y + dot);
-        }
-    }
-    SelectObject(dc, previous_pen);
-    const double phase = ((now - sonar_scan_start_) % 264) / 264.0;
-    const double head = sonar_direction_ > 0 ? phase : 1.0 - phase;
-    for (int x = left, index = 0; x < right; x += step, ++index) {
-        const double position = (x - left) / double(right - left);
-        const double behind = (head - position) * sonar_direction_;
-        const double light = behind >= 0.0 && behind < .27 ? trail * (1.0 - behind / .27) : 0;
-        const int from_origin = std::abs(x - origin);
-        const double wake = echoing ? std::max(0.0, 1.0 - std::abs(from_origin - first_radius) / (3.0 * step)) : 0;
-        const double afterglow = second_radius
-            ? std::max(0.0, 1.0 - std::abs(from_origin - second_radius) / (2.0 * step)) : 0;
-        const double response = std::max(wake, .55 * afterglow) * (1 - age / sonar_echo_ms);
-        const COLORREF ink = mix(colors.surface, mix(trace, warm, .65 * response),
-            .22 + .78 * std::max(light, response));
-        const int tick = (index % 4 == 0 ? 4 : 2) + static_cast<int>(2 * response);
-        fill(dc, {x, rail - dot * tick, x + dot, rail + dot}, ink);
-    }
-    if (trail > 0) {
-        const int x = left + static_cast<int>((right - left - dot) * head);
-        fill(dc, {x, rail - 5 * dot, x + dot, rail + 3 * dot}, mix(colors.surface, trace, trail));
-    }
-    if (!echoing) return;
-    const int center = sonar_closing_ ? (bounds.top + bounds.bottom) / 2 : rail - dot;
-    const int depth = sonar_closing_ ? std::max(1L, (bounds.bottom - bounds.top) / 2 - scale(5, dpi_))
-                                   : scale(6, dpi_);
-    const int state = SaveDC(dc);
-    if (!state) return;
-    IntersectClipRect(dc, left, sonar_closing_ ? bounds.top : rail - depth, right, bounds.bottom);
-    SelectObject(dc, GetStockObject(NULL_BRUSH));
-    const auto outline = [&](int rx, int ry, int width, COLORREF ink) {
-        if (HPEN pen = CreatePen(PS_SOLID, width, ink)) {
-            const auto previous = SelectObject(dc, pen);
-            Ellipse(dc, origin - rx, center - ry, origin + rx + 1, center + ry + 1);
-            SelectObject(dc, previous);
-            DeleteObject(pen);
-        }
-    };
-    for (int delay : {sonar_echo_delay_ms, 0}) {
-        if (age < delay) continue;
-        const double progress = (age - delay) / (sonar_echo_ms - delay);
-        const double travel = 1 - (1 - progress) * (1 - progress);
-        const int rx = delay ? second_radius : first_radius;
-        const int ry = dot + static_cast<int>((depth - dot) * travel);
-        const COLORREF hue = delay ? colors.border : trace;
-        const double energy = (1 - progress) * (delay ? .72 : 1.0);
-        outline(rx, ry, (delay ? 3 : 5) * dot, mix(colors.surface, hue, .25 * energy));
-        outline(rx, ry, dot, mix(colors.surface, mix(hue, RGB(234, 255, 249), .40), energy));
-    }
-    const double flash = std::max(0.0, 1 - age / 115);
-    const int reach = (2 + static_cast<int>(3 * flash)) * dot;
-    const COLORREF beacon = mix(colors.surface, warm, .88 * (1 - age / sonar_echo_ms));
-    for (int y = -reach; y <= reach; y += dot) {
-        const int half = reach - std::abs(y);
-        fill(dc, {origin - half, center + y, origin + half + dot, center + y + dot}, beacon);
-    }
-    if (flash > 0) {
-        const int distance = 7 * dot + static_cast<int>((1 - flash) * 8 * dot);
-        const COLORREF flare = mix(colors.surface, warm, flash);
-        fill(dc, {origin - distance - 4 * dot, center, origin - distance, center + dot}, flare);
-        fill(dc, {origin + distance, center, origin + distance + 4 * dot, center + dot}, flare);
-        fill(dc, {origin, center - distance, origin + dot, center - distance + 3 * dot}, flare);
-        fill(dc, {origin, center + distance - 3 * dot, origin + dot, center + distance}, flare);
-    }
-    RestoreDC(dc, state);
-}
-
 void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) const {
     const auto colors = palette(skin_);
     const bool decorative = !high_contrast();
@@ -2327,17 +2248,8 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             if (clip) {
                 apply_clip(dc, clip);
                 DeleteObject(clip);
-                // 图层列表一般已经换成 base 层积木（load_fx）；没装上效果时（或声呐皮肤，要按扫描进度裁切）宿主自己画。
-                if (!fx_ || !fx_->layers) {
-                    const int survey_clip = skin_.on("sonar") && effects_enabled_ ? SaveDC(dc) : 0;
-                    if (survey_clip) {
-                        const double extent = survey_extent(sonar_code_length_, sonar_scan_until_, now);
-                        const int frontier = bounds.right - static_cast<int>((bounds.right - bounds.left) * extent);
-                        IntersectClipRect(dc, frontier, bounds.top, bounds.right, bounds.bottom);
-                    }
-                    paint_layers(dc, bounds, skin_.layers, image_, image_size_);
-                    if (survey_clip) RestoreDC(dc, survey_clip);
-                }
+                // 图层列表一般已经换成 base 层积木（load_fx）；没装上效果时宿主自己画。
+                if (!fx_ || !fx_->layers) paint_layers(dc, bounds, skin_.layers, image_, image_size_);
                 fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::base), now);
             }
             RestoreDC(dc, state);
@@ -2346,8 +2258,7 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     } else InflateRect(&bounds, -1, -1);
     if (foreground) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::content), now);
     const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
-    if (skin_.on("sonar") && decorative && background) paint_sonar(dc, bounds, now);
-    if (sonar_closing_) {
+    if (closing_hold_) {
         SelectObject(dc, old_font);
         return;
     }
@@ -3060,22 +2971,19 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             return 0;
         }
         if (wparam == 6) {
-            const auto now = frame_clock();
-            const auto age = now - self->sonar_echo_start_;
-            if (self->sonar_closing_) {
-                if (age >= sonar_echo_ms) self->hide();
-                else {
-                    const auto fade = std::max(age, sonar_hold_ms) - sonar_hold_ms;
-                    const auto span = sonar_echo_ms - sonar_hold_ms;
-                    const auto alpha = static_cast<BYTE>(255 * (span - fade) / span);
-                    SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
-                    InvalidateRect(window, nullptr, FALSE);
-                }
+            // 上屏关闭时留着窗口播 hold 的积木：到时间就真正关掉，期间按 window 积木淡出。
+            if (!self->closing_hold_) {
+                pacer().stop(window, 6);
                 return 0;
             }
-            if (now >= self->sonar_scan_until_ && (!self->sonar_echo_start_ || age >= sonar_echo_ms))
-                pacer().stop(window, 6);
-            InvalidateRect(window, nullptr, FALSE);
+            const auto now = frame_clock();
+            if (double(now - self->hold_start_) >= self->hold_ms_) {
+                self->hide();
+            } else {
+                const double opacity = self->fx_window_opacity(now);
+                if (opacity >= 0) SetLayeredWindowAttributes(window, 0, static_cast<BYTE>(std::lround(opacity * 255)), LWA_ALPHA);
+                InvalidateRect(window, nullptr, FALSE);
+            }
             return 0;
         }
         if (wparam == 4) {

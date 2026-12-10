@@ -147,7 +147,6 @@ private:
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void paint(HDC dc, RECT bounds, int pass = 0, ULONGLONG frame_time = 0) const;
     bool present(const RECT* frame = nullptr);
-    void paint_sonar(HDC dc, RECT bounds, ULONGLONG now) const;
     // 墨韵皮肤（skin.ink）走自己的整窗 Direct2D 合成。
     void present_ink();
     // 整窗自绘场景：墨韵（ink）或将进酒（wine）。皮肤换了种类就重建。
@@ -161,6 +160,7 @@ private:
     // 效果积木（App/src/fx）：转发事件、按层绘制、让计时器在有动画时跑。
     void load_fx();
     void fx_event(int kind, double a = 0, double b = 0);
+    void fx_commit(size_t index, RECT box, bool closing);
     void fx_kick();
     void fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) const;
     bool fx_uses(const char* preset) const;
@@ -172,6 +172,7 @@ private:
     Decoding fx_text(size_t index, const std::wstring& word, COLORREF& color) const;
     bool fx_idle(ULONGLONG now) const;
     double fx_close_ms() const;
+    double fx_hold_ms() const;
     double fx_window_opacity(ULONGLONG now) const;
     const openime::fx::MaskFrame* fx_mask(ULONGLONG now, int width, int height) const;
     size_t hit_test(POINT point) const;
@@ -202,11 +203,10 @@ private:
     SIZE image_size_{};
     RECT image_bounds_{};
     ULONGLONG border_start_{};
-    ULONGLONG sonar_scan_start_{}, sonar_scan_until_{}, sonar_echo_start_{};
-    size_t sonar_code_length_{};
-    int sonar_direction_ = 1;
-    int sonar_echo_x_{};
-    bool sonar_closing_{};
+    // 上屏关掉面板时，有 hold 的积木（声呐回声）就先留着窗口播完：候选清空、鼠标穿透、窗口按 window 积木淡出。
+    bool closing_hold_{};
+    ULONGLONG hold_start_{};
+    double hold_ms_{};
     bool effects_enabled_{};
     bool allow_effects_ = true;
     bool warmed_{}, flashing_{};

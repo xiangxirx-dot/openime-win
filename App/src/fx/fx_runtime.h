@@ -36,7 +36,8 @@ struct Event {
     double dw = 0, dh = 0;   // resize
     double word_len = 0;     // commit：上屏词的字数
     double removed_len = 0;  // backspace：删掉几个字母
-    bool committed = false;  // close：是不是因为上屏而关闭
+    bool committed = false;  // close：是不是因为上屏而关闭；commit：这次上屏会关掉面板
+    double x = 0, y = 0, w = 0, h = 0;   // commit / hover / unhover：那个候选的矩形（点，面板坐标）
 };
 
 struct Rect {
@@ -58,6 +59,8 @@ struct Layout {
     double count = 0;   // 本页候选数
     double page = 0;    // 第几页（从 0 开始）
     double focus = 0;   // 聚焦的候选下标
+    double letters = 0; // 拼音（编码）有几个字母
+    bool closing = false;   // 上屏后面板正在关闭（宿主留着窗口把 hold 的积木播完）
     double dpi = 1;     // 每点多少像素
 };
 
@@ -92,6 +95,7 @@ struct Effect {
     double delay = 0;
     double until_idle = 0;     // 常驻效果：距最后一次输入多少秒后冻结（0 = 不冻结，配合 still）
     bool still = false;        // "static": true —— 只画一次
+    bool hold = false;         // "hold": true —— 上屏关闭面板时，宿主留着窗口把它播完（on: commit 的积木）
     double settle = 0;         // >0：开始后这么多秒定格不再动（clip 的 hold：播完停在最后一帧）
     Retrigger retrigger = Retrigger::restart;
     Layer layer = Layer::glow;
@@ -123,7 +127,7 @@ struct Instance {
     double t = 0, p = 0;         // 最近一次 advance() 算出的局部时间、进度
     double clock = 0;            // 这个实例看到的全局时钟（常驻效果空闲冻结时停在冻结那一刻）
     bool started = false;        // delay 已过
-    double event[11]{};          // 触发它的那个事件的 event.* 参数（之后的事件不会改写）
+    double event[15]{};          // 触发它的那个事件的 event.* 参数（之后的事件不会改写）
 };
 
 struct LoadReport {
@@ -205,8 +209,8 @@ private:
     std::vector<std::pair<Rect Layout::*, Anchor>> anchors_;
     std::uint16_t glow_panel_ = 0;
     std::uint16_t caret_x_ = 0, caret_y_ = 0, has_focused_ = 0, has_hovered_ = 0, count_ = 0, page_ = 0,
-        focus_ = 0, has_arrows_ = 0, arrow_hover_ = 0;
-    std::uint16_t event_slots_[11]{};
+        focus_ = 0, has_arrows_ = 0, arrow_hover_ = 0, letters_ = 0, closing_ = 0;
+    std::uint16_t event_slots_[15]{};
     Layout layout_{}, prev_{};
     bool has_layout_ = false;
     StateStore* store_ = nullptr;

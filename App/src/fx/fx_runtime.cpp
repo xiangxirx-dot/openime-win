@@ -123,9 +123,12 @@ void Runtime::declare_scope(const Json& skin) {
     count_ = scope_.variable("count");
     page_ = scope_.variable("page");
     focus_ = scope_.variable("focus");
+    letters_ = scope_.variable("letters");
+    closing_ = scope_.variable("closing");
 
     const char* event_fields[]{"event.count", "event.speed", "event.direction", "event.index", "event.from",
-        "event.to", "event.dw", "event.dh", "event.word.len", "event.removed.len", "event.committed"};
+        "event.to", "event.dw", "event.dh", "event.word.len", "event.removed.len", "event.committed",
+        "event.x", "event.y", "event.w", "event.h"};
     for (size_t k = 0; k < std::size(event_fields); ++k) event_slots_[k] = scope_.variable(event_fields[k]);
 
     for (const char* name : palette_names) scope_.variable(name, Type::color);
@@ -307,7 +310,7 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
                             if (name == key) { existing = std::move(value); return; }
                         members.emplace_back(key, std::move(value));
                     };
-                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static", "settle", "clip"})
+                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static", "settle", "clip", "hold"})
                         if (group.has(key) && !child.has(key)) set(key, group[key]);
                     for (const char* key : {"when", "opacity"}) {
                         if (!group.has(key)) continue;
@@ -435,6 +438,7 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
         seconds(item["delay"], effect.delay, 60);
         seconds(item["until_idle"], effect.until_idle, 3600);
         effect.still = item["static"].boolean(false);
+        effect.hold = item["hold"].boolean(false);
         if (std::isinf(effect.duration) && !effect.still && effect.settle <= 0 && effect.until_idle <= 0
             && effect.type != "set") {
             log(describe(effect) + "：常驻效果没写 until_idle 或 static，按 until_idle = 5 秒处理");
@@ -547,6 +551,8 @@ void Runtime::write_layout() {
     put(count_, layout_.count);
     put(page_, layout_.page);
     put(focus_, layout_.focus);
+    put(letters_, layout_.letters);
+    put(closing_, layout_.closing ? 1 : 0);
     put(slot_.dpi, layout_.dpi);
 }
 
@@ -571,7 +577,7 @@ void Runtime::dispatch(const Event& event, double now) {
     if (epoch_ < 0) epoch_ = now;
     advance(now);
     const double values[]{event.count, event.speed, event.direction, event.index, event.from, event.to, event.dw,
-        event.dh, event.word_len, event.removed_len, event.committed ? 1.0 : 0.0};
+        event.dh, event.word_len, event.removed_len, event.committed ? 1.0 : 0.0, event.x, event.y, event.w, event.h};
     for (size_t k = 0; k < std::size(values); ++k) slots_[event_slots_[k]] = Value::number(values[k]);
 
     switch (event.kind) {
@@ -678,6 +684,7 @@ void Runtime::apply_set(const Effect& effect, double now, int depth) {
     for (auto& var : states_) {
         if (var.name != effect.var) continue;
         slots_[slot_.motion] = Value::number(reduced_motion_ ? 0 : 1);
+        slots_[slot_.now] = Value::number(now - (epoch_ < 0 ? 0 : epoch_));   // 事件发生的那一刻
         Frame frame;
         frame.slots = slots_.data();
         frame.seed = seed_;

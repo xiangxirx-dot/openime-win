@@ -62,7 +62,7 @@ struct RoundPath {
 };
 
 bool known_shape(const std::string& kind) {
-    return kind == "rect" || kind == "round_rect" || kind == "ring" || kind == "ellipse" || kind == "ellipse_ring"
+    return kind == "rect" || kind == "round_rect" || kind == "ring" || kind == "ellipse" || kind == "ellipse_ring" || kind == "oval"
         || kind == "line";
 }
 // trace 的路径：锚点矩形内缩后，四个圆角各用 6 段折线近似，从上沿中点顺时针走一圈回到起点。
@@ -836,8 +836,15 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
             return to_color(value);
         };
         // 形状、贴图的 let：每个实例每帧求一次（粒子是每个粒子求一次，在下面）。
-        if (effect.type == "shape" || effect.type == "image")
+        if (effect.type == "shape" || effect.type == "image") {
             for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+        } else if (plan.clipped && effect.type == "particles") {
+            // 粒子的 clip 可以引用 let：按 i = 0 先求一遍（和 count 一样）。
+            slots_[runtime.slot_of().i] = Value::number(0);
+            slots_[runtime.slot_of().n] = Value::number(0);
+            frame.index = 0;
+            for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+        }
         // clip：画之前压一个裁剪矩形，这一轮结束时弹出（各分支里的 continue 也会弹）。
         struct ClipGuard {
             Canvas* canvas = nullptr;
@@ -906,6 +913,7 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
             else if (plan.kind == "ring") canvas.stroke_round_rect(rect, diameter, width, color);
             else if (plan.kind == "ellipse") canvas.fill_ellipse(rect, color);
             else if (plan.kind == "ellipse_ring") canvas.stroke_ellipse(rect, width, color);
+            else if (plan.kind == "oval") canvas.stroke_oval(rect, width, color);
         } else if (effect.type == "wash") {
             const PixelRect area = anchor_rect();
             const long width = area.width(), height = area.height();

@@ -27,6 +27,7 @@
 //   cut         —— 星轨的裂口：面板从接缝上下裂开、接缝和上下边轨亮起、光点从接缝飞向两边（旧 draw_cut）
 //   mist        —— 底图漂移：皮肤图层里的那张底图铺在稳定画布上，远近两层缓慢错动（旧 draw_mist）。
 //                  要夹在图层中间，所以写在 effects 里：{"preset": "mist", "x": …, "asset": "…"}
+//   sonar       —— 声呐：测绘轨、海沟剖面、扫描头、上屏回声（旧 paint_sonar）；sonar.layers 是给图层积木的裁切
 //   stars       —— 底板上的星点（sparkles / modules.stars）；GPU 星场（光层）仍是旧代码
 //
 // 写法说明：旧实现都在设备像素上取整（scale() = MulDiv(v, dpi, 96)，int 截断），
@@ -512,6 +513,137 @@ const std::string mist = std::string(R"json([
 #undef OPENIME_MIST_LETS
 #undef OPENIME_MIST_CLIP
 
+// 声呐（旧 paint_sonar）：拼音下方一条测绘轨。敲键时扫描头沿轨道扫过（方向跟着加字 / 删字 / 翻页），
+// 轨道上方是一段海沟剖面，勘测过的部分（从右往左，拼音越长越宽）画成实线、没勘测的只点几个点；
+// 上屏时从选中的词发出两圈回声，刻度和剖面被回声扫到时发亮。上屏关闭面板时回声改在面板中线上、
+// 窗口淡出（hold：宿主留着窗口播完）。皮肤图层按勘测进度裁切（sonar.layers，合进图层积木）。
+// 状态：扫描方向 / 开始 / 结束时刻、回声的位置 / 时刻。时间先取整到毫秒（和旧代码的毫秒时钟一样）。
+#define OPENIME_SONAR_LETS R"json(
+      "IL": "round(inner.x * dpi)", "IT": "round(inner.y * dpi)", "IR": "IL + round(inner.w * dpi)", "IB": "IT + round(inner.h * dpi)",
+      "L": "IL + round($pad * dpi)", "R": "IR - round($pad * dpi)", "rail": "IB - round(12 * dpi)",
+      "dot": "max(1, round(dpi))", "step": "max(1, round(12 * dpi))", "live": "motion > 0",
+      "trail": "live and now < state.sonar_until ? min(1, round((state.sonar_until - now) * 1000) / 112) : 0",
+      "age": "round((now - state.echo_t) * 1000)", "echoing": "live and state.echo_t >= 0 and age < 220",
+      "origin": "clamp(state.echo_x, L, R - 1)",
+      "r1": "echoing ? step + floor((R - L) * 0.73 * (1 - (1 - clamp(age / 220, 0, 1)) ^ 2)) : 0",
+      "r2": "echoing and age >= 42 ? step + floor((R - L) * 0.73 * (1 - (1 - clamp((age - 42) / 178, 0, 1)) ^ 2)) : 0",
+      "phase": "mod(round((now - state.sonar_start) * 1000), 264) / 264",
+      "head": "state.sonar_dir > 0 ? phase : 1 - phase")json"
+#define OPENIME_SONAR_ECHO R"json(,
+      "center": "closing ? floor((IT + IB) / 2) : rail - dot",
+      "depth": "closing ? max(1, floor((IB - IT) / 2) - round(5 * dpi)) : round(6 * dpi)",
+      "flash": "max(0, 1 - age / 115)")json"
+#define OPENIME_SONAR_CLIP R"json(
+    "clip": { "x": "L / dpi", "y": "(closing ? IT : rail - depth) / dpi", "w": "max(0, R - L) / dpi",
+              "h": "(IB - (closing ? IT : rail - depth)) / dpi" })json"
+#define OPENIME_SONAR_SCAN(dir, guard) R"json(
+    { "type": "set", "on": ")json" guard R"json(", "var": "sonar_start", "when": "motion > 0",
+      "value": "(now >= state.sonar_until or state.sonar_dir != )json" dir R"json() ? now : state.sonar_start" },
+    { "type": "set", "on": ")json" guard R"json(", "var": "sonar_dir", "when": "motion > 0", "value": )json" dir R"json( },
+    { "type": "set", "on": ")json" guard R"json(", "var": "sonar_until", "when": "motion > 0", "value": "now + 0.264" },)json"
+const std::string sonar = std::string(R"json({
+  "state": {
+    "sonar_dir": { "min": -1, "max": 1, "initial": 1 },
+    "sonar_start": { "min": -1, "max": 1000000000, "initial": -1 },
+    "sonar_until": { "min": -1, "max": 1000000000, "initial": -1 },
+    "echo_x": { "min": -1000000, "max": 1000000, "initial": 0 },
+    "echo_t": { "min": -1, "max": 1000000000, "initial": -1 }
+  },
+  "effects": [
+    { "type": "set", "on": "open", "var": "echo_t", "value": -1 },
+    { "type": "set", "on": "open", "var": "sonar_start", "when": "motion > 0", "value": "now" },
+    { "type": "set", "on": "open", "var": "sonar_dir", "when": "motion > 0", "value": 1 },
+    { "type": "set", "on": "open", "var": "sonar_until", "when": "motion > 0", "value": "now + 0.264" },
+    { "type": "set", "on": "page", "var": "sonar_start", "when": "motion > 0", "value": "now" },
+    { "type": "set", "on": "page", "var": "sonar_dir", "when": "motion > 0", "value": "event.direction" },
+    { "type": "set", "on": "page", "var": "sonar_until", "when": "motion > 0", "value": "now + 0.264" },)json")
+    + OPENIME_SONAR_SCAN("1", "key") + OPENIME_SONAR_SCAN("-1", "backspace") + R"json(
+    { "type": "set", "on": "commit", "var": "echo_x", "when": "motion > 0",
+      "value": "floor((round(event.x * dpi) + round((event.x + event.w) * dpi)) / 2)" },
+    { "type": "set", "on": "commit", "var": "echo_t", "when": "motion > 0", "value": "now" },
+    { "type": "set", "on": "commit", "var": "sonar_until", "when": "motion > 0", "value": "event.committed ? -1 : state.sonar_until" },
+    { "type": "window", "id": "sonar.fade", "on": "commit", "duration": 0.22, "hold": true, "when": "motion > 0",
+      "opacity": "closing ? floor(255 * (148 - (max(round(t * 1000), 72) - 72)) / 148) / 255 : 1" },
+    { "type": "shape", "id": "sonar.rail", "layer": "base", "until_idle": 0.3, "let": {)json" + OPENIME_SONAR_LETS + R"json( },
+      "x": "L / dpi", "y": "rail / dpi", "w": "max(0, R - L) / dpi", "h": "dot / dpi", "color": "snap(mix(background, border, 0.35))" },
+    { "type": "particles", "id": "sonar.trench", "layer": "base", "until_idle": 0.3, "let": {)json" + OPENIME_SONAR_LETS + R"json(,
+      "stride": "max(2, round(3 * dpi))", "shelf": "rail - round(19 * dpi)", "relief": "round(14 * dpi)",
+      "rem": "live and now < state.sonar_until ? min(1, round((state.sonar_until - now) * 1000) / 264) : 0",
+      "front": "R - floor((R - L) * (live ? 1 - 0.9 * exp(-0.16 * max(0, min(letters, 24) - rem * rem)) : 1))",
+      "x": "L + i * stride", "smp": "(x - L) / (R - L) * 24", "k": "min(floor(smp), 23)", "f": "smp - k",
+      "d0": "k < 13 ? pick(k, 0.26, 0.22, 0.29, 0.25, 0.37, 0.33, 0.4, 0.39, 0.58, 0.88, 0.95, 0.89, 0.77) : pick(k - 13, 0.8, 0.74, 0.46, 0.28, 0.31, 0.24, 0.51, 0.83, 0.76, 0.38, 0.32, 0.36)", "d1": "k + 1 < 13 ? pick(k + 1, 0.26, 0.22, 0.29, 0.25, 0.37, 0.33, 0.4, 0.39, 0.58, 0.88, 0.95, 0.89, 0.77) : pick(k + 1 - 13, 0.8, 0.74, 0.46, 0.28, 0.31, 0.24, 0.51, 0.83, 0.76, 0.38, 0.32, 0.36)", "slope": "d1 - d0", "y": "shelf + floor(relief * (d0 + slope * f * f * (3 - 2 * f)))",
+      "past": "x < front",
+      "glint": "(echoing ? max(0, 1 - abs(abs(x - origin) - r1) / (step * 3)) : 0) * min(1, 0.28 + 3 * abs(slope))",
+      "sweep": "trail * max(0, 1 - (x - front) / (step * 2))",
+      "crest": "snap(mix(#44E6CE, #EFFFF7, glint))",
+      "lit": "snap(mix(background, crest, min(1, 0.48 + 0.52 * glint + 0.40 * sweep)))",
+      "spike": "floor(round(5 * dpi) * glint)", "x2": "min(R, x + stride)" },
+      "count": "R > L ? floor((R - L) / stride) + 1 : 0",
+      "x": "x / dpi", "y": "y / dpi", "size": 0, "color": "#00000000",
+      "parts": [
+        { "when": "past and i % 8 == 0", "x": "x / dpi", "y": "y / dpi", "w": "1 / dpi", "h": "1 / dpi",
+          "color": "snap(mix(background, #44E6CE, 0.36))" },
+        { "when": "not past", "x": "x / dpi", "y": "y / dpi", "w": "1 / dpi", "h": "(rail - dot - y) / dpi",
+          "color": "snap(mix(background, crest, 0.15 + 0.48 * glint))" },
+        { "when": "not past and x2 > x", "x": "x / dpi", "y": "y / dpi", "w": "(x2 - x) / dpi", "h": "1 / dpi", "color": "lit" },
+        { "when": "not past and glint > 0.25", "x": "x / dpi", "y": "(y - spike) / dpi", "w": "1 / dpi",
+          "h": "(spike + dot) / dpi", "color": "lit" } ] },
+    { "type": "particles", "id": "sonar.ticks", "layer": "base", "until_idle": 0.3, "let": {)json" + OPENIME_SONAR_LETS + R"json(,
+      "x": "L + i * step", "behind": "(head - (x - L) / (R - L)) * state.sonar_dir",
+      "light": "behind >= 0 and behind < 0.27 ? trail * (1 - behind / 0.27) : 0",
+      "wake": "echoing ? max(0, 1 - abs(abs(x - origin) - r1) / (3 * step)) : 0",
+      "after": "r2 > 0 ? max(0, 1 - abs(abs(x - origin) - r2) / (2 * step)) : 0",
+      "resp": "max(wake, 0.55 * after) * (1 - (echoing ? age : 0) / 220)",
+      "tick": "(i % 4 == 0 ? 4 : 2) + floor(2 * resp)" },
+      "count": "R > L ? floor((R - L - 1) / step) + 1 : 0",
+      "x": "x / dpi", "y": "(rail - dot * tick) / dpi", "w": "dot / dpi", "h": "(dot * tick + dot) / dpi",
+      "color": "snap(mix(background, snap(mix(#44E6CE, #FFCE7D, 0.65 * resp)), 0.22 + 0.78 * max(light, resp)))" },
+    { "type": "shape", "id": "sonar.head", "layer": "base", "until_idle": 0.3, "let": {)json" + OPENIME_SONAR_LETS + R"json( },
+      "x": "(L + floor((R - L - dot) * head)) / dpi", "y": "(rail - 5 * dot) / dpi",
+      "w": "(trail > 0 and R > L ? dot : 0) / dpi", "h": "8 * dot / dpi", "color": "snap(mix(background, #44E6CE, trail))" },
+    { "type": "shape", "shape": "oval", "id": "sonar.echo0", "layer": "base", "until_idle": 0.3, "when": "motion > 0 and state.echo_t >= 0 and round((now - state.echo_t) * 1000) < 220 and round((now - state.echo_t) * 1000) >= 42", "let": {)json" + OPENIME_SONAR_LETS + R"json()json" OPENIME_SONAR_ECHO R"json(,
+      "pr": "(age - 42) / 178", "ry": "dot + floor((depth - dot) * (1 - (1 - pr) ^ 2))", "en": "(1 - pr) * 0.72", "rx": "r2" },)json" OPENIME_SONAR_CLIP R"json(,
+      "x": "(origin - rx) / dpi", "y": "(center - ry) / dpi", "w": "(echoing and age >= 42 ? 2 * rx + 1 : 0) / dpi",
+      "h": "(2 * ry + 1) / dpi", "width": "3 * dot / dpi", "color": "snap(mix(background, border, 0.25 * en))" },
+    { "type": "shape", "shape": "oval", "id": "sonar.echo1", "layer": "base", "until_idle": 0.3, "when": "motion > 0 and state.echo_t >= 0 and round((now - state.echo_t) * 1000) < 220 and round((now - state.echo_t) * 1000) >= 42", "let": {)json" + OPENIME_SONAR_LETS + R"json()json" OPENIME_SONAR_ECHO R"json(,
+      "pr": "(age - 42) / 178", "ry": "dot + floor((depth - dot) * (1 - (1 - pr) ^ 2))", "en": "(1 - pr) * 0.72", "rx": "r2" },)json" OPENIME_SONAR_CLIP R"json(,
+      "x": "(origin - rx) / dpi", "y": "(center - ry) / dpi", "w": "(echoing and age >= 42 ? 2 * rx + 1 : 0) / dpi",
+      "h": "(2 * ry + 1) / dpi", "width": "1 * dot / dpi", "color": "snap(mix(background, snap(mix(border, #EAFFF9, 0.40)), en))" },
+    { "type": "shape", "shape": "oval", "id": "sonar.echo2", "layer": "base", "until_idle": 0.3, "when": "motion > 0 and state.echo_t >= 0 and round((now - state.echo_t) * 1000) < 220", "let": {)json" + OPENIME_SONAR_LETS + R"json()json" OPENIME_SONAR_ECHO R"json(,
+      "pr": "(age - 0) / 220", "ry": "dot + floor((depth - dot) * (1 - (1 - pr) ^ 2))", "en": "(1 - pr) * 1", "rx": "r1" },)json" OPENIME_SONAR_CLIP R"json(,
+      "x": "(origin - rx) / dpi", "y": "(center - ry) / dpi", "w": "(echoing and age >= 0 ? 2 * rx + 1 : 0) / dpi",
+      "h": "(2 * ry + 1) / dpi", "width": "5 * dot / dpi", "color": "snap(mix(background, #44E6CE, 0.25 * en))" },
+    { "type": "shape", "shape": "oval", "id": "sonar.echo3", "layer": "base", "until_idle": 0.3, "when": "motion > 0 and state.echo_t >= 0 and round((now - state.echo_t) * 1000) < 220", "let": {)json" + OPENIME_SONAR_LETS + R"json()json" OPENIME_SONAR_ECHO R"json(,
+      "pr": "(age - 0) / 220", "ry": "dot + floor((depth - dot) * (1 - (1 - pr) ^ 2))", "en": "(1 - pr) * 1", "rx": "r1" },)json" OPENIME_SONAR_CLIP R"json(,
+      "x": "(origin - rx) / dpi", "y": "(center - ry) / dpi", "w": "(echoing and age >= 0 ? 2 * rx + 1 : 0) / dpi",
+      "h": "(2 * ry + 1) / dpi", "width": "1 * dot / dpi", "color": "snap(mix(background, snap(mix(#44E6CE, #EAFFF9, 0.40)), en))" },
+    { "type": "particles", "id": "sonar.beacon", "layer": "base", "until_idle": 0.3, "when": "motion > 0 and state.echo_t >= 0 and round((now - state.echo_t) * 1000) < 220", "let": {)json" + OPENIME_SONAR_LETS + R"json(,
+      "reach": "(2 + floor(3 * max(0, 1 - age / 115))) * dot", "yy": "i * dot - reach", "half": "reach - abs(yy)")json" OPENIME_SONAR_ECHO R"json( },)json" OPENIME_SONAR_CLIP R"json(,
+      "count": "echoing ? floor(2 * reach / dot) + 1 : 0",
+      "x": "(origin - half) / dpi", "y": "(center + yy) / dpi", "w": "(2 * half + dot) / dpi", "h": "dot / dpi",
+      "color": "snap(mix(background, #FFCE7D, 0.88 * (1 - age / 220)))" },
+    { "type": "particles", "id": "sonar.flare", "layer": "base", "until_idle": 0.3, "when": "motion > 0 and state.echo_t >= 0 and round((now - state.echo_t) * 1000) < 115", "let": {)json" + OPENIME_SONAR_LETS + R"json(,
+      "dist": "7 * dot + floor((1 - max(0, 1 - age / 115)) * 8 * dot)")json" OPENIME_SONAR_ECHO R"json( },)json" OPENIME_SONAR_CLIP R"json(,
+      "count": "echoing and flash > 0 ? 4 : 0",
+      "x": "pick(i, origin - dist - 4 * dot, origin + dist, origin, origin) / dpi",
+      "y": "pick(i, center, center, center - dist, center + dist - 3 * dot) / dpi",
+      "w": "pick(i, 4, 4, 1, 1) * dot / dpi", "h": "pick(i, 1, 1, 3, 3) * dot / dpi",
+      "color": "snap(mix(background, #FFCE7D, flash))" }
+  ]
+})json";
+// 声呐皮肤的图层：按勘测进度裁掉左边还没测到的部分（合进 layer_effects 生成的每个图层积木）。
+const std::string sonar_layers = std::string(R"json({
+  "static": false, "until_idle": 0.3,
+  "let": {)json") + OPENIME_SONAR_LETS + R"json(,
+    "rem": "live and now < state.sonar_until ? min(1, round((state.sonar_until - now) * 1000) / 264) : 0",
+    "cut": "live ? IR - floor((IR - IL) * (1 - 0.9 * exp(-0.16 * max(0, min(letters, 24) - rem * rem)))) : IL" },
+  "clip": { "x": "cut / dpi", "y": "IT / dpi", "w": "(IR - cut) / dpi", "h": "(IB - IT) / dpi" }
+})json";
+#undef OPENIME_SONAR_LETS
+#undef OPENIME_SONAR_ECHO
+#undef OPENIME_SONAR_CLIP
+#undef OPENIME_SONAR_SCAN
+
 constexpr const char* fade = R"json([
   { "type": "window", "id": "fade", "on": "open", "duration": $seconds,
     "opacity": "(96 + floor(t * 1000 * 159 / $ms + 0.000001)) / 255" }
@@ -832,6 +964,8 @@ const std::vector<Preset>& presets() {
         {"cut", cut, {{"ms", "900"}, {"radius", "8"}, {"settle", "1.6"}, {"halo_c", "#8129EB"}, {"body_c", "#B35BFF"},
             {"top_c", "#EEC2FF"}}},
         {"mist", mist, {{"x", "0"}, {"y", "0"}, {"w", "10000"}, {"h", "10000"}, {"op", "255"}, {"asset", "image"}}},
+        {"sonar", sonar, {{"pad", "12"}}},
+        {"sonar.layers", sonar_layers, {{"pad", "12"}}},
         {"stars", stars, {{"count", "40"}, {"orbit", "0"}, {"base", "#161330"}, {"warm", "#FFE09A"},
             {"middle", "#BF97FF"}, {"cool", "#9CDAFF"}}},
     };
@@ -896,7 +1030,8 @@ std::string expand_preset(std::string_view name, const Json& args, std::string& 
     return text;
 }
 
-std::vector<Json> layer_effects(const std::vector<LayerSpec>& layers, bool drift, const std::string& asset) {
+std::vector<Json> layer_effects(const std::vector<LayerSpec>& layers, bool drift, const std::string& asset,
+    const Json* extra) {
     std::vector<Json> blocks;
     const auto num = [](double v) { return Json::make_number(v); };
     const auto str = [](std::string v) { return Json::make_string(std::move(v)); };
@@ -933,6 +1068,20 @@ std::vector<Json> layer_effects(const std::vector<LayerSpec>& layers, bool drift
             members.emplace_back("w", str(ellipse ? "(lw - 1) / dpi" : "lw / dpi"));
             members.emplace_back("h", str(ellipse ? "(lh - 1) / dpi" : "lh / dpi"));
             members.emplace_back("color", str(color));
+        }
+        if (extra && extra->is_object()) {
+            for (const auto& [key, value] : extra->members()) {
+                auto it = std::find_if(members.begin(), members.end(), [&](const auto& m) { return m.first == key; });
+                if (it == members.end()) {
+                    members.emplace_back(key, value);
+                } else if (key == "let" && value.is_object()) {
+                    auto lets = it->second.members();
+                    lets.insert(lets.end(), value.members().begin(), value.members().end());
+                    it->second = Json::make_object(std::move(lets));
+                } else {
+                    it->second = value;
+                }
+            }
         }
         blocks.push_back(Json::make_object(std::move(members)));
     }

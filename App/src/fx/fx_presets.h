@@ -27,7 +27,9 @@ struct LayerSpec {
     int x = 0, y = 0, w = 10000, h = 10000, opacity = 255;
     unsigned char r = 0, g = 0, b = 0;
 };
-std::vector<Json> layer_effects(const std::vector<LayerSpec>& layers, bool drift, const std::string& asset);
+// extra（可选，对象）合进每个图层积木：let 并到积木的 let 后面，其余字段覆盖（声呐皮肤用 sonar.layers 加裁切）。
+std::vector<Json> layer_effects(const std::vector<LayerSpec>& layers, bool drift, const std::string& asset,
+    const Json* extra = nullptr);
 
 // 已迁移的预设名（与老 modules 名字的对应见 fx_presets.cpp 顶部）。
 const std::vector<std::string_view>& migrated_presets();

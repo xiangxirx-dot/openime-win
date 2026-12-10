@@ -51,6 +51,13 @@ public:
     virtual void stroke_round_rect(const PixelRect& rect, long radius, long width, Color color) = 0;
     virtual void fill_ellipse(const PixelRect& rect, Color color) = 0;
     virtual void stroke_ellipse(const PixelRect& rect, long width, Color color) = 0;
+    // 椭圆轮廓，笔居中压在外接矩形（不含右、下边）的椭圆上（GDI 的 Ellipse + 宽笔）。
+    // 默认用内收的环近似；平台画布最好自己实现。
+    virtual void stroke_oval(const PixelRect& rect, long width, Color color) {
+        const long half = width / 2;
+        stroke_ellipse({rect.left - half, rect.top - half, rect.right - 1 + (width - half), rect.bottom - 1 + (width - half)},
+            width, color);
+    }
     virtual void line(long x0, long y0, long x1, long y1, long width, Color color) = 0;
     // 折线（trace 用）：圆头圆角的笔画。默认拆成一段段 line()，后端可以换成一次画完（GDI 的 Polyline）。
     virtual void polyline(const std::vector<PixelPoint>& points, long width, Color color) {
