@@ -143,6 +143,9 @@ public:
         std::string kind;              // shape 的形状 / particles 的点形
         std::string around;            // 锚点名（shape / image / clip 用）
         Field x, y, w, h, inflate, corner, width, color, size, alpha, count, halo_radius, halo_color;
+        // clip：这个积木只画在这个矩形里（点，面板坐标；光点不受影响）。
+        bool clipped = false;
+        Field clip_x, clip_y, clip_w, clip_h;
         // particles 的附加矩形：每个粒子画完主点后按顺序再画，坐标是绝对的（点）。
         struct Part {
             Field when, x, y, w, h, color;

@@ -9,12 +9,14 @@
 #include "fx_presets.h"
 #include "fx_runtime.h"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <tuple>
 #include <string>
@@ -504,10 +506,14 @@ struct Recording : Canvas {
     void fill_ellipse(const PixelRect& r, Color c) override { calls.push_back({"ellipse", r, 0, 0, c}); }
     void stroke_ellipse(const PixelRect& r, long width, Color c) override { calls.push_back({"oval", r, 0, width, c}); }
     void line(long, long, long, long, long, Color c) override { calls.push_back({"line", {}, 0, 0, c}); }
-    void draw_image(size_t, const PixelRect& src, const PixelRect& dst, double) override { calls.push_back({"image", dst, 0, 0, {}}); (void)src; }
+    // 贴图的不透明度按 GDI 的常量 alpha 记成 0–255（color.a）。
+    void draw_image(size_t, const PixelRect& src, const PixelRect& dst, double alpha) override {
+        calls.push_back({"image", dst, 0, 0, {0, 0, 0, static_cast<std::uint8_t>(std::lround(std::clamp(alpha, 0.0, 1.0) * 255))}});
+        (void)src;
+    }
     bool image_size(size_t, long& w, long& h) override { w = h = 8; return true; }
-    void push_clip(const PixelRect&) override {}
-    void pop_clip() override {}
+    void push_clip(const PixelRect& r) override { calls.push_back({"clip", r, 0, 0, {}}); }
+    void pop_clip() override { calls.push_back({"unclip", {}, 0, 0, {}}); }
 };
 
 // ── 旧实现的参照副本（逐矩形对照用）。scale() = MulDiv(v, dpi, 96)，mix() 逐通道 lround。
@@ -1819,6 +1825,143 @@ std::string hex(legacy::Rgb c) {
     return text;
 }
 
+// 旧 paint_layers + draw_mist 的参照副本：每次 AlphaBlend 记成一条调用（裁剪是图层矩形 ∩ 稳定画布上的底图区域）。
+namespace legacy {
+long mul_div(long a, long b, long c) {   // Windows MulDiv：四舍五入（.5 远离 0）
+    const long long n = static_cast<long long>(a) * b;
+    const long long q = (std::llabs(n) * 2 + c) / (2LL * c);
+    return static_cast<long>(n < 0 ? -q : q);
+}
+std::vector<Recording::Call> layers(const std::vector<LayerSpec>& specs, long W, long H, double seconds, long space_w,
+    long space_h, long off_x, long off_y) {
+    std::vector<Recording::Call> out;
+    const long cl = 1, ct = 1, width = W - 2, height = H - 2;
+    for (const auto& layer : specs) {
+        if (!layer.opacity) continue;
+        const long x = cl + mul_div(layer.x, width, 10000), y = ct + mul_div(layer.y, height, 10000);
+        const long w = std::max(1L, mul_div(layer.w, width, 10000)), h = std::max(1L, mul_div(layer.h, height, 10000));
+        const auto op = static_cast<std::uint8_t>(layer.opacity);
+        if (layer.kind == LayerSpec::Kind::image) {
+            if (seconds < 0) {
+                out.push_back({"image", {x, y, x + w, y + h}, 0, 0, {0, 0, 0, op}});
+                continue;
+            }
+            const long sw = mul_div(layer.w, space_w, 10000), sh = mul_div(layer.h, space_h, 10000);
+            const long left = x + off_x, top = y + off_y;
+            const PixelRect clip{std::max(x, left), std::max(y, top), std::min(x + w, left + sw), std::min(y + h, top + sh)};
+            if (clip.width() <= 0 || clip.height() <= 0) continue;
+            const long pad_x = std::max(1L, sw / 18), pad_y = std::max(1L, sh / 7);
+            const double breath = 0.5 + 0.5 * std::sin(seconds * 0.54 + 0.8);
+            const long far_x = std::lround(pad_x * 0.75 * std::sin(seconds * 0.34));
+            const long far_y = std::lround(pad_y * 0.56 * std::sin(seconds * 0.46));
+            const long near_x = std::lround(pad_x * 0.88 * std::sin(seconds * 0.42 + 2.1));
+            const long near_y = std::lround(pad_y * 0.74 * std::sin(seconds * 0.37 + 1.2));
+            const auto blit = [&](long dx, long dy, long px, long py, double amount) {
+                const long l = left - px + dx, t = top - py + dy;
+                out.push_back({"clip", clip, 0, 0, {}});
+                out.push_back({"image", {l, t, l + sw + px * 2, t + sh + py * 2}, 0, 0,
+                    {0, 0, 0, static_cast<std::uint8_t>(std::lround(op * amount))}});
+                out.push_back({"unclip", {}, 0, 0, {}});
+            };
+            blit(far_x, far_y, pad_x, pad_y, 1);
+            blit(near_x, near_y, pad_x + pad_x / 2, pad_y + pad_y / 3, 0.25 + 0.15 * breath);
+        } else if (layer.kind == LayerSpec::Kind::ellipse) {
+            // 旧代码：裁到 CreateEllipticRgn(x, y, x + w, y + h) 再铺；画布的椭圆含右下边，所以是 (x, y, x + w - 1, y + h - 1)。
+            if (w > 1 && h > 1)
+                out.push_back({"ellipse", {x, y, x + w - 1, y + h - 1}, 0, 0, {layer.r, layer.g, layer.b, op}});
+        } else {
+            out.push_back({"rect", {x, y, x + w, y + h}, 0, 0, {layer.r, layer.g, layer.b, op}});
+        }
+    }
+    return out;
+}
+}  // namespace legacy
+
+void test_legacy_layers() {
+    std::printf("legacy layers / mist\n");
+    {
+        // 70 个静止图层（通电有 60 个）不占实例名额：敲键的短效果照样能触发。
+        std::vector<LayerSpec> many(70);
+        for (size_t k = 0; k < many.size(); ++k) many[k].x = static_cast<int>(k * 100);
+        auto blocks = layer_effects(many, false, "skin.image");
+        blocks.push_back(Json::make_object({{"type", Json::make_string("shape")}, {"on", Json::make_string("key")},
+            {"duration", Json::make_number(0.5)}, {"x", Json::make_number(0)}, {"y", Json::make_number(0)},
+            {"w", Json::make_number(4)}, {"h", Json::make_number(4)}, {"color", Json::make_string("#FFFFFF")}}));
+        Runtime runtime;
+        const auto report = runtime.load(Json::make_object({{"effects", Json::make_array(std::move(blocks))}}));
+        CHECK(report.skipped == 0);
+        runtime.dispatch({EventKind::open}, 1);
+        for (int k = 0; k < 80; ++k) runtime.dispatch({EventKind::key}, 1.1 + k * 0.01);
+        size_t layers = 0, keys = 0;
+        for (const auto& instance : runtime.instances()) (instance.effect->still ? layers : keys) += 1;
+        CHECK(layers == 70 && keys == 1);
+    }
+    using K = LayerSpec::Kind;
+    const std::vector<std::vector<LayerSpec>> skins{
+        // 离析：底图在最下面，上面压一堆纯色块
+        {{K::image, 0, 0, 10000, 10000, 240}, {K::rect, 0, 0, 3788, 2308, 70, 5, 2, 3}, {K::rect, 76, 385, 333, 154, 220, 244, 246, 255},
+         {K::rect, 9894, 8769, 30, 846, 220, 244, 246, 255}, {K::rect, 2273, 9615, 4848, 77, 140, 45, 226, 230},
+         {K::rect, 7955, 9154, 15, 538, 170, 244, 246, 255}},
+        // 简约女巫：负坐标的椭圆、局部底图
+        {{K::rect, 0, 0, 10000, 600, 255, 109, 92, 232}, {K::ellipse, 6000, -5000, 6400, 11800, 59, 185, 175, 248},
+         {K::ellipse, -800, 4500, 3300, 7800, 48, 120, 212, 227}, {K::image, 8800, 800, 600, 3200, 255}},
+        // 通电：底图在最上面、很淡
+        {{K::rect, 0, 0, 10000, 104, 50, 4, 17, 11}, {K::ellipse, 228, 100, 91, 240, 150, 232, 179, 102},
+         {K::ellipse, 250, 158, 47, 125, 230, 4, 17, 11}, {K::image, 0, 0, 10000, 10000, 40}},
+    };
+    for (size_t which = 0; which < skins.size(); ++which) {
+        for (const bool mist : {false, true}) {
+            Json doc = Json::make_object({{"effects", Json::make_array(layer_effects(skins[which], mist, "skin.image"))},
+                {"assets", Json::make_object({{"skin.image", Json::make_string("AAAA")}})}});
+            for (const int dpi : {96, 120, 144, 192}) {
+                const double s = dpi / 96.0;
+                for (const auto& [W, H, space_w, space_h, off_x, off_y] : {std::array<long, 6>{661, 187, 840, 190, -12, -2},
+                         std::array<long, 6>{401, 93, 401, 93, 0, 0}, std::array<long, 6>{938, 260, 1200, 300, 7, -31}}) {
+                    for (const bool still : {false, true}) {
+                        for (const double t : {0.0, 0.37, 2.9, 11.6, 47.25}) {
+                            Runtime runtime;
+                            const auto report = runtime.load(doc);
+                            for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+                            Painter painter;
+                            const auto painted = painter.load(runtime, doc);
+                            for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+                            CHECK(report.skipped == 0 && painted.lines.empty());
+                            Layout layout;
+                            layout.panel = {0, 0, W / s, H / s};
+                            layout.inner = {1 / s, 1 / s, (W - 2) / s, (H - 2) / s};
+                            layout.world = {off_x / s, off_y / s, space_w / s, space_h / s};
+                            layout.dpi = s;
+                            runtime.set_layout(layout);
+                            runtime.set_reduced_motion(still);
+                            runtime.dispatch({EventKind::open}, 1);
+                            runtime.advance(1 + t);
+                            Recording calls;
+                            painter.paint(runtime, Layer::base, calls, s, 0, 0);
+                            const auto old = legacy::layers(skins[which], W, H, mist && !still ? t : -1, space_w, space_h, off_x, off_y);
+                            bool same = old.size() == calls.calls.size();
+                            for (size_t k = 0; same && k < old.size(); ++k) {
+                                const auto& a = old[k];
+                                const auto& b = calls.calls[k];
+                                same = a.op == b.op && a.rect.left == b.rect.left && a.rect.top == b.rect.top
+                                    && a.rect.right == b.rect.right && a.rect.bottom == b.rect.bottom && a.color.r == b.color.r
+                                    && a.color.g == b.color.g && a.color.b == b.color.b && a.color.a == b.color.a;
+                                if (!same)
+                                    std::printf("  #%zu 旧 %s (%ld,%ld,%ld,%ld) a%d / 新 %s (%ld,%ld,%ld,%ld) a%d\n", k, a.op.c_str(),
+                                        a.rect.left, a.rect.top, a.rect.right, a.rect.bottom, a.color.a, b.op.c_str(), b.rect.left,
+                                        b.rect.top, b.rect.right, b.rect.bottom, b.color.a);
+                            }
+                            if (!same)
+                                std::printf("  FAIL layers skin %zu mist %d dpi %d %ldx%ld still %d t %.2f: 旧 %zu 条 / 新 %zu 条\n", which,
+                                    mist, dpi, W, H, still, t, old.size(), calls.calls.size());
+                            CHECK(same);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 void test_legacy_reveal_cut() {
     std::printf("legacy reveal / cut\n");
     const legacy::Glow glow{{8, 4, 28}, {148, 104, 255}, {89, 193, 255}, {245, 115, 245}, {255, 245, 199}};
@@ -2035,7 +2178,8 @@ void test_presets() {
         const auto parsed = parse_json(expand_preset(name, Json{}, error));
         CHECK(parsed.ok);
         // 每个预设都要能整段加载、编译：运行时和画家都不能报错。
-        auto doc = parse_json("{\"presets\": [{\"name\": \"" + std::string(name) + "\"}]}");
+        // 带素材的预设（mist）默认用名为 image 的素材。
+        auto doc = parse_json("{\"assets\": {\"image\": \"AAAA\"}, \"presets\": [{\"name\": \"" + std::string(name) + "\"}]}");
         Runtime runtime;
         const auto report = runtime.load(doc.value);
         Painter painter;
@@ -2212,7 +2356,8 @@ void fuzz(double budget_seconds) {
                 now += static_cast<double>(rng.below(3000)) / 1000.0;
                 runtime.dispatch(event, now);
                 runtime.advance(now + 0.01);
-                if (runtime.instances().size() > max_instances) {
+                if (static_cast<size_t>(std::count_if(runtime.instances().begin(), runtime.instances().end(),
+                        [](const Instance& i) { return !(i.effect->persistent && i.effect->still); })) > max_instances) {
                     ++failures;
                     std::printf("  FAIL: 实例超过上限\n");
                 }
@@ -2247,6 +2392,7 @@ int main(int argc, char** argv) {
     test_legacy_orbit_exit();
     test_legacy_resize_fade();
     test_legacy_reveal_cut();
+    test_legacy_layers();
     bench_mask();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);

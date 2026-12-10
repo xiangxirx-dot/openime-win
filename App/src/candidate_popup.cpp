@@ -671,28 +671,7 @@ void apply_clip(HDC dc, HRGN region) {
     ExtSelectClipRgn(dc, region, RGN_AND);
 }
 
-void draw_mist(HDC dc, HDC source, RECT area, SIZE image, BYTE opacity, double seconds) {
-    const int width = area.right - area.left, height = area.bottom - area.top;
-    const int padding_x = std::max(1, width / 18), padding_y = std::max(1, height / 7);
-    const double breath = 0.5 + 0.5 * std::sin(seconds * 0.54 + 0.8);
-    const int far_x = static_cast<int>(std::lround(padding_x * 0.75 * std::sin(seconds * 0.34)));
-    const int far_y = static_cast<int>(std::lround(padding_y * 0.56 * std::sin(seconds * 0.46)));
-    const int near_x = static_cast<int>(std::lround(padding_x * 0.88 * std::sin(seconds * 0.42 + 2.1)));
-    const int near_y = static_cast<int>(std::lround(padding_y * 0.74 * std::sin(seconds * 0.37 + 1.2)));
-    const int state = SaveDC(dc);
-    if (!state) return;
-    IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
-    const auto layer = [&](int x, int y, int pad_x, int pad_y, double amount) {
-        AlphaBlend(dc, area.left - pad_x + x, area.top - pad_y + y, width + pad_x * 2, height + pad_y * 2,
-            source, 0, 0, image.cx, image.cy, BLENDFUNCTION{AC_SRC_OVER, 0,
-                static_cast<BYTE>(std::lround(opacity * amount)), AC_SRC_ALPHA});
-    };
-    layer(far_x, far_y, padding_x, padding_y, 1);
-    layer(near_x, near_y, padding_x + padding_x / 2, padding_y + padding_y / 3, 0.25 + 0.15 * breath);
-    RestoreDC(dc, state);
-}
-void paint_layers(HDC dc, RECT canvas, const std::vector<SkinLayer>& layers, HBITMAP image, SIZE image_size,
-    double mist_seconds = -1, SIZE mist_space = {}, POINT mist_offset = {}) {
+void paint_layers(HDC dc, RECT canvas, const std::vector<SkinLayer>& layers, HBITMAP image, SIZE image_size) {
     if (layers.empty()) return;
     HDC source = CreateCompatibleDC(dc);
     if (!source) return;
@@ -719,21 +698,8 @@ void paint_layers(HDC dc, RECT canvas, const std::vector<SkinLayer>& layers, HBI
         if (layer.kind == SkinLayerKind::image) {
             if (!image) continue;
             const auto old = SelectObject(source, image);
-            if (mist_seconds >= 0) {
-                const int state = SaveDC(dc);
-                if (state) {
-                    IntersectClipRect(dc, x, y, x + w, y + h);
-                    const int steady_w = mist_space.cx > 0 ? MulDiv(layer.width, mist_space.cx, 10000) : w;
-                    const int steady_h = mist_space.cy > 0 ? MulDiv(layer.height, mist_space.cy, 10000) : h;
-                    const int left = x + mist_offset.x, top = y + mist_offset.y;
-                    draw_mist(dc, source, {left, top, left + steady_w, top + steady_h}, image_size,
-                        static_cast<BYTE>(layer.opacity), mist_seconds);
-                    RestoreDC(dc, state);
-                }
-            } else {
-                AlphaBlend(dc, x, y, w, h, source, 0, 0, image_size.cx, image_size.cy,
-                    BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(layer.opacity), AC_SRC_ALPHA});
-            }
+            AlphaBlend(dc, x, y, w, h, source, 0, 0, image_size.cx, image_size.cy,
+                BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(layer.opacity), AC_SRC_ALPHA});
             SelectObject(source, old);
         } else if (ensure_solid()) {
             const int state = SaveDC(dc);
@@ -1068,6 +1034,7 @@ struct FxHost {
     double last_event = 0;              // 秒；OPENIME_FX_AT 定格用
     double freeze = -1;                 // OPENIME_FX_AT
     openime::fx::MaskFrame mask;        // present() 每帧问一次：底板显现、描边光晕
+    bool layers = false;                // 皮肤图层列表已经换成 base 层积木（宿主不再自己画）
     // present() 把底板（线程池）和光层（本线程）同时画：两边的 fx_paint 都要改 Runtime 的槽位，
     // 所以所有碰 Runtime / Painter 的地方都串行。每层的积木很少，锁的时间很短。
     std::mutex lock;
@@ -1197,6 +1164,53 @@ void CandidatePopup::load_fx() {
             {"presets", Json::make_array(std::move(legacy))}});
     }
     host->presets.insert(host->presets.end(), plain.begin(), plain.end());
+    // 皮肤图层列表 → base 层积木，排在皮肤自己的积木前面（先于星点、浇铸）。位置是 inner 里的万分比，
+    // 先在像素上按 MulDiv 取整再除以 dpi，和旧 paint_layers 逐像素一致。底图开了 mist 时换成 mist 预设
+    // （就地展开，仍夹在原来的位置）。声呐皮肤的图层要按扫描进度裁切，仍由宿主画。
+    if (!skin_.layers.empty() && !skin_.on("sonar")) {
+        using openime::fx::Json;
+        const bool has_image = !skin_.image.empty();
+        const auto str = [](std::string v) { return Json::make_string(std::move(v)); };
+        std::vector<openime::fx::LayerSpec> specs;
+        for (const auto& layer : skin_.layers) {
+            if (layer.kind == SkinLayerKind::image && !has_image) continue;
+            openime::fx::LayerSpec spec;
+            spec.kind = layer.kind == SkinLayerKind::image ? openime::fx::LayerSpec::Kind::image
+                : layer.kind == SkinLayerKind::ellipse ? openime::fx::LayerSpec::Kind::ellipse
+                                                       : openime::fx::LayerSpec::Kind::rect;
+            spec.x = layer.x;
+            spec.y = layer.y;
+            spec.w = layer.width;
+            spec.h = layer.height;
+            spec.opacity = layer.opacity;
+            spec.r = GetRValue(layer.fill);
+            spec.g = GetGValue(layer.fill);
+            spec.b = GetBValue(layer.fill);
+            specs.push_back(spec);
+        }
+        std::vector<Json> blocks = openime::fx::layer_effects(specs, skin_.on("mist") && skin_.border_reveal_ms, "skin.image");
+        std::vector<std::pair<std::string, Json>> members;
+        bool has_assets = false, has_effects = false;
+        for (const auto& [key, value] : doc.members()) {
+            if (key == "effects") {
+                has_effects = true;
+                std::vector<Json> merged = blocks;
+                merged.insert(merged.end(), value.items().begin(), value.items().end());
+                members.emplace_back(key, Json::make_array(std::move(merged)));
+            } else if (key == "assets" && has_image) {
+                has_assets = true;
+                auto assets = value.members();
+                assets.emplace_back("skin.image", str(skin_.image));
+                members.emplace_back(key, Json::make_object(std::move(assets)));
+            } else {
+                members.emplace_back(key, value);
+            }
+        }
+        if (!has_effects) members.emplace_back("effects", Json::make_array(std::move(blocks)));
+        if (!has_assets && has_image) members.emplace_back("assets", Json::make_object({{"skin.image", str(skin_.image)}}));
+        doc = Json::make_object(std::move(members));
+        host->layers = true;
+    }
     host->runtime.load(doc, nullptr, {}, plain);
     host->painter.load(host->runtime, doc);
     if (host->runtime.effects().empty()) return;
@@ -1506,7 +1520,7 @@ void CandidatePopup::paint_stage() {
         const RECT canvas{stage_origin_.x - origin.x, stage_origin_.y - origin.y,
             stage_origin_.x - origin.x + width, stage_origin_.y - origin.y + height};
         fill(dc, RECT{0, 0, size.cx, size.cy}, RGB(0, 0, 0));
-        paint_layers(dc, canvas, layers, image_, image_size_, -1, {}, {});
+        paint_layers(dc, canvas, layers, image_, image_size_);
         GdiFlush();
         auto* pixel = static_cast<DWORD*>(pixels);
         for (int i = 0; i < size.cx * size.cy; ++i) {
@@ -2313,16 +2327,17 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             if (clip) {
                 apply_clip(dc, clip);
                 DeleteObject(clip);
-                const double mist_seconds = skin_.on("mist") && effects_enabled_ && border_start_
-                    ? double(now - border_start_) / 1000 : -1;
-                const int survey_clip = skin_.on("sonar") && effects_enabled_ ? SaveDC(dc) : 0;
-                if (survey_clip) {
-                    const double extent = survey_extent(sonar_code_length_, sonar_scan_until_, now);
-                    const int frontier = bounds.right - static_cast<int>((bounds.right - bounds.left) * extent);
-                    IntersectClipRect(dc, frontier, bounds.top, bounds.right, bounds.bottom);
+                // 图层列表一般已经换成 base 层积木（load_fx）；没装上效果时（或声呐皮肤，要按扫描进度裁切）宿主自己画。
+                if (!fx_ || !fx_->layers) {
+                    const int survey_clip = skin_.on("sonar") && effects_enabled_ ? SaveDC(dc) : 0;
+                    if (survey_clip) {
+                        const double extent = survey_extent(sonar_code_length_, sonar_scan_until_, now);
+                        const int frontier = bounds.right - static_cast<int>((bounds.right - bounds.left) * extent);
+                        IntersectClipRect(dc, frontier, bounds.top, bounds.right, bounds.bottom);
+                    }
+                    paint_layers(dc, bounds, skin_.layers, image_, image_size_);
+                    if (survey_clip) RestoreDC(dc, survey_clip);
                 }
-                paint_layers(dc, bounds, skin_.layers, image_, image_size_, mist_seconds, effect_space_, effect_offset_);
-                if (survey_clip) RestoreDC(dc, survey_clip);
                 fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::base), now);
             }
             RestoreDC(dc, state);

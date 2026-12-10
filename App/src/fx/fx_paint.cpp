@@ -204,6 +204,7 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
         };
 
         if (effect.type == "shape") {
+            parse_lets();
             plan.kind = item["shape"].is_string() ? item["shape"].string() : "rect";
             if (!known_shape(plan.kind)) fail("不认识的形状 " + plan.kind);
             if (plan.kind == "line") {
@@ -272,6 +273,7 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
                 plan.parts.push_back(std::move(part));
             }
         } else if (effect.type == "image") {
+            parse_lets();
             plan.asset = asset_of(item["asset"].string());
             geometry();
             field("alpha", plan.alpha, Type::number, "1");
@@ -436,6 +438,14 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             ok = false;   // 不画（native 由宿主自己处理）
         } else {
             fail(effect.type + " 积木在后续阶段实现");
+        }
+        const Json& clip = item["clip"];
+        if (clip.is_object()) {
+            plan.clipped = true;
+            Field* targets[]{&plan.clip_x, &plan.clip_y, &plan.clip_w, &plan.clip_h};
+            for (size_t k = 0; k < 4; ++k) field(rect_fields[k], *targets[k], Type::number, nullptr, &clip);
+        } else if (!clip.is_null()) {
+            fail("clip 应该是 {x, y, w, h}");
         }
         plan.ok = ok;
         plan.layer = effect.layer;
@@ -825,6 +835,21 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
             value.v[3] = std::clamp(value.v[3] * alpha, 0.0, 1.0);
             return to_color(value);
         };
+        // 形状、贴图的 let：每个实例每帧求一次（粒子是每个粒子求一次，在下面）。
+        if (effect.type == "shape" || effect.type == "image")
+            for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+        // clip：画之前压一个裁剪矩形，这一轮结束时弹出（各分支里的 continue 也会弹）。
+        struct ClipGuard {
+            Canvas* canvas = nullptr;
+            ~ClipGuard() { if (canvas) canvas->pop_clip(); }
+        } clip_guard;
+        if (plan.clipped) {
+            const PixelRect area{left + px(number(plan.clip_x)), top + px(number(plan.clip_y)), 0, 0};
+            const PixelRect clip{area.left, area.top, area.left + px(number(plan.clip_w)), area.top + px(number(plan.clip_h))};
+            if (clip.width() <= 0 || clip.height() <= 0) continue;
+            canvas.push_clip(clip);
+            clip_guard.canvas = &canvas;
+        }
         // along 的路径：每个实例每帧算一次（锚点、inset、corner 都是实例级的量）。
         RoundPath path;
         if (!plan.along.empty()) {

@@ -27,6 +27,13 @@ bool Json::has(std::string_view key) const {
     return false;
 }
 
+Json Json::make_bool(bool value) {
+    Json json;
+    json.kind_ = Kind::boolean;
+    json.boolean_ = value;
+    return json;
+}
+
 Json Json::make_number(double value) {
     Json json;
     json.kind_ = Kind::number;

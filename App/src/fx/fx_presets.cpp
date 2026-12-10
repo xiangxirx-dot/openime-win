@@ -3,6 +3,7 @@
 
 #include "fx_json.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 
@@ -24,6 +25,8 @@
 //   resize      —— 面板变宽 / 变窄时边上的白色星屑
 //   reveal      —— 发光面板的沉积显现：飞星落点处底板逐块显现 + 霓虹描边（旧 particle_reveal / make_star_field）
 //   cut         —— 星轨的裂口：面板从接缝上下裂开、接缝和上下边轨亮起、光点从接缝飞向两边（旧 draw_cut）
+//   mist        —— 底图漂移：皮肤图层里的那张底图铺在稳定画布上，远近两层缓慢错动（旧 draw_mist）。
+//                  要夹在图层中间，所以写在 effects 里：{"preset": "mist", "x": …, "asset": "…"}
 //   stars       —— 底板上的星点（sparkles / modules.stars）；GPU 星场（光层）仍是旧代码
 //
 // 写法说明：旧实现都在设备像素上取整（scale() = MulDiv(v, dpi, 96)，int 截断），
@@ -477,6 +480,38 @@ constexpr const char* exit_scatter = R"json([
 ])json";
 
 // 淡入：打开时整个窗口的不透明度从 96/255 升到 1（$ms 毫秒；$seconds 是同一个时长的秒数）。
+// 底图漂移。x / y / w / h 是图层在 inner 里的位置（万分比，旧 layer_N 的写法），op 是不透明度 0–255。
+// 图层矩形、稳定画布上的底图区域都先在像素上取整（MulDiv 的四舍五入），两层底图都裁到二者的交集里。
+#define OPENIME_MIST_LETS R"json(
+      "IW": "round(inner.w * dpi)", "IH": "round(inner.h * dpi)",
+      "lx": "round(inner.x * dpi) + round($x * IW / 10000)", "ly": "round(inner.y * dpi) + round($y * IH / 10000)",
+      "lw": "max(1, round($w * IW / 10000))", "lh": "max(1, round($h * IH / 10000))",
+      "sw": "round($w * round(world.w * dpi) / 10000)", "sh": "round($h * round(world.h * dpi) / 10000)",
+      "ax": "lx + round(world.x * dpi)", "ay": "ly + round(world.y * dpi)",
+      "padx": "max(1, floor(sw / 18))", "pady": "max(1, floor(sh / 7))")json"
+#define OPENIME_MIST_CLIP R"json(
+    "clip": { "x": "max(lx, ax) / dpi", "y": "max(ly, ay) / dpi",
+              "w": "max(0, min(lx + lw, ax + sw) - max(lx, ax)) / dpi", "h": "max(0, min(ly + lh, ay + sh) - max(ly, ay)) / dpi" })json"
+const std::string mist = std::string(R"json([
+  { "type": "image", "id": "mist.still", "layer": "base", "static": true, "asset": "$asset", "when": "motion == 0",
+    "let": {)json") + OPENIME_MIST_LETS + R"json( },
+    "x": "lx / dpi", "y": "ly / dpi", "w": "lw / dpi", "h": "lh / dpi", "alpha": "$op / 255" },
+  { "type": "image", "id": "mist.far", "layer": "base", "until_idle": 60, "asset": "$asset", "when": "motion > 0",
+    "let": {)json" + OPENIME_MIST_LETS + R"json(,
+      "dx": "round(padx * 0.75 * sin(t * 0.34))", "dy": "round(pady * 0.56 * sin(t * 0.46))" },
+    "x": "(ax - padx + dx) / dpi", "y": "(ay - pady + dy) / dpi", "w": "(sw + 2 * padx) / dpi", "h": "(sh + 2 * pady) / dpi",
+    "alpha": "$op / 255",)json" + OPENIME_MIST_CLIP + R"json( },
+  { "type": "image", "id": "mist.near", "layer": "base", "until_idle": 60, "asset": "$asset", "when": "motion > 0",
+    "let": {)json" + OPENIME_MIST_LETS + R"json(,
+      "nx": "padx + floor(padx / 2)", "ny": "pady + floor(pady / 3)",
+      "dx": "round(padx * 0.88 * sin(t * 0.42 + 2.1))", "dy": "round(pady * 0.74 * sin(t * 0.37 + 1.2))",
+      "breath": "0.5 + 0.5 * sin(t * 0.54 + 0.8)" },
+    "x": "(ax - nx + dx) / dpi", "y": "(ay - ny + dy) / dpi", "w": "(sw + 2 * nx) / dpi", "h": "(sh + 2 * ny) / dpi",
+    "alpha": "round($op * (0.25 + 0.15 * breath)) / 255",)json" + OPENIME_MIST_CLIP + R"json( }
+])json";
+#undef OPENIME_MIST_LETS
+#undef OPENIME_MIST_CLIP
+
 constexpr const char* fade = R"json([
   { "type": "window", "id": "fade", "on": "open", "duration": $seconds,
     "opacity": "(96 + floor(t * 1000 * 159 / $ms + 0.000001)) / 255" }
@@ -796,10 +831,18 @@ const std::vector<Preset>& presets() {
             {"n3", "#DDA4FF"}, {"bloom", "#AD40FF"}}},
         {"cut", cut, {{"ms", "900"}, {"radius", "8"}, {"settle", "1.6"}, {"halo_c", "#8129EB"}, {"body_c", "#B35BFF"},
             {"top_c", "#EEC2FF"}}},
+        {"mist", mist, {{"x", "0"}, {"y", "0"}, {"w", "10000"}, {"h", "10000"}, {"op", "255"}, {"asset", "image"}}},
         {"stars", stars, {{"count", "40"}, {"orbit", "0"}, {"base", "#161330"}, {"warm", "#FFE09A"},
             {"middle", "#BF97FF"}, {"cool", "#9CDAFF"}}},
     };
     return list;
+}
+
+bool is_name(const std::string& text) {
+    if (text.empty() || text.size() > 64) return false;
+    for (const char c : text)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '.' && c != '-') return false;
+    return true;
 }
 
 bool is_hex_color(const std::string& text) {
@@ -832,10 +875,10 @@ std::string expand_preset(std::string_view name, const Json& args, std::string& 
             char buffer[32];
             std::snprintf(buffer, sizeof(buffer), "%.17g", given.number());
             value = buffer;
-        } else if (given.is_string() && is_hex_color(given.string())) {
-            value = given.string();
+        } else if (given.is_string() && (is_hex_color(given.string()) || is_name(given.string()))) {
+            value = given.string();   // 颜色，或素材名这类简单名字（只有字母数字和 _ . -，不会弄坏 JSON）
         } else if (!given.is_null()) {
-            error = std::string("参数 ") + param.name + " 应该是数字或 #RRGGBB";
+            error = std::string("参数 ") + param.name + " 应该是数字、#RRGGBB 或名字";
             return {};
         }
         const std::string key = std::string("$") + param.name;
@@ -851,6 +894,49 @@ std::string expand_preset(std::string_view name, const Json& args, std::string& 
         }
     }
     return text;
+}
+
+std::vector<Json> layer_effects(const std::vector<LayerSpec>& layers, bool drift, const std::string& asset) {
+    std::vector<Json> blocks;
+    const auto num = [](double v) { return Json::make_number(v); };
+    const auto str = [](std::string v) { return Json::make_string(std::move(v)); };
+    for (const auto& layer : layers) {
+        if (layer.opacity <= 0) continue;
+        const bool image = layer.kind == LayerSpec::Kind::image;
+        if (image && drift) {
+            blocks.push_back(Json::make_object({{"preset", str("mist")}, {"x", num(layer.x)}, {"y", num(layer.y)},
+                {"w", num(layer.w)}, {"h", num(layer.h)}, {"op", num(layer.opacity)}, {"asset", str(asset)}}));
+            continue;
+        }
+        char text[4][96];
+        std::snprintf(text[0], sizeof(text[0]), "round(inner.x * dpi) + round(%d * IW / 10000)", layer.x);
+        std::snprintf(text[1], sizeof(text[1]), "round(inner.y * dpi) + round(%d * IH / 10000)", layer.y);
+        std::snprintf(text[2], sizeof(text[2]), "max(1, round(%d * IW / 10000))", layer.w);
+        std::snprintf(text[3], sizeof(text[3]), "max(1, round(%d * IH / 10000))", layer.h);
+        std::vector<std::pair<std::string, Json>> members{{"layer", str("base")}, {"static", Json::make_bool(true)},
+            {"let", Json::make_object({{"IW", str("round(inner.w * dpi)")}, {"IH", str("round(inner.h * dpi)")},
+                {"lx", str(text[0])}, {"ly", str(text[1])}, {"lw", str(text[2])}, {"lh", str(text[3])}})},
+            {"x", str("lx / dpi")}, {"y", str("ly / dpi")}};
+        if (image) {
+            members.emplace_back("type", str("image"));
+            members.emplace_back("asset", str(asset));
+            members.emplace_back("w", str("lw / dpi"));
+            members.emplace_back("h", str("lh / dpi"));
+            members.emplace_back("alpha", num(std::min(layer.opacity, 255) / 255.0));
+        } else {
+            char color[16];
+            std::snprintf(color, sizeof(color), "#%02X%02X%02X%02X", layer.r, layer.g, layer.b, std::min(layer.opacity, 255));
+            // 画布的椭圆按「含右下边」的外接矩形画（Windows：CreateEllipticRgn(l, t, r + 1, b + 1)），旧代码不含。
+            const bool ellipse = layer.kind == LayerSpec::Kind::ellipse;
+            members.emplace_back("type", str("shape"));
+            members.emplace_back("shape", str(ellipse ? "ellipse" : "rect"));
+            members.emplace_back("w", str(ellipse ? "(lw - 1) / dpi" : "lw / dpi"));
+            members.emplace_back("h", str(ellipse ? "(lh - 1) / dpi" : "lh / dpi"));
+            members.emplace_back("color", str(color));
+        }
+        blocks.push_back(Json::make_object(std::move(members)));
+    }
+    return blocks;
 }
 
 const std::vector<std::string_view>& migrated_presets() {

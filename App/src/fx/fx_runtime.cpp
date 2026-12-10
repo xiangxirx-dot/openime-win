@@ -229,8 +229,27 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
     close_scope_.allow_sample = true;
 
     // 积木：皮肤自己的 effects，后面接上预设展开出来的积木。
+    // effects 里也可以就地写 {"preset": "名字", 参数...}：展开出来的积木就放在这个位置（夹在图层中间的 mist）。
     std::vector<const Json*> list;
-    for (const auto& item : skin["effects"].items()) list.push_back(&item);
+    std::deque<Json> inline_presets;
+    for (const auto& item : skin["effects"].items()) {
+        if (!(item.is_object() && item["preset"].is_string())) {
+            list.push_back(&item);
+            continue;
+        }
+        const std::string& name = item["preset"].string();
+        std::string error;
+        const std::string text = expand_preset(name, item, error);
+        auto parsed = text.empty() ? JsonResult{} : parse_json(text);
+        if (text.empty() || !parsed.ok || !(parsed.value.is_array() || parsed.value.is_object())) {
+            log("effects 里的预设 " + name + "：" + (text.empty() ? error : "本身有错（" + parsed.error + "）") + "，跳过");
+            continue;
+        }
+        if (parsed.value.is_object() && parsed.value.has("state")) log("effects 里的预设 " + name + " 带的状态变量不装");
+        inline_presets.push_back(std::move(parsed.value));
+        const Json& body = inline_presets.back();
+        for (const auto& child : (body.is_array() ? body : body["effects"]).items()) list.push_back(&child);
+    }
     for (const auto& group : expanded)
         for (const auto& item : (group.is_array() ? group : group["effects"]).items()) list.push_back(&item);
 
@@ -288,7 +307,7 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
                             if (name == key) { existing = std::move(value); return; }
                         members.emplace_back(key, std::move(value));
                     };
-                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static", "settle"})
+                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static", "settle", "clip"})
                         if (group.has(key) && !child.has(key)) set(key, group[key]);
                     for (const char* key : {"when", "opacity"}) {
                         if (!group.has(key)) continue;
@@ -614,18 +633,28 @@ void Runtime::trigger(const Effect& effect, double now) {
                              [&](const Instance& i) { return i.effect == &effect; }),
             instances_.end());
     }
-    if (instances_.size() >= max_instances) {
+    // 实例上限只算会动的：static 的常驻积木（皮肤图层这类，只画、不出帧）不占名额，
+    // 它们的数量已经被积木总数（max_effects）限住了，也从不被挤掉。
+    const auto counted = [](const Instance& i) { return !(i.effect->persistent && i.effect->still); };
+    if (counted(Instance{&effect}) && static_cast<size_t>(std::count_if(instances_.begin(), instances_.end(), counted))
+            >= max_instances) {
         // 满了：先踢同一个积木自己最老的实例（stack 刷屏只挤掉自己）；
         // 没有的话踢有限时长里优先级最低、最老的；常驻效果最后才动。
         auto victim = instances_.end();
         for (auto it = instances_.begin(); it != instances_.end(); ++it)
             if (it->effect == &effect && (victim == instances_.end() || it->start < victim->start)) victim = it;
         if (victim == instances_.end()) {
-            victim = std::min_element(instances_.begin(), instances_.end(), [](const Instance& a, const Instance& b) {
-                if (a.effect->persistent != b.effect->persistent) return !a.effect->persistent;
-                if (a.effect->priority != b.effect->priority) return a.effect->priority < b.effect->priority;
-                return a.start < b.start;
-            });
+            for (auto it = instances_.begin(); it != instances_.end(); ++it) {
+                if (!counted(*it)) continue;
+                if (victim == instances_.end()) { victim = it; continue; }
+                const Instance& a = *it;
+                const Instance& b = *victim;
+                const bool better = a.effect->persistent != b.effect->persistent ? !a.effect->persistent
+                    : a.effect->priority != b.effect->priority                   ? a.effect->priority < b.effect->priority
+                                                                                 : a.start < b.start;
+                if (better) victim = it;
+            }
+            if (victim == instances_.end()) return;
             if (victim->effect->persistent && !effect.persistent) return;
             if (victim->effect->priority > effect.priority) return;
         }

@@ -20,6 +20,15 @@ class Json;
 std::string expand_preset(std::string_view name, const Json& args, std::string& error);
 // 不带参数的原文（测试用）。
 const char* preset_json(std::string_view name);
+// 老皮肤的图层列表（layer_N：位置是 inner 里的万分比，不透明度 0–255）→ base 层积木。
+// 先在像素上按 MulDiv 取整再除以 dpi，和旧 paint_layers 逐像素一致；drift 为真时底图换成 mist 预设（就地展开）。
+struct LayerSpec {
+    enum class Kind { rect, ellipse, image } kind = Kind::rect;
+    int x = 0, y = 0, w = 10000, h = 10000, opacity = 255;
+    unsigned char r = 0, g = 0, b = 0;
+};
+std::vector<Json> layer_effects(const std::vector<LayerSpec>& layers, bool drift, const std::string& asset);
+
 // 已迁移的预设名（与老 modules 名字的对应见 fx_presets.cpp 顶部）。
 const std::vector<std::string_view>& migrated_presets();
 
