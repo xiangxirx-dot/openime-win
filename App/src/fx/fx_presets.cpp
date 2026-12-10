@@ -18,6 +18,8 @@
 //   scanlines   —— CRT 扫描线 + 刷新光带（post 层滤镜）
 //   glitch      —— 打开 / 敲键时的信号撕裂（post 层滤镜）
 //   pour        —— 浇铸（敲键后一片熔液漫过版面）
+//   orbit       —— 星轨（环绕皮肤：轨道星 + 边星）
+//   exit        —— 关闭时沿四边飞出的光点
 //   stars       —— 底板上的星点（sparkles / modules.stars）；GPU 星场（光层）仍是旧代码
 //
 // 写法说明：旧实现都在设备像素上取整（scale() = MulDiv(v, dpi, 96)，int 截断），
@@ -379,6 +381,97 @@ constexpr const char* pour = R"json([
                  "color": "mix(glow_deep, spark, strength * (0.4 + 0.6 * up))" } ] }
 ])json";
 
+// 星轨：环绕皮肤的星空——68 颗星沿倾斜的椭圆轨道绕着面板转（近大远小、带两段拖尾），92 颗边星
+// 贴着面板四边闪。打开时有一下闪光（$duration 是描边显形的毫秒数，闪光峰值跟着它）。随机布局是
+// lcg() 序列，两组同在一个 group 里共用种子，取数顺序和旧代码一样。最后一次输入后再转 60 秒停。
+constexpr const char* orbit = R"json([
+  { "type": "group", "id": "orbit", "layer": "glow", "until_idle": 60,
+    "when": "motion > 0 and panel.w * dpi >= 8 and panel.h * dpi >= 8",
+    "effects": [
+  { "type": "particles", "id": "sky", "dot": "light", "count": 68,
+    "let": {
+      "sw": "world.w > 0 ? world.w * dpi : panel.w * dpi",
+      "sh": "world.h > 0 ? world.h * dpi : panel.h * dpi",
+      "ox": "world.x * dpi",
+      "oy": "world.y * dpi",
+      "ms": "t * 1000",
+      "vis": "min(1, 0.32 + 0.68 * ms / 550)",
+      "peak": "57 + clamp($duration * 0.16, 105, 240)",
+      "fl": "exp(-((ms - peak) / (ms < peak ? 26 : 53)) ^ 2)",
+      "phase": "lcg(5 * i + 1) * 6.283185307",
+      "tilt": "-0.38 + lcg(5 * i + 2) * 0.66",
+      "rx": "sw * (0.13 + 0.68 * lcg(5 * i + 3) ^ 0.84)",
+      "ry": "sh * (0.24 + 0.54 * lcg(5 * i + 4))",
+      "speed": "round(10 * dpi) + round(35 * dpi) * lcg(5 * i + 5)",
+      "ang": "phase + t * clamp(speed / rx, 0.035, 0.42)",
+      "depth": "sin(ang)",
+      "back": "ang - 0.19",
+      "mid": "ang - 0.09",
+      "hx": "ox + sw * 0.2 + rx * cos(ang) * (1 + 0.23 * sin(ang))",
+      "hy": "oy + sh * 0.39 + (ry * sin(ang) * 0.59 + rx * cos(ang) * tilt) * (1 + 0.23 * sin(ang))",
+      "tx": "ox + sw * 0.2 + rx * cos(back) * (1 + 0.23 * sin(back))",
+      "ty": "oy + sh * 0.39 + (ry * sin(back) * 0.59 + rx * cos(back) * tilt) * (1 + 0.23 * sin(back))",
+      "mx": "ox + sw * 0.2 + rx * cos(mid) * (1 + 0.23 * sin(mid))",
+      "my": "oy + sh * 0.39 + (ry * sin(mid) * 0.59 + rx * cos(mid) * tilt) * (1 + 0.23 * sin(mid))",
+      "fg": "i % 11 == 0 and depth > 0.25 ? 1 : 0",
+      "tw": "0.5 + 0.5 * sin(phase + t * 2)",
+      "hue": "fract(phase * 0.73)"
+    },
+    "x": "hx / dpi", "y": "hy / dpi", "tail_x": "tx / dpi", "tail_y": "ty / dpi", "mid_x": "mx / dpi", "mid_y": "my / dpi",
+    "size": "round((fg ? 6 : 3) * dpi) * (0.86 + 0.29 * depth) / dpi",
+    "alpha": "min(1, vis * (0.24 + 0.30 * ((depth + 1) / 2) + 0.13 * tw) + 0.46 * fl)",
+    "leading": "fg",
+    "tone": "i % 11 == 0 or hue < 0.23 ? 1 : hue < 0.31 ? 2 : hue < 0.44 ? 3 : 0" },
+  { "type": "particles", "id": "edge", "dot": "light", "count": 92,
+    "let": {
+      "sw": "world.w > 0 ? world.w * dpi : panel.w * dpi",
+      "ox": "world.x * dpi",
+      "ms": "t * 1000",
+      "vis": "min(1, 0.32 + 0.68 * ms / 550)",
+      "peak": "57 + clamp($duration * 0.16, 105, 240)",
+      "fl": "exp(-((ms - peak) / (ms < peak ? 26 : 53)) ^ 2)",
+      "gate": "lcg(341 + 3 * i)",
+      "phase": "lcg(342 + 3 * i) * 6.283185307",
+      "along": "lcg(343 + 3 * i)",
+      "flutter": "0.5 + 0.5 * sin(t * (1.45 + gate) + phase)",
+      "drift": "(0.25 + sin(t * (0.95 + 0.36 * gate) + phase)) * round(7 * dpi)",
+      "fa": "clamp(along + sin(t * 0.63 + phase * 1.7) * 0.035, 0, 1)",
+      "inset": "round(3 * dpi)",
+      "W": "panel.w * dpi",
+      "H": "panel.h * dpi",
+      "R": "(smooth.right > 0 ? smooth.right * dpi : W) - inset",
+      "lx": "i % 7 == 0 ? inset - drift : i % 7 == 1 ? R + drift : ox + inset + fa * (sw - 2 * inset)",
+      "ly": "i % 7 < 2 ? 2 * inset + fa * (H - 4 * inset) : i % 2 == 0 ? inset - drift : H - inset + drift"
+    },
+    "alpha": "i % 7 >= 2 and (lx < -inset or lx > W + 2 * inset) ? 0 : min(1, vis * flutter * (0.46 + 0.50 * gate) + 0.52 * fl)",
+    "x": "lx / dpi", "y": "ly / dpi",
+    "size": "(round(3 * dpi) + 1.9 * flutter) / dpi",
+    "tone": 3 } ] }
+])json";
+
+// 关闭飞散：候选框关闭时，沿面板四边飞出一圈紫色光点（0.47 秒），数量随面板宽度。
+constexpr const char* exit_scatter = R"json([
+  { "type": "particles", "id": "exit", "on": "close", "duration": 0.47, "layer": "glow", "dot": "light",
+    "count": "clamp(floor(round(panel.w) / 4), 35, 108)",
+    "let": {
+      "travel": "1 - (1 - p) ^ 2",
+      "W": "panel.w * dpi", "H": "panel.h * dpi", "inset": "round(3 * dpi)",
+      "along": "lcg(3 * i + 1)", "speed": "0.35 + 0.65 * lcg(3 * i + 2)", "tangent": "lcg(3 * i + 3) - 0.5",
+      "vertical": "i % 7 < 2 ? 1 : 0", "dir": "i % 2 ? 1 : -1",
+      "bx": "vertical ? (dir > 0 ? W - inset : inset) : along * W",
+      "by": "vertical ? along * H : (dir > 0 ? H - inset : inset)",
+      "reach": "round(39 * dpi) * speed",
+      "dx": "vertical ? dir : tangent", "dy": "vertical ? tangent : dir",
+      "head": "travel * reach", "tail": "max(0, travel - 0.16) * reach", "mid": "max(0, travel - 0.08) * reach"
+    },
+    "x": "(bx + head * dx) / dpi", "y": "(by + head * dy) / dpi",
+    "tail_x": "(bx + tail * dx) / dpi", "tail_y": "(by + tail * dy) / dpi",
+    "mid_x": "(bx + mid * dx) / dpi", "mid_y": "(by + mid * dy) / dpi",
+    "size": "round((i % 9 == 0 ? 7 : 4) * dpi) * (1 - p * 0.70) / dpi",
+    "alpha": "(0.48 + speed * 0.43) * (1 - p) ^ 2",
+    "leading": "i % 9 == 0", "tone": 3 }
+])json";
+
 struct Param {
     const char* name;
     const char* fallback;
@@ -402,6 +495,8 @@ const std::vector<Preset>& presets() {
         {"scanlines", scanlines, {}},
         {"glitch", glitch_json(), {}},
         {"pour", pour, {}},
+        {"orbit", orbit, {{"duration", "900"}}},
+        {"exit", exit_scatter, {}},
         {"stars", stars, {{"count", "40"}, {"orbit", "0"}, {"base", "#161330"}, {"warm", "#FFE09A"},
             {"middle", "#BF97FF"}, {"cool", "#9CDAFF"}}},
     };

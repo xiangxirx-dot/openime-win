@@ -144,7 +144,7 @@ enum Fn : std::uint16_t {
     fn_sin, fn_cos, fn_tan, fn_sqrt, fn_exp, fn_log, fn_abs, fn_floor, fn_ceil, fn_round, fn_fract,
     fn_atan2, fn_pow, fn_mod, fn_step,
     fn_min, fn_max, fn_clamp, fn_lerp, fn_smoothstep,
-    fn_noise, fn_rand, fn_pick,
+    fn_noise, fn_rand, fn_lcg, fn_pick,
     fn_mix, fn_alpha, fn_rgb, fn_hsv, fn_sample, fn_text, fn_luma, fn_channel, fn_snap,
 };
 
@@ -163,7 +163,7 @@ constexpr FnInfo functions[]{
     {"step", fn_step, 2, 2, true},
     {"min", fn_min, 2, 8, true}, {"max", fn_max, 2, 8, true}, {"clamp", fn_clamp, 3, 3, true},
     {"lerp", fn_lerp, 3, 3, true}, {"smoothstep", fn_smoothstep, 3, 3, true},
-    {"noise", fn_noise, 1, 2, true}, {"rand", fn_rand, 0, 1, false}, {"pick", fn_pick, 2, 17, true},
+    {"noise", fn_noise, 1, 2, true}, {"rand", fn_rand, 0, 1, false}, {"lcg", fn_lcg, 1, 1, false}, {"pick", fn_pick, 2, 17, true},
     {"mix", fn_mix, 3, 3, true}, {"alpha", fn_alpha, 2, 2, true}, {"rgb", fn_rgb, 3, 4, true},
     {"hsv", fn_hsv, 3, 4, true}, {"sample", fn_sample, 2, 2, false}, {"text", fn_text, 2, 2, true},
     {"luma", fn_luma, 1, 1, true}, {"channel", fn_channel, 2, 2, true},
@@ -281,6 +281,21 @@ Value call(Fn fn, std::uint8_t argc, const Value* x, const Frame* frame) {
     case fn_rand: {
         const double k = argc ? n(0) : 0.0;
         return frame ? Value::number(random_unit(frame->seed, frame->index, frame->trigger, k)) : Value::number(0);
+    }
+    case fn_lcg: {
+        // 从积木种子出发的线性同余序列（state = state·1664525 + 1013904223）的第 n 个数，0–1。
+        // 旧代码的随机布局都是这么一个接一个取的；按 n 直接跳过去（O(log n)），不用逐帧模拟。
+        if (!frame) return Value::number(0);
+        auto steps = static_cast<std::uint64_t>(std::clamp(std::floor(n(0)), 0.0, 1e9));
+        std::uint32_t mul = 1, add = 0, a = 1664525u, c = 1013904223u;
+        while (steps) {
+            if (steps & 1) { mul *= a; add = add * a + c; }
+            c = c * a + c;
+            a *= a;
+            steps >>= 1;
+        }
+        const std::uint32_t state = frame->seed * mul + add;
+        return Value::number(static_cast<double>(state >> 8) / 16777216.0);
     }
     case fn_pick: {
         const int options = argc - 1;

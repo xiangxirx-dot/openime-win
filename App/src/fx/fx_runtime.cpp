@@ -101,6 +101,7 @@ void Runtime::declare_scope(const Json& skin) {
         {"panel", &Layout::panel}, {"inner", &Layout::inner}, {"code", &Layout::code}, {"seam", &Layout::seam},
         {"row", &Layout::row}, {"focused", &Layout::focused}, {"hovered", &Layout::hovered},
         {"last", &Layout::last}, {"arrow.prev", &Layout::arrow_prev}, {"arrow.next", &Layout::arrow_next},
+        {"world", &Layout::world}, {"smooth", &Layout::smooth},
     };
     for (const auto& [name, member] : rects) {
         const std::string base(name);

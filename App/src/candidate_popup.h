@@ -175,6 +175,7 @@ private:
     };
     Decoding fx_text(size_t index, const std::wstring& word, COLORREF& color) const;
     bool fx_idle(ULONGLONG now) const;
+    double fx_close_ms() const;
     int reveal_start() const;
     void make_star_field();
     size_t hit_test(POINT point) const;

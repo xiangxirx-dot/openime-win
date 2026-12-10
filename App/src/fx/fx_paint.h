@@ -26,6 +26,15 @@ struct PixelPoint {
     long x = 0, y = 0;
 };
 
+// 光点（particles 的 dot: light）：加光画的发光点，带两段拖尾（head ← middle ← tail），像素坐标可以是小数。
+// tone 是后端的四种色调：0 白、1 青、2 红、3 紫。leading = 大一号、带十字芒的前景星。
+struct Light {
+    float head_x = 0, head_y = 0, mid_x = 0, mid_y = 0, tail_x = 0, tail_y = 0;
+    float radius = 0, intensity = 0;
+    bool leading = false;
+    std::uint8_t tone = 0;
+};
+
 // 颜色：不预乘的 RGBA，0..255。a == 255 时画布走不透明快路径。
 struct Color {
     std::uint8_t r = 0, g = 0, b = 0, a = 255;
@@ -49,6 +58,8 @@ public:
             line(points[k - 1].x, points[k - 1].y, points[k].x, points[k].y, width, color);
     }
     // 贴图：asset 是 skin.assets 的下标（按 JSON 里的顺序）；src 是贴图里的像素矩形。
+    // 一批光点（加光，先后顺序无所谓）。一层里的光点攒齐了一次交给后端。
+    virtual void draw_lights(const std::vector<Light>& lights) = 0;
     // 贴一张预乘 BGRA（0xAARRGGBB）像素图，左上角在 (x, y)，按 alpha 合成（wash 用）。
     virtual void blend_pixels(const std::vector<std::uint32_t>& pixels, long width, long height, long x, long y) = 0;
     virtual void draw_image(size_t asset, const PixelRect& src, const PixelRect& dst, double opacity) = 0;
@@ -137,6 +148,8 @@ public:
         Field unit, every, keep, center, reach, amount, edge, strength, split, tick, tint;
         Field tints[3];
         // wash：每行求 front（液面位置，点）和 weight（这一行的浓度），逐像素按离液面的距离衰减。
+        // particles 的 dot: light
+        Field tail_x, tail_y, mid_x, mid_y, leading, tone;
         Field front, weight, limit, decay, base_alpha, gain, lip, lip_alpha, cap, gamma, cool, hot;
         std::uint16_t row = 0;
         // particles 的 along：沿锚点矩形（内缩 inset、圆角半径 corner）的路径，s 是弧长（点）。
@@ -164,6 +177,7 @@ private:
     std::vector<Plan> plans_;          // 与 runtime.effects() 一一对应
     std::vector<Value> slots_;
     size_t particles_drawn_ = 0;
+    std::vector<Light> lights_;   // 这一层攒的光点
 };
 
 inline constexpr size_t max_particles_per_frame = 2048;

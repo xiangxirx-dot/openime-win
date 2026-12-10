@@ -1063,69 +1063,6 @@ constexpr ULONGLONG sonar_echo_ms = 220;
 constexpr ULONGLONG sonar_hold_ms = 72;
 constexpr int sonar_echo_delay_ms = 42;
 
-void orbit_stars(HDC dc, RECT frame, int dpi, double time, double duration, unsigned seed, StarRenderer& renderer,
-    SIZE world = {}, POINT offset = {}, float eased_right = 0) {
-    if (time < 0) return;
-    constexpr double turn = 6.283185307;
-    const double seconds = time / 1000;
-    const double visibility = std::min(1.0, 0.32 + 0.68 * time / 550);
-    const double flash = opening_flash(time, duration);
-    const float width = static_cast<float>(frame.right), height = static_cast<float>(frame.bottom);
-    if (width < 8 || height < 8) return;
-    std::vector<ParticleLight> lights;
-    const double sky_width = world.cx > 0 ? world.cx : width;
-    const double sky_height = world.cy > 0 ? world.cy : height;
-    lights.reserve(160);
-    for (int index = 0; index < 68; ++index) {
-        const double phase = random_unit(seed) * turn;
-        const double tilt = -0.38 + random_unit(seed) * 0.66;
-        const double radius_x = sky_width * (0.13 + 0.68 * std::pow(random_unit(seed), 0.84));
-        const double radius_y = sky_height * (0.24 + 0.54 * random_unit(seed));
-        const double speed = scale(10, dpi) + scale(35, dpi) * random_unit(seed);
-        const double angular_speed = std::clamp(speed / radius_x, 0.035, 0.42);
-        const double angle = phase + seconds * angular_speed;
-        const double depth = std::sin(angle);
-        const auto project = [&](double theta) {
-            const double z = std::sin(theta);
-            const double perspective = 1 + 0.23 * z;
-            const double x = radius_x * std::cos(theta);
-            const double y = radius_y * z * 0.59 + x * tilt;
-            return D2D1::Point2F(static_cast<float>(offset.x + sky_width * 0.20 + x * perspective),
-                static_cast<float>(offset.y + sky_height * 0.39 + y * perspective));
-        };
-        const bool foreground_star = index % 11 == 0 && depth > 0.25;
-        const double twinkle = 0.5 + 0.5 * std::sin(phase + seconds * 2);
-        const float size = static_cast<float>(scale(foreground_star ? 6 : 3, dpi) * (0.86 + 0.29 * depth));
-        const float intensity = static_cast<float>(std::min(1.0, visibility * (0.24 + 0.30 * ((depth + 1) / 2) + 0.13 * twinkle)
-            + 0.46 * flash));
-        lights.push_back({project(angle), project(angle - 0.19), project(angle - 0.09), size, intensity, foreground_star,
-            sky_color(index % 11 == 0, std::fmod(phase * 0.73, 1.0))});
-    }
-
-    const float inset = static_cast<float>(scale(3, dpi));
-    const float top = inset, bottom = height - inset;
-    const float left = inset, right = (eased_right > 0 ? eased_right : width) - inset;
-    for (int index = 0; index < 92; ++index) {
-        const double gate = random_unit(seed);
-        const double phase = random_unit(seed) * turn;
-        const double along = random_unit(seed);
-        const double flutter = 0.5 + 0.5 * std::sin(seconds * (1.45 + gate) + phase);
-        const float shimmer = static_cast<float>(std::min(1.0, visibility * flutter * (0.46 + 0.50 * gate) + 0.52 * flash));
-        const float drift = static_cast<float>((0.25 + std::sin(seconds * (0.95 + 0.36 * gate) + phase))
-            * scale(7, dpi));
-        const float float_along = static_cast<float>(std::clamp(along
-            + std::sin(seconds * 0.63 + phase * 1.7) * 0.035, 0.0, 1.0));
-        const float x = index % 7 == 0 ? left - drift : index % 7 == 1 ? right + drift
-            : static_cast<float>(offset.x + inset + float_along * (sky_width - 2 * inset));
-        if (index % 7 >= 2 && (x < left - inset * 2 || x > width + inset * 2)) continue;
-        const float y = index % 7 < 2 ? std::lerp(top + inset, bottom - inset, float_along)
-            : index % 2 == 0 ? top - drift : bottom + drift;
-        const D2D1_POINT_2F center{x, y};
-        lights.push_back({center, center, center, static_cast<float>(scale(3, dpi) + 1.9 * flutter),
-            shimmer, false, StarColor::violet});
-    }
-    renderer.draw(dc, frame, lights);
-}
 void resize_stars(HDC dc, int from, int to, int height, int dpi, double time, unsigned seed) {
     if (time >= resize_duration || !height || from == to) return;
     const double progress = time / resize_duration;
@@ -1187,7 +1124,6 @@ std::wstring mojibake_of(const std::wstring& word) {
 }
 
 namespace {
-constexpr double exit_duration_ms = 470;
 thread_local CandidatePopup* warm_owner = nullptr;
 
 HWND create_candidate_window(DWORD style, int x, int y, int width, int height, HWND owner = nullptr) {
@@ -1204,34 +1140,6 @@ HWND create_candidate_window(DWORD style, int x, int y, int width, int height, H
         x, y, width, height, owner, nullptr, instance, nullptr);
 }
 
-void exit_particles(HDC dc, RECT panel, int dpi, double elapsed, unsigned seed, StarRenderer& renderer) {
-    const double time = std::clamp(elapsed / exit_duration_ms, 0.0, 1.0);
-    const double travel = 1 - (1 - time) * (1 - time);
-    const int width = panel.right, height = panel.bottom;
-    const int inset = scale(3, dpi);
-    const int count = std::clamp(MulDiv(width, 96, dpi) / 4, 35, 108);
-    std::vector<ParticleLight> particles;
-    particles.reserve(count);
-    for (int i = 0; i < count; ++i) {
-        const double along = random_unit(seed);
-        const double speed = 0.35 + 0.65 * random_unit(seed);
-        const double tangent = random_unit(seed) - 0.5;
-        const bool vertical = i % 7 == 0 || i % 7 == 1;
-        const double direction = i % 2 ? 1 : -1;
-        const float x = static_cast<float>(vertical ? (direction > 0 ? width - inset : inset) : along * width);
-        const float y = static_cast<float>(vertical ? along * height : (direction > 0 ? height - inset : inset));
-        const auto point = [&](double phase) {
-            const float drift = static_cast<float>(phase * scale(39, dpi) * speed);
-            return D2D1::Point2F(x + drift * static_cast<float>(vertical ? direction : tangent),
-                y + drift * static_cast<float>(vertical ? tangent : direction));
-        };
-        const float energy = static_cast<float>((0.48 + speed * 0.43) * (1 - time) * (1 - time));
-        const float radius = static_cast<float>(scale(i % 9 == 0 ? 7 : 4, dpi) * (1 - time * 0.70));
-        particles.push_back({point(travel), point(std::max(0.0, travel - 0.16)),
-            point(std::max(0.0, travel - 0.08)), radius, energy, i % 9 == 0, StarColor::violet});
-    }
-    renderer.draw(dc, panel, particles);
-}
 }
 
 // ── 效果积木的宿主（App/src/fx，docs/皮肤效果引擎设计.md） ─────────────────────
@@ -1243,8 +1151,9 @@ namespace {
 // 不透明的直接走 GDI；半透明的先把形状变成区域当裁剪，再用一个 1×1 像素拉伸 AlphaBlend 上去。
 class GdiCanvas final : public openime::fx::Canvas {
 public:
-    GdiCanvas(HDC dc, const std::vector<HBITMAP>& images, const std::vector<SIZE>& sizes)
-        : dc_(dc), images_(images), sizes_(sizes) {}
+    GdiCanvas(HDC dc, const std::vector<HBITMAP>& images, const std::vector<SIZE>& sizes,
+        StarRenderer* stars = nullptr, RECT frame = {})
+        : dc_(dc), images_(images), sizes_(sizes), stars_(stars), frame_(frame) {}
     ~GdiCanvas() override {
         if (pixel_dc_) {
             SelectObject(pixel_dc_, old_pixel_);
@@ -1356,6 +1265,17 @@ public:
         }
         DeleteDC(source);
     }
+    void draw_lights(const std::vector<openime::fx::Light>& lights) override {
+        // 光点交给星光渲染器（D2D / 显卡）：加光画，和其它星光一起合批。
+        if (!stars_ || lights.empty()) return;
+        static constexpr StarColor tones[]{StarColor::white, StarColor::teal, StarColor::red, StarColor::violet};
+        std::vector<ParticleLight> batch;
+        batch.reserve(lights.size());
+        for (const auto& l : lights)
+            batch.push_back({D2D1::Point2F(l.head_x, l.head_y), D2D1::Point2F(l.tail_x, l.tail_y),
+                D2D1::Point2F(l.mid_x, l.mid_y), l.radius, l.intensity, l.leading, tones[std::min<int>(l.tone, 3)]});
+        stars_->draw(dc_, frame_, batch);
+    }
     void polyline(const std::vector<openime::fx::PixelPoint>& points, long width, openime::fx::Color c) override {
         if (points.size() < 2) return;
         std::vector<POINT> line(points.size());
@@ -1441,6 +1361,8 @@ private:
     HDC dc_;
     const std::vector<HBITMAP>& images_;
     const std::vector<SIZE>& sizes_;
+    StarRenderer* stars_ = nullptr;
+    RECT frame_{};
     std::vector<int> states_;
     HBITMAP pixel_{};
     HDC pixel_dc_{};
@@ -1534,6 +1456,16 @@ void CandidatePopup::load_fx() {
             legacy.push_back(Json::make_object(std::move(args)));
             host->presets.push_back("border");
         }
+        if (skin_.on("orbit") && skin_.border_reveal_ms) {
+            // 星轨画在发光面板的光层上（没有星点就没有发光面板，也就没有星轨）；关闭飞散跟着星轨。
+            if (skin_.amount("stars", skin_.sparkles)) {
+                legacy.push_back(Json::make_object({{"name", Json::make_string("orbit")},
+                    {"duration", Json::make_number(skin_.border_reveal_ms)}}));
+                host->presets.push_back("orbit");
+            }
+            legacy.push_back(Json::make_string("exit"));
+            host->presets.push_back("exit");
+        }
         if (skin_.on("seam") && skin_.on("orbit") && skin_.border_reveal_ms) {   // 熔线也只在环绕皮肤的光层上
             legacy.push_back(Json::make_string("seam"));
             host->presets.push_back("seam");
@@ -1577,6 +1509,16 @@ CandidatePopup::Decoding CandidatePopup::fx_text(size_t index, const std::wstrin
     out.garbage = openime::fx::garble_tail(word, mojibake_of(word), classic, style.revealed, style.flicker);
     color = RGB(style.color.r, style.color.g, style.color.b);
     return out;
+}
+
+double CandidatePopup::fx_close_ms() const {
+    // 关闭时要播多久：on: close 的积木里最长的那个（delay + duration）。
+    if (!fx_ || !fx_->active || high_contrast()) return 0;
+    double longest = 0;
+    for (const auto& effect : fx_->runtime.effects())
+        if (effect.on == openime::fx::EventKind::close && std::isfinite(effect.duration))
+            longest = std::max(longest, (effect.delay + effect.duration) * 1000);
+    return longest;
 }
 
 bool CandidatePopup::fx_uses(const char* preset) const {
@@ -1677,6 +1619,17 @@ void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) cons
         layout.arrow_next = rect(arrow_next_);
         layout.arrow_hover = arrow_hover_ && can_page(arrow_hover_) ? arrow_hover_ : 0;
     }
+    // 稳定画布：这次弹出里面板最大会多大（星空按它铺，面板变宽时不跳）；smooth 的右边缘跟着变宽缓动。
+    layout.world = effect_space_.cx > 0
+        ? openime::fx::Rect{effect_offset_.x / px, effect_offset_.y / px, effect_space_.cx / px, effect_space_.cy / px}
+        : layout.panel;
+    {
+        const double resize = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
+        const double eased = resize * resize * (3 - 2 * resize);
+        const double right = resize < 1 ? std::lerp(effect_right_from_, double(frame.right - frame.left), eased)
+                                        : double(frame.right - frame.left);
+        layout.smooth = {0, 0, static_cast<float>(right) / px, layout.panel.h};
+    }
     fx_->runtime.set_layout(layout);
     // 面板配色（随深浅色主题变）：background / border / text …… 是表达式里的颜色变量。
     const auto colors = palette(skin_);
@@ -1692,7 +1645,7 @@ void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) cons
     put("badge_background", colors.badge);
     put("badge_text", colors.badge_text);
     fx_->runtime.advance(fx_clock(*fx_, now));
-    GdiCanvas canvas(dc, fx_->images, fx_->sizes);
+    GdiCanvas canvas(dc, fx_->images, fx_->sizes, &star_renderer_, frame);
     fx_->painter.paint(fx_->runtime, static_cast<openime::fx::Layer>(layer), canvas, px, frame.left, frame.top);
 }
 
@@ -2042,8 +1995,9 @@ void CandidatePopup::hide(bool animate) {
     fx_event(static_cast<int>(openime::fx::EventKind::close));
     fx_code_length_ = 0;
     if (window_) KillTimer(window_, 8);
-    if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && skin_.on("orbit")
-        && skin_.border_reveal_ms && !candidates_.empty() && pacer().start(window_, 4, kFastFrameMs)) {
+    // 有 on: close 的效果（关闭飞散……）就先留着窗口把它播完。
+    if (animate && window_ && !exit_started_ && !flashing_ && effects_enabled_ && fx_close_ms() > 0
+        && !candidates_.empty() && pacer().start(window_, 4, kFastFrameMs)) {
         exit_started_ = frame_clock();
         pacer().stop(window_, 2);
         if (present()) return;
@@ -2717,14 +2671,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             particle_reveal(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border,
                 time, skin_.border_reveal_ms, !effects_enabled_ || !border_start_, reveal_start(), flights_, arrivals_,
                 star_renderer_, !skin_.on("orbit") || !effects_enabled_, skin_.glow);
-            if (skin_.on("orbit") && effects_enabled_ && border_start_) {
-                const double resize = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
-                const double eased = resize * resize * (3 - 2 * resize);
-                const float right = static_cast<float>(resize < 1 ? std::lerp(effect_right_from_, double(frame.right), eased)
-                    : frame.right);
-                orbit_stars(dc, frame, dpi_, time, skin_.border_reveal_ms, star_seed_, star_renderer_,
-                    effect_space_, effect_offset_, right);
-            }
         }
     }
     if (foreground) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::content), now);
@@ -3101,7 +3047,7 @@ bool CandidatePopup::present(const RECT* frame) {
     SetViewportOrgEx(base.dc, left, top, nullptr);
     SetViewportOrgEx(ink.dc, left, top, nullptr);
     if (exit_started_) {
-        exit_particles(ink.dc, panel, dpi_, double(frame_time - exit_started_), star_seed_, star_renderer_);
+        fx_paint(ink.dc, panel, static_cast<int>(openime::fx::Layer::glow), frame_time);   // on: close 的效果（关闭飞散）
         GdiFlush();
         for (size_t index = 0; index < static_cast<size_t>(w) * h; ++index) {
             const DWORD rgb = ink.pixels[index] & 0xFFFFFF;
@@ -3479,7 +3425,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             return 0;
         }
         if (wparam == 4) {
-            if (self->exit_started_ && frame_clock() - self->exit_started_ < exit_duration_ms)
+            if (self->exit_started_ && double(frame_clock() - self->exit_started_) < self->fx_close_ms())
                 InvalidateRect(window, nullptr, FALSE);
             else self->hide();
             return 0;
@@ -3506,7 +3452,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             }
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
-                && !self->resize_started_ && !self->skin_.on("orbit") && self->fx_idle(now)) {
+                && !self->resize_started_ && self->fx_idle(now)) {
                 pacer().stop(window, 2);
                 self->fx_kick();   // 只剩空闲效果在等：改用定时器 8 睡到那一刻
             }

@@ -46,6 +46,9 @@ struct Rect {
 // 宿主每帧（排版变了时）提供的锚点，面板坐标，单位是点（§6）。
 struct Layout {
     Rect panel, inner, code, seam, row, focused, hovered, last, arrow_prev, arrow_next;
+    // world：稳定画布（面板坐标）——这次弹出里面板最大会多大，星空按它铺，面板变宽时不跳。
+    // smooth：面板外框，但宽度变化时右边缘按宿主的缓动走（星轨的边星跟着它）。
+    Rect world, smooth;
     double caret_x = 0, caret_y = 0;
     bool has_focused = false, has_hovered = false, has_arrows = false;
     bool glow_panel = false;   // 发光面板（§9.3 glow 合成）：老预设靠它区分要不要画

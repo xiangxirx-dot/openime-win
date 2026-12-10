@@ -232,7 +232,8 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             }
             parse_lets();
             plan.kind = item["dot"].is_string() ? item["dot"].string() : "square";
-            if (plan.kind != "square" && plan.kind != "circle") fail("dot 只能是 square 或 circle");
+            if (plan.kind != "square" && plan.kind != "circle" && plan.kind != "light")
+                fail("dot 只能是 square / circle / light");
             field("count", plan.count, Type::number, nullptr);
             if (!plan.along.empty()) field("s", plan.path_s, Type::number, "0", &along);
             field("x", plan.x, Type::number, plan.along.empty() ? nullptr : "path.x");
@@ -241,7 +242,18 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             if (item.has("w")) field("w", plan.w, Type::number, nullptr);   // 长方形粒子：w / h 覆盖 size
             if (item.has("h")) field("h", plan.h, Type::number, nullptr);
             field("alpha", plan.alpha, Type::number, "1");
-            field("color", plan.color, Type::color, nullptr);
+            if (plan.kind == "light") {
+                // 光点：x / y 是头，tail_* / mid_* 是两段拖尾（不写就和头重合），size 是半径，alpha 是亮度。
+                for (const auto& [key, target] : {std::pair<const char*, Field*>{"tail_x", &plan.tail_x}, {"tail_y", &plan.tail_y},
+                         {"mid_x", &plan.mid_x}, {"mid_y", &plan.mid_y}})
+                    if (item.has(key)) field(key, *target, Type::number, nullptr);
+                field("leading", plan.leading, Type::number, "0");
+                field("tone", plan.tone, Type::number, "0");
+                plan.color.program = Program::constant_of(Value::rgba(1, 1, 1, 1));
+                plan.color.present = true;
+            } else {
+                field("color", plan.color, Type::color, nullptr);
+            }
             const Json& halo = item["halo"];
             if (halo.is_object()) {
                 field("radius", plan.halo_radius, Type::number, "1", &halo);
@@ -548,6 +560,7 @@ TextFx Painter::text_fx(Runtime& runtime, size_t candidate, size_t count, size_t
 
 void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, long left, long top) {
     particles_drawn_ = 0;
+    lights_.clear();
     const size_t base_slots = runtime.scope().slot_count();
     const auto px = [&](double pt) { return std::lround(pt * s); };
     for (const auto& instance : runtime.instances()) {
@@ -704,6 +717,27 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                     slots_[plan.path_x] = Value::number(double(px_x - left) / s);
                     slots_[plan.path_y] = Value::number(double(px_y - top) / s);
                 }
+                if (plan.kind == "light") {
+                    const double intensity = std::clamp(number(plan.alpha, 1), 0.0, 1.0) * opacity;
+                    if (intensity <= 0) continue;
+                    Light light;
+                    const auto at = [&](const Field& field, const Field& fallback, long origin) {
+                        return static_cast<float>(origin + number(field.present ? field : fallback) * s);
+                    };
+                    light.head_x = at(plan.x, plan.x, left);
+                    light.head_y = at(plan.y, plan.y, top);
+                    light.mid_x = at(plan.mid_x, plan.x, left);
+                    light.mid_y = at(plan.mid_y, plan.y, top);
+                    light.tail_x = at(plan.tail_x, plan.x, left);
+                    light.tail_y = at(plan.tail_y, plan.y, top);
+                    light.radius = static_cast<float>(number(plan.size, 1) * s);
+                    light.intensity = static_cast<float>(intensity);
+                    light.leading = number(plan.leading) != 0;
+                    light.tone = static_cast<std::uint8_t>(std::clamp(number(plan.tone), 0.0, 3.0));
+                    lights_.push_back(light);
+                    ++particles_drawn_;
+                    continue;
+                }
                 const double alpha = std::clamp(number(plan.alpha, 1), 0.0, 1.0) * opacity;
                 if (alpha <= 0.03) continue;
                 const long size = px(number(plan.size, 1));
@@ -782,6 +816,7 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                 canvas.draw_image(static_cast<size_t>(plan.asset), source, {x, y, x + w, y + h}, alpha);
         }
     }
+    if (!lights_.empty()) canvas.draw_lights(lights_);
 }
 
 }  // namespace openime::fx

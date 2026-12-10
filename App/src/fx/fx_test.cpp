@@ -485,6 +485,8 @@ struct Recording : Canvas {
         std::vector<PixelPoint> points;
     };
     std::vector<Call> calls;
+    std::vector<Light> lights;
+    void draw_lights(const std::vector<Light>& l) override { lights.insert(lights.end(), l.begin(), l.end()); }
     std::vector<std::uint32_t> sheet;
     long sheet_w = 0, sheet_h = 0, sheet_x = 0, sheet_y = 0;
     void blend_pixels(const std::vector<std::uint32_t>& p, long w, long h, long x, long y) override {
@@ -906,6 +908,115 @@ Pour pour(long L, long T, long R, long B, int dpi, double t, const Glow& glow) {
         out.sparks.push_back({px, py, px + dot, py + dot, mix(glow.deep, spark, strength * (0.4 + 0.6 * up))});
     }
     return out;
+}
+// orbit_stars() / exit_particles() 交给 StarRenderer 的光点表。
+double opening_flash(double time, double duration) {
+    const double peak = 57 + std::clamp(duration * 0.16, 105.0, 240.0);
+    const double phase = (time - peak) / (time < peak ? 26 : 53);
+    return std::exp(-phase * phase);
+}
+std::uint8_t sky_color(bool large, double hue) {
+    if (large || hue < 0.23) return 1;
+    if (hue < 0.31) return 2;
+    if (hue < 0.44) return 3;
+    return 0;
+}
+Light light_of(float hx, float hy, float tx, float ty, float mx, float my, float radius, float intensity, bool leading,
+    std::uint8_t tone) {
+    Light l;
+    l.head_x = hx; l.head_y = hy; l.tail_x = tx; l.tail_y = ty; l.mid_x = mx; l.mid_y = my;
+    l.radius = radius; l.intensity = intensity; l.leading = leading; l.tone = tone;
+    return l;
+}
+std::vector<Light> orbit(long width_px, long height_px, int dpi, double time, double duration, unsigned seed,
+    long world_w, long world_h, long off_x, long off_y, float eased_right) {
+    std::vector<Light> lights;
+    if (time < 0) return lights;
+    constexpr double turn = 6.283185307;
+    const double seconds = time / 1000;
+    const double visibility = std::min(1.0, 0.32 + 0.68 * time / 550);
+    const double flash = opening_flash(time, duration);
+    const float width = static_cast<float>(width_px), height = static_cast<float>(height_px);
+    if (width < 8 || height < 8) return lights;
+    const double sky_width = world_w > 0 ? world_w : width;
+    const double sky_height = world_h > 0 ? world_h : height;
+    for (int index = 0; index < 68; ++index) {
+        const double phase = random_unit(seed) * turn;
+        const double tilt = -0.38 + random_unit(seed) * 0.66;
+        const double radius_x = sky_width * (0.13 + 0.68 * std::pow(random_unit(seed), 0.84));
+        const double radius_y = sky_height * (0.24 + 0.54 * random_unit(seed));
+        const double speed = scale(10, dpi) + scale(35, dpi) * random_unit(seed);
+        const double angular_speed = std::clamp(speed / radius_x, 0.035, 0.42);
+        const double angle = phase + seconds * angular_speed;
+        const double depth = std::sin(angle);
+        const auto project = [&](double theta, float& px, float& py) {
+            const double z = std::sin(theta);
+            const double perspective = 1 + 0.23 * z;
+            const double x = radius_x * std::cos(theta);
+            const double y = radius_y * z * 0.59 + x * tilt;
+            px = static_cast<float>(off_x + sky_width * 0.20 + x * perspective);
+            py = static_cast<float>(off_y + sky_height * 0.39 + y * perspective);
+        };
+        const bool foreground_star = index % 11 == 0 && depth > 0.25;
+        const double twinkle = 0.5 + 0.5 * std::sin(phase + seconds * 2);
+        const float size = static_cast<float>(scale(foreground_star ? 6 : 3, dpi) * (0.86 + 0.29 * depth));
+        const float intensity = static_cast<float>(std::min(1.0, visibility * (0.24 + 0.30 * ((depth + 1) / 2) + 0.13 * twinkle)
+            + 0.46 * flash));
+        float hx, hy, tx, ty, mx, my;
+        project(angle, hx, hy);
+        project(angle - 0.19, tx, ty);
+        project(angle - 0.09, mx, my);
+        lights.push_back(light_of(hx, hy, tx, ty, mx, my, size, intensity, foreground_star,
+            sky_color(index % 11 == 0, std::fmod(phase * 0.73, 1.0))));
+    }
+    const float inset = static_cast<float>(scale(3, dpi));
+    const float top = inset, bottom = height - inset;
+    const float left = inset, right = (eased_right > 0 ? eased_right : width) - inset;
+    for (int index = 0; index < 92; ++index) {
+        const double gate = random_unit(seed);
+        const double phase = random_unit(seed) * turn;
+        const double along = random_unit(seed);
+        const double flutter = 0.5 + 0.5 * std::sin(seconds * (1.45 + gate) + phase);
+        const float shimmer = static_cast<float>(std::min(1.0, visibility * flutter * (0.46 + 0.50 * gate) + 0.52 * flash));
+        const float drift = static_cast<float>((0.25 + std::sin(seconds * (0.95 + 0.36 * gate) + phase)) * scale(7, dpi));
+        const float float_along = static_cast<float>(std::clamp(along + std::sin(seconds * 0.63 + phase * 1.7) * 0.035, 0.0, 1.0));
+        const float x = index % 7 == 0 ? left - drift : index % 7 == 1 ? right + drift
+            : static_cast<float>(off_x + inset + float_along * (sky_width - 2 * inset));
+        if (index % 7 >= 2 && (x < left - inset * 2 || x > width + inset * 2)) continue;
+        const float y = index % 7 < 2 ? std::lerp(top + inset, bottom - inset, float_along)
+            : index % 2 == 0 ? top - drift : bottom + drift;
+        lights.push_back(light_of(x, y, x, y, x, y, static_cast<float>(scale(3, dpi) + 1.9 * flutter), shimmer, false, 3));
+    }
+    return lights;
+}
+std::vector<Light> exit_lights(long width, long height, int dpi, double elapsed, unsigned seed) {
+    std::vector<Light> lights;
+    const double time = std::clamp(elapsed / 470.0, 0.0, 1.0);
+    const double travel = 1 - (1 - time) * (1 - time);
+    const long inset = scale(3, dpi);
+    const long count = std::clamp((width * 96 + dpi / 2) / dpi / 4, 35L, 108L);
+    for (int i = 0; i < count; ++i) {
+        const double along = random_unit(seed);
+        const double speed = 0.35 + 0.65 * random_unit(seed);
+        const double tangent = random_unit(seed) - 0.5;
+        const bool vertical = i % 7 == 0 || i % 7 == 1;
+        const double direction = i % 2 ? 1 : -1;
+        const float x = static_cast<float>(vertical ? (direction > 0 ? width - inset : inset) : along * width);
+        const float y = static_cast<float>(vertical ? along * height : (direction > 0 ? height - inset : inset));
+        const auto point = [&](double phase, float& px, float& py) {
+            const float drift = static_cast<float>(phase * scale(39, dpi) * speed);
+            px = x + drift * static_cast<float>(vertical ? direction : tangent);
+            py = y + drift * static_cast<float>(vertical ? tangent : direction);
+        };
+        const float energy = static_cast<float>((0.48 + speed * 0.43) * (1 - time) * (1 - time));
+        const float radius = static_cast<float>(scale(i % 9 == 0 ? 7 : 4, dpi) * (1 - time * 0.70));
+        float hx, hy, tx, ty, mx, my;
+        point(travel, hx, hy);
+        point(std::max(0.0, travel - 0.16), tx, ty);
+        point(std::max(0.0, travel - 0.08), mx, my);
+        lights.push_back(light_of(hx, hy, tx, ty, mx, my, radius, energy, i % 9 == 0, 3));
+    }
+    return lights;
 }
 }  // namespace legacy
 
@@ -1347,6 +1458,73 @@ void test_legacy_pour() {
     }
 }
 
+bool same_lights(const std::vector<Light>& old, const std::vector<Light>& mine, const char* what) {
+    if (old.size() != mine.size()) {
+        std::printf("  %s: old %zu lights, new %zu\n", what, old.size(), mine.size());
+        return false;
+    }
+    for (size_t k = 0; k < old.size(); ++k) {
+        const Light& a = old[k];
+        const Light& b = mine[k];
+        const float d = std::max({std::abs(a.head_x - b.head_x), std::abs(a.head_y - b.head_y), std::abs(a.tail_x - b.tail_x),
+            std::abs(a.tail_y - b.tail_y), std::abs(a.mid_x - b.mid_x), std::abs(a.mid_y - b.mid_y), std::abs(a.radius - b.radius)});
+        if (d > 0.01f || std::abs(a.intensity - b.intensity) > 1e-4f || a.leading != b.leading || a.tone != b.tone) {
+            std::printf("  %s #%zu: old (%.3f,%.3f r%.3f i%.4f L%d T%d) new (%.3f,%.3f r%.3f i%.4f L%d T%d)\n", what, k,
+                a.head_x, a.head_y, a.radius, a.intensity, a.leading, a.tone, b.head_x, b.head_y, b.radius, b.intensity,
+                b.leading, b.tone);
+            return false;
+        }
+    }
+    return true;
+}
+
+void test_legacy_orbit_exit() {
+    std::printf("legacy orbit / exit\n");
+    auto doc = parse_json(R"({"presets": [{"name": "orbit", "duration": 900}, "exit"]})");
+    for (const int dpi : {96, 120, 144, 192}) {
+        const double s = dpi / 96.0;
+        const long W = 661, H = 187, world_w = 840, world_h = 190, off_x = -12, off_y = -2;
+        const float eased = 640.5f;
+        for (const double t : {0.05, 0.31, 0.9, 2.7, 13.4}) {
+            Runtime runtime;
+            const auto report = runtime.load(doc.value);
+            for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+            Painter painter;
+            const auto painted = painter.load(runtime, doc.value);
+            for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+            Layout layout;
+            layout.panel = {0, 0, W / s, H / s};
+            layout.world = {off_x / s, off_y / s, world_w / s, world_h / s};
+            layout.smooth = {0, 0, eased / s, H / s};
+            layout.dpi = s;
+            runtime.set_layout(layout);
+            runtime.dispatch({EventKind::open}, 1);
+            runtime.advance(1 + t);
+            std::uint32_t seed = 0;
+            for (const auto& instance : runtime.instances())
+                if (instance.effect->id.rfind("orbit/", 0) == 0) seed = instance.seed;
+            Recording calls;
+            painter.paint(runtime, Layer::glow, calls, s, 0, 0);
+            const auto old = legacy::orbit(W, H, dpi, t * 1000, 900, seed, world_w, world_h, off_x, off_y, eased);
+            char what[64];
+            std::snprintf(what, sizeof(what), "orbit dpi %d t %.2f", dpi, t);
+            CHECK(same_lights(old, calls.lights, what));
+            if (t > 3) continue;
+            // 关闭：常驻的星轨停掉，飞散开始
+            runtime.dispatch({EventKind::close}, 1 + t);
+            const double age = 0.04 + t * 0.12;
+            runtime.advance(1 + t + age);
+            std::uint32_t exit_seed = 0;
+            for (const auto& instance : runtime.instances())
+                if (instance.effect->id == "exit") exit_seed = instance.seed;
+            Recording gone;
+            painter.paint(runtime, Layer::glow, gone, s, 0, 0);
+            std::snprintf(what, sizeof(what), "exit dpi %d age %.3f", dpi, age);
+            CHECK(same_lights(legacy::exit_lights(W, H, dpi, age * 1000, exit_seed), gone.lights, what));
+        }
+    }
+}
+
 void test_presets() {
     std::printf("presets\n");
     std::string error;
@@ -1554,6 +1732,7 @@ int main(int argc, char** argv) {
     test_legacy_border();
     test_legacy_post();
     test_legacy_pour();
+    test_legacy_orbit_exit();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
