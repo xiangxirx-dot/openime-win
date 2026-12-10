@@ -340,6 +340,50 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             field("cool", plan.cool, Type::color, nullptr);
             field("hot", plan.hot, Type::color, nullptr);
             plan.kind = "wash";
+        } else if (effect.type == "field") {
+            // 到达时间表（§9.3）：组里的其它积木用 field(u, v) 双线性取值。种子按 i 逐个求（可以用 let）。
+            parse_lets();
+            field("cols", plan.grid_cols, Type::number, "49");
+            field("rows", plan.grid_rows, Type::number, "17");
+            field("count", plan.count, Type::number, nullptr);
+            field("x", plan.x, Type::number, nullptr);
+            field("y", plan.y, Type::number, nullptr);
+            field("t", plan.seed_t, Type::number, nullptr);
+            field("scale_x", plan.scale_x, Type::number, "1");
+            field("scale_y", plan.scale_y, Type::number, "1");
+            field("speed", plan.speed, Type::number, "1");
+            field("cap", plan.cap, Type::number, "1000000");
+            field("blur", plan.blur, Type::number, "0");
+            plan.kind = "field";
+        } else if (effect.type == "mask") {
+            // 面板显现遮罩（§9.3）：column.let 每列求（u = 列 / (宽 − 1)，x = 列，点），row.let 每行求
+            // （v、y 同理），cover 每个像素求（0–1，底板显现多少），halo 每列求（描边外光晕）。ready 为真时不再算 cover。
+            const Json& column = item["column"];
+            const Json& row = item["row"];
+            for (const auto& [let_name, source] : column["let"].members()) {
+                auto result = source.is_number() ? CompileResult{true, Program::constant_of(Value::number(source.number())), {}, 0}
+                                                 : compile(source.string(), plan.scope);
+                if (!result.ok) { fail("column.let." + let_name + " 编译失败：" + result.error); break; }
+                const auto slot = plan.scope.variable(let_name, result.program.type());
+                plan.lets.emplace_back(slot, std::move(result.program));
+            }
+            plan.v = plan.scope.variable("v");
+            for (const auto& [let_name, source] : row["let"].members()) {
+                auto result = source.is_number() ? CompileResult{true, Program::constant_of(Value::number(source.number())), {}, 0}
+                                                 : compile(source.string(), plan.scope);
+                if (!result.ok) { fail("row.let." + let_name + " 编译失败：" + result.error); break; }
+                const auto slot = plan.scope.variable(let_name, result.program.type());
+                plan.row_lets.emplace_back(slot, std::move(result.program));
+            }
+            if (item.has("cover")) field("cover", plan.cover, Type::number, nullptr);
+            if (item.has("halo")) field("halo", plan.halo, Type::number, nullptr);
+            if (item.has("ready")) field("ready", plan.ready, Type::number, nullptr);
+            if (!plan.cover.present && !plan.halo.present) fail("mask 至少要有 cover 或 halo");
+            plan.kind = "mask";
+        } else if (effect.type == "window") {
+            // 窗口级属性：现在只有 opacity（整个窗口一起淡入淡出，宿主每帧问一次）。
+            field("opacity", plan.alpha, Type::number, "1");
+            plan.kind = "window";
         } else if (effect.type == "filter") {
             // 后处理：只能在 post 层。kind 决定字段（§10.6）。
             if (effect.layer != Layer::post) fail("filter 只能放在 post 层");
@@ -404,7 +448,203 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
 
 bool Painter::has_layer(Layer layer) const {
     return std::any_of(plans_.begin(), plans_.end(),
-        [&](const Plan& plan) { return plan.ok && plan.layer == layer && plan.kind != "text_fx"; });
+        [&](const Plan& plan) {
+            return plan.ok && plan.layer == layer && plan.kind != "text_fx" && plan.kind != "window" && plan.kind != "field"
+                && plan.kind != "mask";
+        });
+}
+
+void Painter::prepare_fields(Runtime& runtime) {
+    for (auto& cache : grids_) cache.used = false;
+    const size_t base_slots = runtime.scope().slot_count();
+    const auto* panel_w = runtime.scope().find("panel.w");
+    const auto* panel_h = runtime.scope().find("panel.h");
+    for (const auto& instance : runtime.instances()) {
+        const Effect& effect = *instance.effect;
+        if (effect.type != "field" || !instance.started) continue;
+        const size_t index = static_cast<size_t>(&effect - runtime.effects().data());
+        if (index >= plans_.size() || !plans_[index].ok) continue;
+        const Plan& plan = plans_[index];
+        Frame frame = runtime.frame_for(instance);
+        std::copy(runtime.slots(), runtime.slots() + base_slots, slots_.begin());
+        frame.slots = slots_.data();
+        const auto& slot = runtime.slot_of();
+        // 格数、种子数可以引用 let：先按 i = 0 求一遍。
+        slots_[slot.i] = Value::number(0);
+        slots_[slot.n] = Value::number(0);
+        for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+        const long cols = static_cast<long>(std::clamp(std::floor(plan.grid_cols.program.number(frame)), 1.0, 4096.0));
+        const long rows = static_cast<long>(std::clamp(std::floor(plan.grid_rows.program.number(frame)), 1.0, 256.0));
+        const double count = std::clamp(std::floor(plan.count.program.number(frame)), 0.0, 4096.0);
+        const double key[6]{double(cols), double(rows), count, panel_w ? slots_[panel_w->slot].num() : 0,
+            panel_h ? slots_[panel_h->slot].num() : 0, slots_[runtime.slot_of().dpi].num()};
+        GridCache* hit = nullptr;
+        for (auto& cache : grids_)
+            if (cache.effect == index && cache.seed == instance.seed && cache.trigger == instance.trigger
+                && std::equal(std::begin(key), std::end(key), std::begin(cache.key)))
+                hit = &cache;
+        if (hit) { hit->used = true; continue; }
+        if (static_cast<double>(cols) * rows > 65536) continue;
+        GridCache cache;
+        cache.effect = index;
+        cache.seed = instance.seed;
+        cache.trigger = instance.trigger;
+        std::copy(std::begin(key), std::end(key), std::begin(cache.key));
+        cache.used = true;
+        const double scale_x = plan.scale_x.program.number(frame), scale_y = plan.scale_y.program.number(frame);
+        const double speed = plan.speed.program.number(frame), cap = plan.cap.program.number(frame);
+        const int blur = static_cast<int>(std::clamp(std::floor(plan.blur.program.number(frame)), 0.0, 8.0));
+        struct Seed { double x, y, t; };
+        std::vector<Seed> seeds;
+        seeds.reserve(static_cast<size_t>(count));
+        slots_[slot.n] = Value::number(count);
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(count); ++i) {
+            slots_[slot.i] = Value::number(i);
+            frame.index = i;
+            for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+            seeds.push_back({plan.x.program.number(frame), plan.y.program.number(frame), plan.seed_t.program.number(frame)});
+        }
+        Grid& grid = cache.grid;
+        grid.cols = cols;
+        grid.rows = rows;
+        grid.values.resize(static_cast<size_t>(cols * rows));
+        for (long gy = 0; gy < rows; ++gy) {
+            const double y = rows > 1 ? gy / double(rows - 1) : 0.0;
+            for (long gx = 0; gx < cols; ++gx) {
+                const double x = cols > 1 ? gx / double(cols - 1) : 0.0;
+                double best = cap;
+                for (const auto& seed : seeds)
+                    best = std::min(best, seed.t + std::hypot((x - seed.x) * scale_x, (y - seed.y) * scale_y) * speed);
+                grid.values[static_cast<size_t>(gy * cols + gx)] = best;
+            }
+        }
+        // 平滑（和旧沉积表一样）：1-4-6-4-1 的核，横竖交替，边上夹住。
+        constexpr int weights[]{1, 4, 6, 4, 1};
+        std::vector<double> filtered(grid.values.size());
+        for (int pass = 0; pass < blur; ++pass) {
+            for (long y = 0; y < rows; ++y)
+                for (long x = 0; x < cols; ++x) {
+                    double sum = 0;
+                    for (int offset = -2; offset <= 2; ++offset) {
+                        const long px = std::clamp(x + (pass % 2 == 0 ? offset : 0), 0L, cols - 1);
+                        const long py = std::clamp(y + (pass % 2 != 0 ? offset : 0), 0L, rows - 1);
+                        sum += grid.values[static_cast<size_t>(py * cols + px)] * weights[offset + 2];
+                    }
+                    filtered[static_cast<size_t>(y * cols + x)] = sum / 16;
+                }
+            grid.values.swap(filtered);
+        }
+        grids_.push_back(std::move(cache));
+    }
+    grids_.erase(std::remove_if(grids_.begin(), grids_.end(), [](const GridCache& cache) { return !cache.used; }),
+        grids_.end());
+}
+
+const Grid* Painter::grid_for(const Runtime& runtime, const Effect& effect) const {
+    // 同组同一份的 field；不在组里的积木读不在组里的 field（第一个）。
+    for (const auto& cache : grids_) {
+        const Effect& owner = runtime.effects()[cache.effect];
+        if (owner.group == effect.group && (effect.group < 0 || owner.copy == effect.copy)) return &cache.grid;
+    }
+    return nullptr;
+}
+
+void Painter::mask(Runtime& runtime, long width, long height, double s, MaskFrame& out, const RowRunner& rows) {
+    out.cover = out.edge = false;
+    if (width <= 0 || height <= 0) return;
+    prepare_fields(runtime);
+    const size_t base_slots = runtime.scope().slot_count();
+    const auto& slot = runtime.slot_of();
+    for (const auto& instance : runtime.instances()) {
+        const Effect& effect = *instance.effect;
+        if (effect.type != "mask" || !instance.started) continue;
+        const size_t index = static_cast<size_t>(&effect - runtime.effects().data());
+        if (index >= plans_.size() || !plans_[index].ok) continue;
+        const Plan& plan = plans_[index];
+        Frame frame = runtime.frame_for(instance);
+        std::copy(runtime.slots(), runtime.slots() + base_slots, slots_.begin());
+        frame.slots = slots_.data();
+        frame.grid = grid_for(runtime, effect);
+        if (effect.when && effect.when->number(frame) == 0) continue;
+        const bool ready = plan.ready.present && plan.ready.program.number(frame) != 0;
+        const bool want_cover = plan.cover.present && !ready;
+        if (!want_cover && !plan.halo.present) continue;
+        // 每列 / 每行的局部量先算好存起来，逐像素时只拷进槽位再求 cover。
+        const size_t kc = plan.lets.size(), kr = plan.row_lets.size();
+        std::vector<Value> columns(static_cast<size_t>(width) * kc), lines(static_cast<size_t>(height) * kr);
+        if (plan.halo.present && !out.edge) {
+            out.halo.assign(static_cast<size_t>(width), 0.0);
+            out.edge = true;
+        }
+        const auto column_slots = [&](Value* into, long c) {
+            into[slot.u] = Value::number(width > 1 ? c / double(width - 1) : 0.0);
+            into[slot.x] = Value::number(c / s);
+        };
+        const auto row_slots = [&](Value* into, long r) {
+            into[plan.v] = Value::number(r / double(std::max(1L, height - 1)));
+            into[slot.y] = Value::number(r / s);
+        };
+        for (long c = 0; c < width; ++c) {
+            column_slots(slots_.data(), c);
+            for (size_t k = 0; k < kc; ++k) {
+                slots_[plan.lets[k].first] = plan.lets[k].second.eval(frame);
+                columns[static_cast<size_t>(c) * kc + k] = slots_[plan.lets[k].first];
+            }
+            if (plan.halo.present) {
+                const double h = std::clamp(plan.halo.program.number(frame), 0.0, 1.0);
+                out.halo[static_cast<size_t>(c)] = std::max(out.halo[static_cast<size_t>(c)], h);
+            }
+        }
+        if (!want_cover) continue;
+        for (long r = 0; r < height; ++r) {
+            row_slots(slots_.data(), r);
+            for (size_t k = 0; k < kr; ++k) {
+                slots_[plan.row_lets[k].first] = plan.row_lets[k].second.eval(frame);
+                lines[static_cast<size_t>(r) * kr + k] = slots_[plan.row_lets[k].first];
+            }
+        }
+        if (!out.cover) {
+            out.coverage.assign(static_cast<size_t>(width * height), 1.0);
+            out.cover = true;
+        }
+        const std::vector<Value> shared(slots_.begin(), slots_.end());
+        // 按列分给线程、列在外层：每列的局部量（通常比每行的多）只拷一次，逐像素只换 v、y 和每行的量。
+        const auto body = [&](int first, int end) {
+            std::vector<Value> local = shared;   // 每个线程一份槽位
+            Frame mine = frame;
+            mine.slots = local.data();
+            double* cover = out.coverage.data();
+            for (long c = first; c < end; ++c) {
+                column_slots(local.data(), c);
+                for (size_t k = 0; k < kc; ++k) local[plan.lets[k].first] = columns[static_cast<size_t>(c) * kc + k];
+                for (long r = 0; r < height; ++r) {
+                    row_slots(local.data(), r);
+                    for (size_t k = 0; k < kr; ++k) local[plan.row_lets[k].first] = lines[static_cast<size_t>(r) * kr + k];
+                    cover[static_cast<size_t>(r * width + c)] *= std::clamp(plan.cover.program.number(mine), 0.0, 1.0);
+                }
+            }
+        };
+        if (rows) rows(static_cast<int>(width), body);
+        else body(0, static_cast<int>(width));
+    }
+}
+
+double Painter::window_opacity(Runtime& runtime) {
+    double out = -1;
+    const size_t base_slots = runtime.scope().slot_count();
+    for (const auto& instance : runtime.instances()) {
+        const Effect& effect = *instance.effect;
+        if (effect.type != "window" || !instance.started) continue;
+        const size_t index = static_cast<size_t>(&effect - runtime.effects().data());
+        if (index >= plans_.size() || !plans_[index].ok) continue;
+        Frame frame = runtime.frame_for(instance);
+        std::copy(runtime.slots(), runtime.slots() + base_slots, slots_.begin());
+        frame.slots = slots_.data();
+        if (effect.when && effect.when->number(frame) == 0) continue;
+        const double opacity = std::clamp(plans_[index].alpha.program.number(frame), 0.0, 1.0);
+        out = out < 0 ? opacity : std::min(out, opacity);   // 几个一起作用时取最淡的
+    }
+    return out;
 }
 
 void Painter::filter(Runtime& runtime, const PixelView& view, double s, const RowRunner& rows) {
@@ -561,6 +801,7 @@ TextFx Painter::text_fx(Runtime& runtime, size_t candidate, size_t count, size_t
 void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, long left, long top) {
     particles_drawn_ = 0;
     lights_.clear();
+    prepare_fields(runtime);
     const size_t base_slots = runtime.scope().slot_count();
     const auto px = [&](double pt) { return std::lround(pt * s); };
     for (const auto& instance : runtime.instances()) {
@@ -573,6 +814,7 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
         Frame frame = runtime.frame_for(instance);
         std::copy(runtime.slots(), runtime.slots() + base_slots, slots_.begin());
         frame.slots = slots_.data();
+        frame.grid = grid_for(runtime, effect);
         if (effect.when && effect.when->number(frame) == 0) continue;
         const double opacity = effect.opacity ? std::clamp(effect.opacity->number(frame), 0.0, 1.0) : 1.0;
         if (opacity <= 0.003) continue;
@@ -699,10 +941,15 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                 if (width > 0 && color.a) canvas.polyline(points, width, color);
             }
         } else if (effect.type == "particles") {
+            const auto& slot = runtime.slot_of();
+            // count 可以引用 let：先按 i = 0 求一遍 let（面板宽这类每帧不变的量就有了）。
+            slots_[slot.i] = Value::number(0);
+            slots_[slot.n] = Value::number(0);
+            frame.index = 0;
+            for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
             const double wanted = std::floor(std::clamp(number(plan.count), 0.0, double(max_particles_per_frame)));
             const auto count = static_cast<std::uint32_t>(
                 std::min<double>(wanted, double(max_particles_per_frame - particles_drawn_)));
-            const auto& slot = runtime.slot_of();
             slots_[slot.n] = Value::number(count);
             for (std::uint32_t i = 0; i < count; ++i) {
                 slots_[slot.i] = Value::number(i);
@@ -743,10 +990,11 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                 const long size = px(number(plan.size, 1));
                 const long width = plan.w.present ? px(number(plan.w)) : size;
                 const long height = plan.h.present ? px(number(plan.h)) : size;
-                if (width <= 0 || height <= 0) continue;
                 const long x = left + px(number(plan.x));
                 const long y = top + px(number(plan.y));
-                if (plan.halo_color.present) {
+                // 主点为空（宽高 ≤ 0 或全透明）时照样画 parts：一个粒子可以只由几块附加矩形组成。
+                const bool visible = width > 0 && height > 0;
+                if (visible && plan.halo_color.present) {
                     const long reach = px(number(plan.halo_radius, 1));
                     const Color halo = faded(plan.halo_color.program.eval(frame), alpha);
                     if (reach > 0 && halo.a) {
@@ -755,11 +1003,14 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                         else canvas.fill_rect(glow, halo);
                     }
                 }
-                const Color color = faded(plan.color.program.eval(frame), alpha);
-                if (!color.a) continue;
-                const PixelRect dot{x, y, x + width, y + height};
-                if (plan.kind == "circle") canvas.fill_ellipse(dot, color);
-                else canvas.fill_rect(dot, color);
+                const Color color = visible ? faded(plan.color.program.eval(frame), alpha) : Color{0, 0, 0, 0};
+                if (color.a) {
+                    const PixelRect dot{x, y, x + width, y + height};
+                    if (plan.kind == "circle") canvas.fill_ellipse(dot, color);
+                    else canvas.fill_rect(dot, color);
+                } else if (plan.parts.empty()) {
+                    continue;
+                }
                 ++particles_drawn_;
                 for (const auto& part : plan.parts) {
                     if (part.when.program.number(frame) == 0) continue;

@@ -20,6 +20,10 @@
 //   pour        —— 浇铸（敲键后一片熔液漫过版面）
 //   orbit       —— 星轨（环绕皮肤：轨道星 + 边星）
 //   exit        —— 关闭时沿四边飞出的光点
+//   fade        —— 打开时整个窗口淡入
+//   resize      —— 面板变宽 / 变窄时边上的白色星屑
+//   reveal      —— 发光面板的沉积显现：飞星落点处底板逐块显现 + 霓虹描边（旧 particle_reveal / make_star_field）
+//   cut         —— 星轨的裂口：面板从接缝上下裂开、接缝和上下边轨亮起、光点从接缝飞向两边（旧 draw_cut）
 //   stars       —— 底板上的星点（sparkles / modules.stars）；GPU 星场（光层）仍是旧代码
 //
 // 写法说明：旧实现都在设备像素上取整（scale() = MulDiv(v, dpi, 96)，int 截断），
@@ -472,6 +476,294 @@ constexpr const char* exit_scatter = R"json([
     "leading": "i % 9 == 0", "tone": 3 }
 ])json";
 
+// 淡入：打开时整个窗口的不透明度从 96/255 升到 1（$ms 毫秒；$seconds 是同一个时长的秒数）。
+constexpr const char* fade = R"json([
+  { "type": "window", "id": "fade", "on": "open", "duration": $seconds,
+    "opacity": "(96 + floor(t * 1000 * 159 / $ms + 0.000001)) / 255" }
+])json";
+
+// 变宽星屑：面板宽度变化时，在变化的那条边上撒 30 粒白色十字星（0.42 秒）：变宽时从边上散开，
+// 变窄时往边上聚拢。event.dw 是这次宽度变了多少（点）。
+constexpr const char* resize_sparks = R"json([
+  { "type": "particles", "id": "resize", "on": "resize", "duration": 0.42, "retrigger": "restart", "layer": "glow",
+    "when": "event.dw != 0", "count": 30,
+    "let": {
+      "to": "round(panel.w * dpi)", "from": "round((panel.w - event.dw) * dpi)",
+      "H": "round(panel.h * dpi)",
+      "ease": "p * p * (3 - 2 * p)",
+      "position": "lcg(3 * i + 1)", "flight": "lcg(3 * i + 2)", "phase": "lcg(3 * i + 3)",
+      "spread": "to > from ? 1 - ease : ease",
+      "angle": "flight * 6.283",
+      "scatter": "round(22 * dpi) * spread * (0.38 + 0.62 * phase)",
+      "raw": "position * (H - 8) + sin(angle) * scatter",
+      "sx": "round(max(from, to) + cos(angle) * scatter)",
+      "sy": "(raw < 0 ? ceil(raw) : floor(raw)) + 4",
+      "pulse": "clamp(0.48 + 0.52 * sin(t * 1000 / 95 + phase * 6.283), 0, 1)",
+      "big": "i % 12 == 0",
+      "unit": "max(1, round(dpi))",
+      "ray": "max(2, round(((big ? 4 : 2) + floor(pulse * 2)) * dpi))",
+      "core": "max(unit, floor(ray / 2))",
+      "glow": "mix(#000000, #8199FF, 0.54 + pulse * 0.28)",
+      "light": "mix(#91AEDC, #FFFFFF, 0.44 + pulse * 0.56)"
+    },
+    "alpha": "H > 0 and phase >= p * 0.63 ? 1 : 0",
+    "x": "(sx - ray) / dpi", "y": "sy / dpi", "w": "(2 * ray + 1) / dpi", "h": "unit / dpi", "color": "glow",
+    "parts": [
+      { "x": "sx / dpi", "y": "(sy - ray) / dpi", "w": "unit / dpi", "h": "(2 * ray + 1) / dpi", "color": "glow" },
+      { "x": "(sx - core) / dpi", "y": "sy / dpi", "w": "(2 * core + 1) / dpi", "h": "unit / dpi", "color": "light" },
+      { "x": "sx / dpi", "y": "(sy - core) / dpi", "w": "unit / dpi", "h": "(2 * core + 1) / dpi", "color": "light" },
+      { "x": "sx / dpi", "y": "sy / dpi", "w": "unit / dpi", "h": "unit / dpi", "color": "#FFFFFF" } ] }
+])json";
+
+
+// 发光面板的显现（暮色星云、离析、通电、铸字局）：打开时一群星从面板外飞来，落在哪里，底板就从哪里
+// 「沉积」出来，同时沿边亮起霓虹描边。field 是每处被最近的星够到的时刻（49×17，平滑 4 遍）；
+// mask 按它逐像素显现底板（前 $seconds 秒），描边和飞星在 content 层（压在拼音下面）。
+// $orbit = 1（环绕皮肤）时上下两条边由 cut 的轨道画，这里只画左右竖边。颜色由宿主按皮肤的辉光配色给。
+constexpr const char* reveal = R"json([
+  { "type": "group", "id": "reveal", "layer": "content", "when": "glow_panel", "effects": [
+  { "type": "field", "id": "deposit", "static": true, "cols": 49, "rows": 17,
+    "count": "17 * max(3, floor($stars * 2 / 17))",
+    "let": {
+      "pc": "max(3, floor($stars * 2 / 17))",
+      "col": "floor(i / pc)", "k": "i % pc", "lane": "col / 16",
+      "base": "col * (1 + 8 * pc + 2 * floor(pc / 4) + max(0, pc % 4 - 2))",
+      "sk": "base + 1 + 8 * k + 2 * floor(k / 4) + max(0, k % 4 - 2)",
+      "e": "k % 4 >= 2 ? 1 : 0",
+      "nominal": "22 + $ms * 0.66 * lane + (lcg(base + 1) - 0.5) * $ms * 0.055",
+      "tx": "clamp(lane + (lcg(sk + 4) - 0.5) * 0.045, 0, 1)",
+      "ty": "k % 4 == 0 ? 0 : k % 4 == 1 ? 1 : 0.08 + lcg(sk + 5) * 0.84",
+      "arrive": "max(34, nominal + $ms * (0.015 + 0.095 * lcg(sk + 5 + e)))"
+    },
+    "x": "tx", "y": "ty", "t": "arrive",
+    "scale_x": 4.1, "scale_y": 0.94, "speed": "190 + 0.31 * $ms", "cap": "130 + 3 * $ms", "blur": 4 },
+  { "type": "mask", "id": "panel", "on": "open", "duration": $seconds, "when": "motion > 0 and $orbit == 0",
+    "column": { "let": {
+      "ms": "t * 1000", "fade": "clamp($ms * 0.34, 150, 390)",
+      "iw": "round(first.right * dpi) + round(5 * dpi)",
+      "st": "clamp(iw / max(1, round(panel.w * dpi) - 1), 0, 1)",
+      "open": "u <= st or st >= 1 ? 1 : 0",
+      "fu": "clamp((u - st) / (1 - st), 0, 1)",
+      "c": "round(x * dpi)",
+      "jn": "c > iw ? max(0, 1 - (c - iw) / (round(15 * dpi) + min(1, ms / 140) * round(11 * dpi))) : 0" } },
+    "cover": "open ? 1 : max(smoothstep(0, 1, (ms - field(fu, v)) / fade), jn * jn)" },
+  { "type": "particles", "id": "rim", "settle": $settle, "when": "$orbit == 0 or motion == 0",
+    "count": "W >= 4 and H >= 4 ? max(0, floor((R - L) / step) + 1) : 0",
+    "let": {
+      "W": "round(panel.w * dpi)", "H": "round(panel.h * dpi)",
+      "L": "max(2, round(2 * dpi))", "R": "W - L - 1", "B": "H - L - 1",
+      "r": "max(0, min(round($radius * dpi) - L, floor((R - L) / 2), floor((B - L) / 2)))",
+      "step": "max(1, round(2 * dpi))",
+      "st": "clamp((round(first.right * dpi) + round(5 * dpi)) / (W - 1), 0, 1)",
+      "ms": "t * 1000", "fade": "clamp($ms * 0.34, 150, 390)",
+      "xp": "L + i * step", "pos": "xp / (W - 1)",
+      "d": "max(0, L + r - xp, xp - (R - r))",
+      "lift": "r - floor(sqrt(max(0, r * r - d * d)))",
+      "up": "L + lift", "down": "B - lift",
+      "a1": "motion == 0 or pos <= st or st >= 1 ? 1 : smoothstep(0, 1, (ms - field(clamp((pos - st) / (1 - st), 0, 1), up / (H - 1))) / fade)",
+      "a2": "motion == 0 or pos <= st or st >= 1 ? 1 : smoothstep(0, 1, (ms - field(clamp((pos - st) / (1 - st), 0, 1), down / (H - 1))) / fade)",
+      "halo": "max(1, round(2 * dpi))",
+      "tone": "snap(mix(pick(floor(xp / step) % 4, $n0, $n1, $n2, $n3), border, 0.16))"
+    },
+    "x": "xp / dpi", "y": 0, "size": 0, "color": "#00000000",
+    "parts": [
+      { "when": "a1 > 0.04", "x": "xp / dpi", "y": "(up - halo) / dpi", "w": "step / dpi", "h": "(2 * halo + 1) / dpi",
+        "color": "mix(#000000, $bloom, a1 * 0.49)" },
+      { "when": "a1 > 0.04", "x": "xp / dpi", "y": "up / dpi", "w": "max(1, step - 1) / dpi", "h": "max(1, floor(step / 2)) / dpi",
+        "color": "mix(#000000, tone, a1)" },
+      { "when": "a2 > 0.04", "x": "xp / dpi", "y": "(down - halo) / dpi", "w": "step / dpi", "h": "(2 * halo + 1) / dpi",
+        "color": "mix(#000000, $bloom, a2 * 0.49)" },
+      { "when": "a2 > 0.04", "x": "xp / dpi", "y": "down / dpi", "w": "max(1, step - 1) / dpi", "h": "max(1, floor(step / 2)) / dpi",
+        "color": "mix(#000000, tone, a2)" } ] },
+  { "type": "particles", "id": "rim.side", "settle": $settle,
+    "count": "W >= 4 and H >= 4 ? 2 * max(0, floor((B - r - (L + r)) / step) + 1) : 0",
+    "let": {
+      "W": "round(panel.w * dpi)", "H": "round(panel.h * dpi)",
+      "L": "max(2, round(2 * dpi))", "R": "W - L - 1", "B": "H - L - 1",
+      "r": "max(0, min(round($radius * dpi) - L, floor((R - L) / 2), floor((B - L) / 2)))",
+      "step": "max(1, round(2 * dpi))",
+      "st": "clamp((round(first.right * dpi) + round(5 * dpi)) / (W - 1), 0, 1)",
+      "ms": "t * 1000", "fade": "clamp($ms * 0.34, 150, 390)",
+      "nv": "max(0, floor((B - r - (L + r)) / step) + 1)",
+      "xp": "i < nv ? L : R", "yp": "L + r + (i % nv) * step", "pos": "xp / (W - 1)",
+      "a": "motion == 0 or pos <= st or st >= 1 ? 1 : smoothstep(0, 1, (ms - field(clamp((pos - st) / (1 - st), 0, 1), yp / (H - 1))) / fade)"
+    },
+    "x": "xp / dpi", "y": "yp / dpi", "size": 0, "color": "#00000000",
+    "parts": [ { "when": "a > 0.04", "x": "(xp - 1) / dpi", "y": "yp / dpi", "w": "3 / dpi", "h": "max(1, step - 1) / dpi",
+      "color": "mix(#000000, pick(floor(yp / step) % 4, $n0, $n1, $n2, $n3), a * 0.92)" } ] },
+  { "type": "particles", "id": "flight", "on": "open", "duration": $flight, "dot": "light", "when": "motion > 0",
+    "count": "17 * max(3, floor($stars * 2 / 17))",
+    "let": {
+      "pc": "max(3, floor($stars * 2 / 17))",
+      "col": "floor(i / pc)", "k": "i % pc", "lane": "col / 16",
+      "base": "col * (1 + 8 * pc + 2 * floor(pc / 4) + max(0, pc % 4 - 2))",
+      "sk": "base + 1 + 8 * k + 2 * floor(k / 4) + max(0, k % 4 - 2)",
+      "e": "k % 4 >= 2 ? 1 : 0",
+      "nominal": "22 + $ms * 0.66 * lane + (lcg(base + 1) - 0.5) * $ms * 0.055",
+      "tx": "clamp(lane + (lcg(sk + 4) - 0.5) * 0.045, 0, 1)",
+      "ty": "k % 4 == 0 ? 0 : k % 4 == 1 ? 1 : 0.08 + lcg(sk + 5) * 0.84",
+      "arrive": "max(34, nominal + $ms * (0.015 + 0.095 * lcg(sk + 5 + e)))",
+      "W": "round(panel.w * dpi)", "H": "round(panel.h * dpi)",
+      "L": "max(2, round(2 * dpi))", "R": "W - L - 1", "B": "H - L - 1",
+      "r": "max(0, min(round($radius * dpi) - L, floor((R - L) / 2), floor((B - L) / 2)))",
+      "step": "max(1, round(2 * dpi))",
+      "st": "clamp((round(first.right * dpi) + round(5 * dpi)) / (W - 1), 0, 1)",
+      "ms": "t * 1000", "fade": "clamp($ms * 0.34, 150, 390)",
+      "side": "(k + floor(lcg(sk + 1) * 4)) % 4",
+      "off": "lcg(sk + 2)", "dist": "0.025 + lcg(sk + 3) * 0.12",
+      "own": "k % 4 < 2",
+      "oxn": "side == 0 ? -dist : side == 1 ? 1 + dist : off",
+      "oyn": "own ? (k % 4 == 0 ? -dist : 1 + dist) : side == 2 ? -dist : side == 3 ? 1 + dist : off",
+      "begin": "max(0, arrive - 145 - $ms * (0.08 + 0.18 * lcg(sk + 6 + e)))",
+      "phase": "lcg(sk + 7 + e) * 6.283",
+      "large": "lcg(sk + 8 + e) < 0.10",
+      "life": "arrive - begin",
+      "travel": "clamp((ms - begin) / life, 0, 1)",
+      "anchor": "clamp(floor((st + (1 - st) * tx) * (W - 1)), L, R)",
+      "d": "max(0, L + r - anchor, anchor - (R - r))",
+      "lift": "r - floor(sqrt(max(0, r * r - d * d)))",
+      "goal": "lerp(L + lift, B - lift, ty)",
+      "ox": "own ? anchor + sin(phase) * round(19 * dpi) : oxn * W",
+      "oy": "oyn * H",
+      "bend": "sin(phase) * round((large ? 13 : 7) * dpi)",
+      "pk": "1.5 * sqrt((ox - anchor) ^ 2 + (oy - goal) ^ 2) + 3.14159265 * abs(bend) * sqrt(1 + 0.48 * 0.48)",
+      "sc": "pk <= 0 ? 1 : min(1, 180 * dpi * life / 1000 / pk)",
+      "fx0": "lerp(anchor, ox, sc)", "fy0": "lerp(goal, oy, sc)",
+      "p0": "travel", "e0": "p0 * p0 * (3 - 2 * p0)", "c0": "sin(p0 * 3.14159265) * bend * sc",
+      "p1": "clamp(travel - 58 / life, 0, 1)", "e1": "p1 * p1 * (3 - 2 * p1)", "c1": "sin(p1 * 3.14159265) * bend * sc",
+      "p2": "clamp(travel - 27 / life, 0, 1)", "e2": "p2 * p2 * (3 - 2 * p2)", "c2": "sin(p2 * 3.14159265) * bend * sc",
+      "tw": "0.5 + 0.5 * sin(ms / 105 + phase)",
+      "peak": "57 + clamp($ms * 0.16, 105, 240)",
+      "flash": "exp(-((ms - peak) / (ms < peak ? 26 : 53)) ^ 2)",
+      "hue": "phase / 6.283185307"
+    },
+    "x": "(lerp(fx0, anchor, e0) + c0) / dpi", "y": "(lerp(fy0, goal, e0) - c0 * 0.48) / dpi",
+    "tail_x": "(lerp(fx0, anchor, e1) + c1) / dpi", "tail_y": "(lerp(fy0, goal, e1) - c1 * 0.48) / dpi",
+    "mid_x": "(lerp(fx0, anchor, e2) + c2) / dpi", "mid_y": "(lerp(fy0, goal, e2) - c2 * 0.48) / dpi",
+    "size": "round((large ? 7 : 3) * dpi) * (0.86 + 0.13 * tw + 0.42 * clamp((ms - arrive) / 190, 0, 1)) / dpi",
+    "alpha": "st >= 1 or W < 4 or H < 4 or ms < begin or ms > arrive + 190 ? 0 : min(1, (large ? 0.47 + 0.12 * tw : 0.18 + 0.11 * tw) * clamp(1 - (ms - arrive) / 190, 0, 1) * ($orbit == 0 ? 1 : 1 + 1.05 * flash))",
+    "leading": "large",
+    "tone": "large or hue < 0.23 ? 1 : hue < 0.31 ? 2 : hue < 0.44 ? 3 : 0" } ] }
+])json";
+
+// 星轨的裂口（环绕皮肤）：打开时面板从拼音行下的接缝处上下裂开显出底板，接缝上亮起一条轨道，
+// 一群紫色光点从接缝飞向上下两边，落到哪里，那里的边轨就从落点往两旁亮开。field 记每一列最早被
+// 落点够到的时刻（上下两行）；mask 的 halo 是描边外的光晕，裂开之后一直亮着。
+constexpr const char* cut = R"json([
+  { "type": "group", "id": "cut", "layer": "glow", "when": "glow_panel and motion > 0", "effects": [
+  { "type": "field", "id": "landings", "static": true, "rows": 2,
+    "cols": "max(1, round(panel.w * dpi) - 2 * max(2, round(2 * dpi)))",
+    "count": "2 * clamp(floor(max(1, round(panel.w * dpi) - 2 * max(2, round(2 * dpi))) / max(1, round(7 * dpi))), 18, 64)",
+    "let": {
+      "W": "round(panel.w * dpi)", "H": "round(panel.h * dpi)", "ms": "t * 1000",
+      "inset": "max(2, round(2 * dpi))", "span": "max(1, W - 2 * inset)",
+      "seam": "clamp(round(seam.y * dpi), 1, H - 2)",
+      "reach": "max(1, round($radius * dpi) - inset)",
+      "journey": "clamp($ms * 0.19, 115, 255)",
+      "settled": "ms > 70 + 115 + journey * 1.22 + 130",
+      "cnt": "clamp(floor(span / max(1, round(7 * dpi))), 18, 64)",
+      "idx": "i % cnt", "lower": "i >= cnt ? 1 : 0",
+      "pos": "(idx + 0.16 + 0.68 * lcg(5 * i + 1, 725738)) / cnt",
+      "colj": "floor(pos * span)",
+      "dep": "22 + 49 * lcg(5 * i + 2, 725738)",
+      "life": "journey * (0.70 + 0.52 * lcg(5 * i + 3, 725738))"
+    },
+    "x": "colj / max(1, span - 1)", "y": "lower", "t": "43 * pos - 8 + dep + life",
+    "scale_x": "max(1, round(panel.w * dpi) - 2 * max(2, round(2 * dpi)) - 1)", "scale_y": 1000000, "speed": 2.6, "cap": 1000000 },
+  { "type": "mask", "id": "split", "settle": 0.42, "ready": "t >= 0.4199",
+    "column": { "let": {
+      "ms": "t * 1000", "local": "ms + 8 - 43 * clamp(u, 0, 1)",
+      "open": "local <= 22 ? -1 : smoothstep(0, 1, (local - 30) / clamp($ms * 0.16, 105, 240))" } },
+    "row": { "let": {
+      "H": "round(panel.h * dpi)", "seam": "clamp(round(seam.y * dpi), 1, max(1, H - 2))", "yp": "round(y * dpi)",
+      "dist": "yp < seam ? (seam - yp) / seam : (yp - seam) / max(1, H - seam - 1)" } },
+    "cover": "open < 0 ? 0 : smoothstep(0, 1, (open * 1.18 - clamp(dist, 0, 1)) / 0.17)",
+    "halo": "open < 0 ? 0 : smoothstep(0, 1, (open * 1.18 - 0.94) / 0.17)" },
+  { "type": "particles", "id": "rail.seam", "settle": $settle,
+    "count": "floor((max(1, round(panel.w * dpi) - 2 * max(2, round(2 * dpi))) + max(1, round(2 * dpi)) - 1) / max(1, round(2 * dpi)))",
+    "let": {
+      "W": "round(panel.w * dpi)", "H": "round(panel.h * dpi)", "ms": "t * 1000",
+      "inset": "max(2, round(2 * dpi))", "span": "max(1, W - 2 * inset)",
+      "seam": "clamp(round(seam.y * dpi), 1, H - 2)",
+      "reach": "max(1, round($radius * dpi) - inset)",
+      "journey": "clamp($ms * 0.19, 115, 255)",
+      "settled": "ms > 70 + 115 + journey * 1.22 + 130",
+      "step": "max(1, round(2 * dpi))", "column": "i * step",
+      "local": "ms + 8 - 43 * clamp(column / span, 0, 1)",
+      "xp": "inset + column", "right": "min(xp + step, W - inset)",
+      "halo": "max(2, round(3 * dpi))",
+      "s0": "local < 0 ? 0 : 0.42 + 0.58 * exp(-local / 160)"
+    },
+    "x": "xp / dpi", "y": 0, "size": 0, "color": "#00000000",
+    "parts": [
+      { "when": "s0 >= 0.04 and right > xp", "x": "xp / dpi", "y": "(seam - halo) / dpi", "w": "(right - xp) / dpi", "h": "(2 * halo + 1) / dpi", "color": "mix(#000000, $halo_c, s0 * 0.34)" },
+      { "when": "s0 >= 0.04 and right > xp", "x": "xp / dpi", "y": "(seam - 1) / dpi", "w": "(right - xp) / dpi", "h": "3 / dpi", "color": "mix(#000000, $body_c, s0 * 0.64)" },
+      { "when": "s0 >= 0.04 and right > xp", "x": "xp / dpi", "y": "seam / dpi", "w": "(right - xp) / dpi", "h": "1 / dpi", "color": "mix(#000000, $top_c, s0)" } ] },
+  { "type": "particles", "id": "rail.edge", "settle": $settle,
+    "count": "floor((max(1, round(panel.w * dpi) - 2 * max(2, round(2 * dpi))) + max(1, round(2 * dpi)) - 1) / max(1, round(2 * dpi)))",
+    "let": {
+      "W": "round(panel.w * dpi)", "H": "round(panel.h * dpi)", "ms": "t * 1000",
+      "inset": "max(2, round(2 * dpi))", "span": "max(1, W - 2 * inset)",
+      "seam": "clamp(round(seam.y * dpi), 1, H - 2)",
+      "reach": "max(1, round($radius * dpi) - inset)",
+      "journey": "clamp($ms * 0.19, 115, 255)",
+      "settled": "ms > 70 + 115 + journey * 1.22 + 130",
+      "step": "max(1, round(2 * dpi))", "column": "i * step",
+      "local": "ms + 8 - 43 * clamp(column / span, 0, 1)",
+      "xp": "inset + column", "right": "min(xp + step, W - inset)",
+      "halo": "max(2, round(3 * dpi))",
+      "corner": "clamp(max(reach - column, column - (span - reach)), 0, reach)",
+      "lift": "reach - floor(sqrt(reach * reach - corner * corner))",
+      "upper": "inset + lift", "bottom": "H - inset - 1 - lift",
+      "g1": "settled ? 1 : clamp((ms - field(column / max(1, span - 1), 0)) / 108, 0, 1)",
+      "g2": "settled ? 1 : clamp((ms - field(column / max(1, span - 1), 1)) / 108, 0, 1)",
+      "s1": "local < 0 ? 0 : 0.92 * g1 * g1 * (3 - 2 * g1)",
+      "s2": "local < 0 ? 0 : 0.92 * g2 * g2 * (3 - 2 * g2)"
+    },
+    "x": "xp / dpi", "y": 0, "size": 0, "color": "#00000000",
+    "parts": [
+      { "when": "s1 >= 0.04 and right > xp", "x": "xp / dpi", "y": "(upper - halo) / dpi", "w": "(right - xp) / dpi", "h": "(2 * halo + 1) / dpi", "color": "mix(#000000, $halo_c, s1 * 0.34)" },
+      { "when": "s1 >= 0.04 and right > xp", "x": "xp / dpi", "y": "(upper - 1) / dpi", "w": "(right - xp) / dpi", "h": "3 / dpi", "color": "mix(#000000, $body_c, s1 * 0.64)" },
+      { "when": "s1 >= 0.04 and right > xp", "x": "xp / dpi", "y": "upper / dpi", "w": "(right - xp) / dpi", "h": "1 / dpi", "color": "mix(#000000, $top_c, s1)" },
+      { "when": "s2 >= 0.04 and right > xp", "x": "xp / dpi", "y": "(bottom - halo) / dpi", "w": "(right - xp) / dpi", "h": "(2 * halo + 1) / dpi", "color": "mix(#000000, $halo_c, s2 * 0.34)" },
+      { "when": "s2 >= 0.04 and right > xp", "x": "xp / dpi", "y": "(bottom - 1) / dpi", "w": "(right - xp) / dpi", "h": "3 / dpi", "color": "mix(#000000, $body_c, s2 * 0.64)" },
+      { "when": "s2 >= 0.04 and right > xp", "x": "xp / dpi", "y": "bottom / dpi", "w": "(right - xp) / dpi", "h": "1 / dpi", "color": "mix(#000000, $top_c, s2)" } ] },
+  { "type": "particles", "id": "rail.light", "on": "open", "duration": 0.7, "dot": "light",
+    "count": "2 * clamp(floor(max(1, round(panel.w * dpi) - 2 * max(2, round(2 * dpi))) / max(1, round(7 * dpi))), 18, 64)",
+    "let": {
+      "W": "round(panel.w * dpi)", "H": "round(panel.h * dpi)", "ms": "t * 1000",
+      "inset": "max(2, round(2 * dpi))", "span": "max(1, W - 2 * inset)",
+      "seam": "clamp(round(seam.y * dpi), 1, H - 2)",
+      "reach": "max(1, round($radius * dpi) - inset)",
+      "journey": "clamp($ms * 0.19, 115, 255)",
+      "settled": "ms > 70 + 115 + journey * 1.22 + 130",
+      "cnt": "clamp(floor(span / max(1, round(7 * dpi))), 18, 64)",
+      "idx": "i % cnt", "lower": "i >= cnt ? 1 : 0",
+      "pos": "(idx + 0.16 + 0.68 * lcg(5 * i + 1, 725738)) / cnt",
+      "colj": "floor(pos * span)",
+      "dep": "22 + 49 * lcg(5 * i + 2, 725738)",
+      "life": "journey * (0.70 + 0.52 * lcg(5 * i + 3, 725738))",
+      "age": "ms + 8 - 43 * pos - dep",
+      "shift": "(lcg(5 * i + 4, 725738) - 0.5) * round(31 * dpi)",
+      "bend": "(lcg(5 * i + 5, 725738) - 0.5) * round(24 * dpi)",
+      "corner": "clamp(max(reach - colj, colj - (span - reach)), 0, reach)",
+      "lift": "reach - floor(sqrt(reach * reach - corner * corner))",
+      "goal": "lower ? H - inset - 1 - lift : inset + lift",
+      "p0": "clamp(age / life, 0, 1)", "e0": "p0 * p0 * (3 - 2 * p0)",
+      "p1": "clamp(age / life - 0.20, 0, 1)", "e1": "p1 * p1 * (3 - 2 * p1)",
+      "p2": "clamp(age / life - 0.09, 0, 1)", "e2": "p2 * p2 * (3 - 2 * p2)",
+      "bx": "inset + colj",
+      "peak": "57 + clamp($ms * 0.16, 105, 240)",
+      "flash": "exp(-((ms - peak) / (ms < peak ? 26 : 53)) ^ 2)"
+    },
+    "x": "(bx + (1 - e0) * shift + sin(p0 * 3.14159265) * bend) / dpi", "y": "lerp(seam, goal, e0) / dpi",
+    "tail_x": "(bx + (1 - e1) * shift + sin(p1 * 3.14159265) * bend) / dpi", "tail_y": "lerp(seam, goal, e1) / dpi",
+    "mid_x": "(bx + (1 - e2) * shift + sin(p2 * 3.14159265) * bend) / dpi", "mid_y": "lerp(seam, goal, e2) / dpi",
+    "size": "round((idx % 7 == 0 ? 6 : 4) * dpi) / dpi",
+    "alpha": "settled or age < 0 or age > life + 120 ? 0 : min(1, clamp((life + 120 - age) / 120, 0, 1) * (0.38 + 0.30 * clamp(age / 75, 0, 1)) * (1 + 0.75 * flash))",
+    "leading": "idx % 7 == 0", "tone": 3 } ] }
+])json";
+
 struct Param {
     const char* name;
     const char* fallback;
@@ -497,6 +789,13 @@ const std::vector<Preset>& presets() {
         {"pour", pour, {}},
         {"orbit", orbit, {{"duration", "900"}}},
         {"exit", exit_scatter, {}},
+        {"fade", fade, {{"ms", "75"}, {"seconds", "0.075"}}},
+        {"resize", resize_sparks, {}},
+        {"reveal", reveal, {{"ms", "900"}, {"stars", "40"}, {"radius", "8"}, {"orbit", "0"}, {"seconds", "1.69"},
+            {"flight", "1.29"}, {"settle", "3.3"}, {"n0", "#EBBCFF"}, {"n1", "#D392FF"}, {"n2", "#F8D2FF"},
+            {"n3", "#DDA4FF"}, {"bloom", "#AD40FF"}}},
+        {"cut", cut, {{"ms", "900"}, {"radius", "8"}, {"settle", "1.6"}, {"halo_c", "#8129EB"}, {"body_c", "#B35BFF"},
+            {"top_c", "#EEC2FF"}}},
         {"stars", stars, {{"count", "40"}, {"orbit", "0"}, {"base", "#161330"}, {"warm", "#FFE09A"},
             {"middle", "#BF97FF"}, {"cool", "#9CDAFF"}}},
     };

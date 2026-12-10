@@ -1018,6 +1018,294 @@ std::vector<Light> exit_lights(long width, long height, int dpi, double elapsed,
     }
     return lights;
 }
+// resize_stars() + white_spark()。
+std::vector<Fill> resize(long from, long to, long height, int dpi, double time, unsigned seed) {
+    std::vector<Fill> out;
+    if (time >= 420 || !height || from == to) return out;
+    const double progress = time / 420;
+    const double ease = progress * progress * (3 - 2 * progress);
+    const double focus = to > from ? to : from;
+    unsigned random = seed;
+    for (int i = 0; i < 30; ++i) {
+        const double position = random_unit(random);
+        const double flight = random_unit(random);
+        const double phase = random_unit(random);
+        if (phase < progress * 0.63) continue;
+        const double spread = to > from ? 1 - ease : ease;
+        const double angle = flight * 6.283;
+        const double scatter = scale(22, dpi) * spread * (0.38 + 0.62 * phase);
+        const long x = std::lround(focus + std::cos(angle) * scatter);
+        const long y = static_cast<int>(position * (height - 8) + std::sin(angle) * scatter) + 4;
+        const double pulse = std::clamp(0.48 + 0.52 * std::sin(time / 95 + phase * 6.283), 0.0, 1.0);
+        const bool large = i % 12 == 0;
+        const long unit = std::max(1L, scale(1, dpi));
+        const long ray = std::max(2L, scale((large ? 4 : 2) + static_cast<int>(pulse * 2), dpi));
+        const long inner = std::max(unit, ray / 2);
+        const Rgb halo = mix({0, 0, 0}, {129, 153, 255}, 0.54 + pulse * 0.28);
+        const Rgb light = mix({145, 174, 220}, {255, 255, 255}, 0.44 + pulse * 0.56);
+        out.push_back({x - ray, y, x + ray + 1, y + unit, halo});
+        out.push_back({x, y - ray, x + unit, y + ray + 1, halo});
+        out.push_back({x - inner, y, x + inner + 1, y + unit, light});
+        out.push_back({x, y - inner, x + unit, y + inner + 1, light});
+        out.push_back({x, y, x + unit, y + unit, {255, 255, 255}});
+    }
+    return out;
+}
+// make_star_field() + reveal_at() + particle_reveal()（发光面板的沉积显现）。
+struct Flight {
+    double origin_x, origin_y, target_x, target_y, arrival, start, phase;
+    bool large;
+};
+constexpr int deposit_columns = 49, deposit_rows = 17;
+void star_field(int stars, double duration, unsigned seed, std::vector<Flight>& flights, std::vector<double>& arrivals) {
+    unsigned random = seed;
+    constexpr int columns = 17;
+    const int per_column = std::max(3, stars * 2 / columns);
+    flights.clear();
+    arrivals.clear();
+    for (int column = 0; column < columns; ++column) {
+        const double lane = column / double(columns - 1);
+        const double jitter = (random_unit(random) - 0.5) * duration * 0.055;
+        const double nominal = 22 + duration * 0.66 * lane + jitter;
+        for (int index = 0; index < per_column; ++index) {
+            Flight star{};
+            const int side = (index + static_cast<int>(random_unit(random) * 4)) % 4;
+            const double offset = random_unit(random);
+            const double distance = 0.025 + random_unit(random) * 0.12;
+            star.origin_x = side == 0 ? -distance : side == 1 ? 1 + distance : offset;
+            star.origin_y = side == 2 ? -distance : side == 3 ? 1 + distance : offset;
+            star.target_x = std::clamp(lane + (random_unit(random) - 0.5) * 0.045, 0.0, 1.0);
+            star.target_y = index % 4 == 0 ? 0 : index % 4 == 1 ? 1 : 0.08 + random_unit(random) * 0.84;
+            if (index % 4 == 0 || index % 4 == 1) {
+                star.origin_x = -2;
+                star.origin_y = index % 4 == 0 ? -distance : 1 + distance;
+            }
+            star.arrival = std::max(34.0, nominal + duration * (0.015 + 0.095 * random_unit(random)));
+            star.start = std::max(0.0, star.arrival - 145 - duration * (0.08 + 0.18 * random_unit(random)));
+            star.phase = random_unit(random) * 6.283;
+            star.large = random_unit(random) < 0.10;
+            flights.push_back(star);
+        }
+    }
+    for (int row = 0; row < deposit_rows; ++row) {
+        const double y = row / double(deposit_rows - 1);
+        for (int column = 0; column < deposit_columns; ++column) {
+            const double x = column / double(deposit_columns - 1);
+            double first_touch = 130 + 3 * duration;
+            for (const auto& star : flights) {
+                const double dx = (x - star.target_x) * 4.1;
+                const double dy = (y - star.target_y) * 0.94;
+                first_touch = std::min(first_touch, star.arrival + std::hypot(dx, dy) * (190 + 0.31 * duration));
+            }
+            arrivals.push_back(first_touch);
+        }
+    }
+    constexpr int weights[]{1, 4, 6, 4, 1};
+    std::vector<double> filtered(arrivals.size());
+    for (int pass = 0; pass < 4; ++pass) {
+        for (int y = 0; y < deposit_rows; ++y)
+            for (int x = 0; x < deposit_columns; ++x) {
+                double sum = 0;
+                for (int offset = -2; offset <= 2; ++offset) {
+                    const int px = std::clamp(x + (pass % 2 == 0 ? offset : 0), 0, deposit_columns - 1);
+                    const int py = std::clamp(y + (pass % 2 != 0 ? offset : 0), 0, deposit_rows - 1);
+                    sum += arrivals[py * deposit_columns + px] * weights[offset + 2];
+                }
+                filtered[y * deposit_columns + x] = sum / 16;
+            }
+        arrivals.swap(filtered);
+    }
+}
+double reveal_at(double x, double y, double time, double duration, double start, const std::vector<double>& arrivals) {
+    if (x <= start || start >= 1.0) return 1.0;
+    x = std::clamp((x - start) / (1 - start), 0.0, 1.0);
+    double arrival = 130 + duration * 0.66 * x;
+    if (arrivals.size() == deposit_columns * deposit_rows) {
+        const double column = x * (deposit_columns - 1);
+        const double row = std::clamp(y, 0.0, 1.0) * (deposit_rows - 1);
+        const int left = static_cast<int>(column), upper = static_cast<int>(row);
+        const int right = std::min(left + 1, deposit_columns - 1), lower = std::min(upper + 1, deposit_rows - 1);
+        const auto at = [&](int cx, int cy) { return arrivals[cy * deposit_columns + cx]; };
+        const double u = column - left, v = row - upper;
+        arrival = std::lerp(std::lerp(at(left, upper), at(right, upper), u), std::lerp(at(left, lower), at(right, lower), u), v);
+    }
+    const double fade_ms = std::clamp(duration * 0.34, 150.0, 390.0);
+    const double p = std::clamp((time - arrival) / fade_ms, 0.0, 1.0);
+    return p * p * (3 - 2 * p);
+}
+double flight_scale(double distance, double curl, double lifespan, int dpi) {
+    const double peak_per_flight = 1.5 * distance + 3.14159265 * std::abs(curl) * std::hypot(1.0, 0.48);
+    if (peak_per_flight <= 0) return 1;
+    const double budget = 180.0 * dpi / 96.0 * lifespan / 1000;
+    return std::min(1.0, budget / peak_per_flight);
+}
+void particle_reveal(long W, long H, long radius, int dpi, Rgb tint, double time, double duration, bool stationary,
+    long immediate_width, const std::vector<Flight>& flights, const std::vector<double>& arrivals,
+    bool draw_horizontal_border, const Rgb neon[4], Rgb bloom, std::vector<Fill>& out, std::vector<Light>& lights) {
+    const long width = W, height = H;
+    if (width < 4 || height < 4) return;
+    const long inset = std::max(2L, scale(2, dpi));
+    const long left = inset, right = W - inset - 1, top = inset, bottom = H - inset - 1;
+    const long r = std::max(0L, std::min({radius - inset, (right - left) / 2, (bottom - top) / 2}));
+    const double start = std::clamp(immediate_width / double(width - 1), 0.0, 1.0);
+    const long step = std::max(1L, scale(2, dpi));
+    const auto edge = [&](long x) {
+        const long distance = std::max({0L, left + r - x, x - (right - r)});
+        const long lift = r - static_cast<long>(std::sqrt(std::max(0L, r * r - distance * distance)));
+        return std::pair{top + lift, bottom - lift};
+    };
+    for (long x = left; draw_horizontal_border && x <= right; x += step) {
+        const double position = x / double(width - 1);
+        const auto [up, down] = edge(x);
+        const long halo = std::max(1L, scale(2, dpi));
+        for (long y : {up, down}) {
+            const double v = y / double(height - 1);
+            const double amount = stationary ? 1 : reveal_at(position, v, time, duration, start, arrivals);
+            if (amount <= 0.04) continue;
+            const auto outer = mix({0, 0, 0}, bloom, amount * 0.49);
+            const auto core = mix({0, 0, 0}, mix(neon[(x / step) % 4], tint, 0.16), amount);
+            out.push_back({x, y - halo, x + step, y + halo + 1, outer});
+            out.push_back({x, y, x + std::max(1L, step - 1), y + std::max(1L, step / 2), core});
+        }
+    }
+    for (long x : {left, right}) {
+        const auto [up, down] = edge(x);
+        const double position = x / double(width - 1);
+        for (long y = up; y <= down; y += step) {
+            const double amount = stationary ? 1 : reveal_at(position, y / double(height - 1), time, duration, start, arrivals);
+            if (amount <= 0.04) continue;
+            out.push_back({x - 1, y, x + 2, y + std::max(1L, step - 1), mix({0, 0, 0}, neon[(y / step) % 4], amount * 0.92)});
+        }
+    }
+    if (stationary || start >= 1 || time < 0 || time > 130 + duration + 260) return;
+    for (const auto& star : flights) {
+        if (time < star.start || time > star.arrival + 190) continue;
+        const double lifespan = star.arrival - star.start;
+        const double travel = std::clamp((time - star.start) / lifespan, 0.0, 1.0);
+        const long anchor = std::clamp(static_cast<long>((start + (1 - start) * star.target_x) * (width - 1)), left, right);
+        const auto [up, down] = edge(anchor);
+        const double goal_y = std::lerp(double(up), double(down), star.target_y);
+        const double origin_x = star.origin_x == -2 ? anchor + std::sin(star.phase) * scale(19, dpi) : star.origin_x * width;
+        const double origin_y = star.origin_y * height;
+        const double bend = std::sin(star.phase) * scale(star.large ? 13 : 7, dpi);
+        const double speed_scale = flight_scale(std::hypot(origin_x - anchor, origin_y - goal_y), bend, lifespan, dpi);
+        const double from_x = std::lerp(double(anchor), origin_x, speed_scale);
+        const double from_y = std::lerp(goal_y, origin_y, speed_scale);
+        const auto point = [&](double t, float& px, float& py) {
+            t = std::clamp(t, 0.0, 1.0);
+            const double ease = t * t * (3 - 2 * t);
+            const double curl = std::sin(t * 3.14159265) * bend * speed_scale;
+            px = static_cast<float>(std::lerp(from_x, double(anchor), ease) + curl);
+            py = static_cast<float>(std::lerp(from_y, goal_y, ease) - curl * 0.48);
+        };
+        const double twinkle = 0.5 + 0.5 * std::sin(time / 105 + star.phase);
+        const double afterglow = std::clamp(1 - (time - star.arrival) / 190, 0.0, 1.0);
+        const bool leading = star.large;
+        const double expansion = std::clamp((time - star.arrival) / 190, 0.0, 1.0);
+        const float light_radius = static_cast<float>(scale(leading ? 7 : 3, dpi) * (0.86 + 0.13 * twinkle + 0.42 * expansion));
+        const float intensity = static_cast<float>(std::min(1.0, (leading ? 0.47 + 0.12 * twinkle : 0.18 + 0.11 * twinkle) * afterglow
+            * (draw_horizontal_border ? 1 : 1 + 1.05 * opening_flash(time, duration))));
+        float hx, hy, tx, ty, mx, my;
+        point(travel, hx, hy);
+        point(travel - 58 / lifespan, tx, ty);
+        point(travel - 27 / lifespan, mx, my);
+        lights.push_back(light_of(hx, hy, tx, ty, mx, my, light_radius, intensity, leading, sky_color(leading, star.phase / 6.283185307)));
+    }
+}
+// present() 里非裂口时的底板显现（deposited，铺满之前）。
+double deposited(long x, long y, long W, long H, double time, double duration, long initial, int dpi,
+    const std::vector<double>& arrivals) {
+    const double span = std::max(1L, W - 1);
+    double value = reveal_at(x / span, y / double(std::max(1L, H - 1)), time, duration, std::clamp(initial / span, 0.0, 1.0), arrivals);
+    if (x > initial) {
+        const double reach = scale(15, dpi) + std::min(1.0, time / 140.0) * scale(11, dpi);
+        const double join = std::max(0.0, 1.0 - (x - initial) / reach);
+        value = std::max(value, join * join);
+    }
+    return value;
+}
+// 裂口：cut_opening() / cut_edge() / draw_cut()。
+double cut_opening(double x, double time, double duration) {
+    const double local = time + 8.0 - 43.0 * std::clamp(x, 0.0, 1.0);
+    if (local <= 22) return -1;
+    const double p = std::clamp((local - 30.0) / std::clamp(duration * 0.16, 105.0, 240.0), 0.0, 1.0);
+    return p * p * (3 - 2 * p);
+}
+double cut_edge(double opening, double distance) {
+    if (opening < 0) return 0;
+    const double soft = std::clamp((opening * 1.18 - std::clamp(distance, 0.0, 1.0)) / 0.17, 0.0, 1.0);
+    return soft * soft * (3 - 2 * soft);
+}
+void draw_cut(long W, long H, long seam, int dpi, double time, double duration, long radius, unsigned seed,
+    Rgb rail_halo, Rgb rail_body, Rgb rail_top, std::vector<Fill>& seam_out, std::vector<Fill>& edge_out, std::vector<Light>& lights) {
+    const long inset = std::max(2L, scale(2, dpi));
+    const long span = std::max(1L, W - 2 * inset);
+    const long step = std::max(1L, scale(2, dpi));
+    const long reach = std::max(1L, radius - inset);
+    const long halo = std::max(2L, scale(3, dpi));
+    const auto rail = [&](std::vector<Fill>& out, long x, long right, long at, double strength) {
+        if (strength < 0.04 || right <= x) return;
+        out.push_back({x, at - halo, right, at + halo + 1, mix({0, 0, 0}, rail_halo, strength * 0.34)});
+        out.push_back({x, at - 1, right, at + 2, mix({0, 0, 0}, rail_body, strength * 0.64)});
+        out.push_back({x, at, right, at + 1, mix({0, 0, 0}, rail_top, strength)});
+    };
+    const auto edge = [&](long column, bool lower) {
+        const long corner = std::clamp(std::max(reach - column, column - (span - reach)), 0L, reach);
+        const long lift = reach - static_cast<long>(std::sqrt(reach * reach - corner * corner));
+        return lower ? H - inset - 1 - lift : inset + lift;
+    };
+    struct Landing { long column; double time; };
+    std::vector<Landing> landings[2];
+    const long count = std::clamp(span / std::max(1L, scale(7, dpi)), 18L, 64L);
+    const double journey = std::clamp(duration * 0.19, 115.0, 255.0);
+    const bool settled = time > 70 + 115 + journey * 1.22 + 130;
+    for (int side = 0; !settled && side < 2; ++side) {
+        for (long index = 0; index < count; ++index) {
+            const double position = (index + 0.16 + 0.68 * random_unit(seed)) / count;
+            const long column = static_cast<long>(position * span);
+            const double local = time + 8.0 - 43.0 * std::clamp(position, 0.0, 1.0);
+            const double departure = 22 + 49 * random_unit(seed);
+            const double lifespan = journey * (0.70 + 0.52 * random_unit(seed));
+            const double arrival = departure + lifespan;
+            const double age = local - departure;
+            const double shift = (random_unit(seed) - 0.5) * scale(31, dpi);
+            const double bend = (random_unit(seed) - 0.5) * scale(24, dpi);
+            landings[side].push_back({column, time - local + arrival});
+            if (age < 0 || age > lifespan + 120) continue;
+            const long goal = edge(column, side != 0);
+            const auto point = [&](double t, float& px, float& py) {
+                const double p = std::clamp(t, 0.0, 1.0);
+                const double ease = p * p * (3 - 2 * p);
+                px = static_cast<float>(inset + column + (1 - ease) * shift + std::sin(p * 3.14159265) * bend);
+                py = static_cast<float>(std::lerp(double(seam), double(goal), ease));
+            };
+            const double t = age / lifespan;
+            const double lifetime = std::clamp((lifespan + 120 - age) / 120, 0.0, 1.0);
+            const float energy = static_cast<float>(std::min(1.0, lifetime * (0.38 + 0.30 * std::clamp(age / 75, 0.0, 1.0))
+                * (1 + 0.75 * opening_flash(time, duration))));
+            float hx, hy, tx, ty, mx, my;
+            point(t, hx, hy);
+            point(t - 0.20, tx, ty);
+            point(t - 0.09, mx, my);
+            lights.push_back(light_of(hx, hy, tx, ty, mx, my, static_cast<float>(scale(index % 7 == 0 ? 6 : 4, dpi)), energy,
+                index % 7 == 0, 3));
+        }
+    }
+    for (long column = 0; column < span; column += step) {
+        const double local = time + 8.0 - 43.0 * std::clamp(column / double(span), 0.0, 1.0);
+        if (local < 0) continue;
+        const long x = inset + column;
+        const long right = std::min(x + step, W - inset);
+        rail(seam_out, x, right, seam, 0.42 + 0.58 * std::exp(-local / 160));
+        for (int side = 0; side < 2; ++side) {
+            double first = 1000000;
+            for (const auto& landing : landings[side])
+                first = std::min(first, landing.time + std::abs(column - landing.column) * 2.6);
+            const double settle = settled ? 1.0 : std::clamp((time - first) / 108, 0.0, 1.0);
+            rail(edge_out, x, right, edge(column, side != 0), 0.92 * settle * settle * (3 - 2 * settle));
+        }
+    }
+}
 }  // namespace legacy
 
 // 新旧逐矩形比：位置、大小、颜色都要一样。
@@ -1525,6 +1813,212 @@ void test_legacy_orbit_exit() {
     }
 }
 
+std::string hex(legacy::Rgb c) {
+    char text[8];
+    std::snprintf(text, sizeof(text), "#%02X%02X%02X", c.r, c.g, c.b);
+    return text;
+}
+
+void test_legacy_reveal_cut() {
+    std::printf("legacy reveal / cut\n");
+    const legacy::Glow glow{{8, 4, 28}, {148, 104, 255}, {89, 193, 255}, {245, 115, 245}, {255, 245, 199}};
+    const legacy::Rgb neon[4]{glow.a, glow.b, legacy::mix(glow.a, glow.hot, 0.45), legacy::mix(glow.c, glow.hot, 0.40)};
+    const legacy::Rgb bloom = legacy::mix(glow.a, glow.deep, 0.62);
+    const legacy::Rgb tint{70, 85, 104};
+    const legacy::Rgb rail_halo = legacy::mix(glow.a, glow.deep, 0.55), rail_body = glow.a,
+        rail_top = legacy::mix(glow.a, glow.hot, 0.62);
+    for (const int orbit : {0, 1}) {
+        const double D = orbit ? 760 : 1100;
+        const int stars = orbit ? 40 : 64;
+        char json[1024];
+        std::snprintf(json, sizeof(json),
+            R"({"presets": [{"name": "reveal", "ms": %g, "stars": %d, "radius": 9, "orbit": %d, "seconds": %g, "flight": %g,)"
+            R"( "settle": %g, "n0": "%s", "n1": "%s", "n2": "%s", "n3": "%s", "bloom": "%s"}%s)"
+            R"( {"name": "cut", "ms": %g, "radius": 9, "halo_c": "%s", "body_c": "%s", "top_c": "%s"}]})",
+            D, stars, orbit, (D + 790) / 1000, (130 + D + 260) / 1000, (130 + 3 * D + 400) / 1000, hex(neon[0]).c_str(),
+            hex(neon[1]).c_str(), hex(neon[2]).c_str(), hex(neon[3]).c_str(), hex(bloom).c_str(), orbit ? "," : "], \"x\": [", D, hex(rail_halo).c_str(),
+            hex(rail_body).c_str(), hex(rail_top).c_str());
+        auto doc = parse_json(json);
+        CHECK(doc.ok);
+        for (const int dpi : {96, 144, 192}) {
+            const double s = dpi / 96.0;
+            const long W = 2 * (233 + 7 * (dpi / 48)) + 1, H = 2 * (61 + dpi / 24);
+            const long first_right = 141 + dpi / 3, seam = 47 + dpi / 12;
+            const long initial = first_right + legacy::scale(5, dpi);
+            for (const double t : {0.0, 0.037, 0.12, 0.29, 0.53, 0.91, 1.37, 2.9, 4.4}) {
+                Runtime runtime;
+                const auto report = runtime.load(doc.value);
+                for (const auto& line : report.lines) std::printf("  log: %s\n", line.c_str());
+                Painter painter;
+                const auto painted = painter.load(runtime, doc.value);
+                for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+                Layout layout;
+                layout.panel = {0, 0, W / s, H / s};
+                layout.first = {20 / s, 60 / s, (first_right - 20) / s, 30 / s};
+                layout.seam = {10 / s, seam / s, (W - 20) / s, 1 / s};
+                layout.glow_panel = true;
+                layout.dpi = s;
+                runtime.set_color("border", Value::rgba(tint.r / 255.0, tint.g / 255.0, tint.b / 255.0));
+                runtime.set_layout(layout);
+                runtime.dispatch({EventKind::open}, 1);
+                runtime.advance(1 + t);
+                std::uint32_t reveal_seed = 0, cut_seed = 0;
+                for (const auto& instance : runtime.instances()) {
+                    if (instance.effect->id.rfind("reveal/", 0) == 0) reveal_seed = instance.seed;
+                    if (instance.effect->id.rfind("cut/", 0) == 0) cut_seed = instance.seed;
+                }
+                const double ms = t * 1000;
+                char what[96];
+                // 沉积显现：描边 + 飞星（content 层）
+                std::vector<legacy::Flight> flights;
+                std::vector<double> arrivals;
+                legacy::star_field(stars, D, reveal_seed, flights, arrivals);
+                std::vector<legacy::Fill> fills;
+                std::vector<Light> lights;
+                legacy::particle_reveal(W, H, legacy::scale(9, dpi), dpi, tint, ms, D, false, initial, flights, arrivals,
+                    orbit == 0, neon, bloom, fills, lights);
+                Recording content;
+                painter.paint(runtime, Layer::content, content, s, 0, 0);
+                std::snprintf(what, sizeof(what), "reveal orbit %d dpi %d t %.3f", orbit, dpi, t);
+                CHECK(same_fills(fills, content.calls, what));
+                std::vector<Light> visible;
+                for (const auto& light : lights) if (light.intensity > 0) visible.push_back(light);
+                CHECK(same_lights(visible, content.lights, what));
+                // 底板显现 + 描边光晕
+                MaskFrame mask;
+                painter.mask(runtime, W, H, s, mask);
+                const bool split = orbit == 1;
+                const bool ready = split ? ms >= 420 : ms > D + 790;
+                CHECK(mask.cover == !ready);
+                CHECK(mask.edge == split);
+                double worst = 0;
+                long wx = 0, wy = 0;
+                for (long y = 0; mask.cover && y < H; ++y)
+                    for (long x = 0; x < W; ++x) {
+                        double old;
+                        if (split) {
+                            const double distance = y < seam ? (seam - y) / double(seam) : (y - seam) / double(std::max(1L, H - seam - 1));
+                            old = legacy::cut_edge(legacy::cut_opening(x / double(W - 1), ms, D), distance);
+                        } else {
+                            old = legacy::deposited(x, y, W, H, ms, D, initial, dpi, arrivals);
+                        }
+                        const double diff = std::abs(old - mask.coverage[static_cast<size_t>(y * W + x)]);
+                        if (diff > worst) { worst = diff; wx = x; wy = y; }
+                    }
+                if (worst > 1e-9) std::printf("  %s mask: worst %.3g at %ld,%ld\n", what, worst, wx, wy);
+                CHECK(worst <= 1e-9);
+                double halo_worst = 0;
+                for (long x = 0; split && x < W; ++x)
+                    halo_worst = std::max(halo_worst, std::abs(legacy::cut_edge(legacy::cut_opening(x / double(W - 1), std::min(ms, 420.0), D), 0.94)
+                        - mask.halo[static_cast<size_t>(x)]));
+                if (halo_worst > 1e-9) std::printf("  %s halo: worst %.3g\n", what, halo_worst);
+                CHECK(halo_worst <= 1e-9);
+                if (!split) continue;
+                // 裂口：接缝轨道、上下边轨、光点（glow 层）
+                std::vector<legacy::Fill> seam_fills, edge_fills;
+                std::vector<Light> cut_lights;
+                legacy::draw_cut(W, H, seam, dpi, std::min(ms, 1600.0), D, legacy::scale(9, dpi), cut_seed ^ 0xb12eau, rail_halo,
+                    rail_body, rail_top, seam_fills, edge_fills, cut_lights);
+                seam_fills.insert(seam_fills.end(), edge_fills.begin(), edge_fills.end());
+                Recording glow_calls;
+                painter.paint(runtime, Layer::glow, glow_calls, s, 0, 0);
+                std::snprintf(what, sizeof(what), "cut dpi %d t %.3f", dpi, t);
+                CHECK(same_fills(seam_fills, glow_calls.calls, what));
+                std::vector<Light> shown;
+                for (const auto& light : cut_lights) if (light.intensity > 0) shown.push_back(light);
+                CHECK(same_lights(shown, glow_calls.lights, what));
+            }
+        }
+    }
+}
+
+// 遮罩的耗时：和旧的逐像素 reveal_at 比（单线程，只打印，不判）。
+void bench_mask() {
+    auto doc = parse_json(R"({"presets": [{"name": "reveal", "ms": 900, "stars": 40}]})");
+    Runtime runtime;
+    runtime.load(doc.value);
+    Painter painter;
+    painter.load(runtime, doc.value);
+    const double s = 1.5;
+    const long W = 690, H = 260;
+    Layout layout;
+    layout.panel = {0, 0, W / s, H / s};
+    layout.first = {10, 30, 90, 20};
+    layout.glow_panel = true;
+    layout.dpi = s;
+    runtime.set_layout(layout);
+    runtime.dispatch({EventKind::open}, 1);
+    runtime.advance(1.4);
+    MaskFrame mask;
+    painter.mask(runtime, W, H, s, mask);
+    const auto begin = std::chrono::steady_clock::now();
+    for (int k = 0; k < 10; ++k) painter.mask(runtime, W, H, s, mask);
+    const double mine = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count() / 10;
+    std::vector<legacy::Flight> flights;
+    std::vector<double> arrivals;
+    legacy::star_field(40, 900, 7, flights, arrivals);
+    double sink = 0;
+    const auto old_begin = std::chrono::steady_clock::now();
+    for (int k = 0; k < 10; ++k)
+        for (long y = 0; y < H; ++y)
+            for (long x = 0; x < W; ++x) sink += legacy::deposited(x, y, W, H, 400 + k, 900, 150, 144, arrivals);
+    const double old = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - old_begin).count() / 10;
+    std::printf("bench mask %ldx%ld: engine %.2f ms, legacy %.2f ms per frame (%g)\n", W, H, mine, old, sink > 0 ? 1.0 : 0.0);
+}
+
+void test_legacy_resize_fade() {
+    std::printf("legacy resize / fade\n");
+    auto doc = parse_json(R"({"presets": ["resize", {"name": "fade", "ms": 90, "seconds": 0.09}]})");
+    for (const int dpi : {96, 120, 144, 192}) {
+        const double s = dpi / 96.0;
+        for (const long from : {420L, 700L}) {
+            const long to = 560, H = 120;
+            for (const double t : {0.03, 0.11, 0.2, 0.33, 0.41}) {
+                Runtime runtime;
+                runtime.load(doc.value);
+                Painter painter;
+                const auto painted = painter.load(runtime, doc.value);
+                for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+                Layout layout;
+                layout.panel = {0, 0, to / s, H / s};
+                layout.dpi = s;
+                runtime.set_layout(layout);
+                runtime.dispatch({EventKind::open}, 1);
+                Event resize{EventKind::resize};
+                resize.dw = (to - from) / s;
+                runtime.dispatch(resize, 2);
+                runtime.advance(2 + t);
+                std::uint32_t seed = 0;
+                for (const auto& instance : runtime.instances())
+                    if (instance.effect->id == "resize") seed = instance.seed;
+                Recording calls;
+                painter.paint(runtime, Layer::glow, calls, s, 0, 0);
+                char what[64];
+                std::snprintf(what, sizeof(what), "resize dpi %d from %ld t %.2f", dpi, from, t);
+                CHECK(same_fills(legacy::resize(from, to, H, dpi, t * 1000, seed), calls.calls, what));
+            }
+        }
+    }
+    // 淡入：旧的是 96 + elapsed·159 / 时长（整数毫秒）
+    Runtime runtime;
+    runtime.load(doc.value);
+    Painter painter;
+    painter.load(runtime, doc.value);
+    runtime.dispatch({EventKind::open}, 5);
+    bool same = true;
+    for (int ms = 0; ms <= 100 && same; ++ms) {
+        runtime.advance(5 + ms / 1000.0);
+        const double opacity = painter.window_opacity(runtime);
+        const int old = ms >= 90 ? 255 : 96 + ms * 159 / 90;
+        const int now = opacity < 0 ? 255 : static_cast<int>(std::lround(opacity * 255));
+        if (old != now) {
+            std::printf("  fade ms %d: old %d new %d\n", ms, old, now);
+            same = false;
+        }
+    }
+    CHECK(same);
+}
+
 void test_presets() {
     std::printf("presets\n");
     std::string error;
@@ -1540,6 +2034,15 @@ void test_presets() {
     for (const auto name : migrated_presets()) {
         const auto parsed = parse_json(expand_preset(name, Json{}, error));
         CHECK(parsed.ok);
+        // 每个预设都要能整段加载、编译：运行时和画家都不能报错。
+        auto doc = parse_json("{\"presets\": [{\"name\": \"" + std::string(name) + "\"}]}");
+        Runtime runtime;
+        const auto report = runtime.load(doc.value);
+        Painter painter;
+        const auto painted = painter.load(runtime, doc.value);
+        for (const auto& line : report.lines) std::printf("  %s log: %s\n", std::string(name).c_str(), line.c_str());
+        for (const auto& line : painted.lines) std::printf("  %s paint: %s\n", std::string(name).c_str(), line.c_str());
+        CHECK(report.skipped == 0 && painted.lines.empty());
     }
 
     Layout layout;
@@ -1643,7 +2146,8 @@ void fuzz(double budget_seconds) {
     const char* pieces[]{"1", "0", "2.5", "1e308", "-", "+", "*", "/", "%", "^", "**", "(", ")", ",", "?", ":", "<",
         "<=", "==", "!=", "and", "or", "not", "!", "x", "y", "tint", "glow_a", "sin(", "min(", "pick(", "mix(",
         "rand(", "noise(", "clamp(", "smoothstep(", "hsv(", "alpha(", "text(poem,", "len(event.word)", "#FF0000",
-        "#12345678", "pi", " ", ".5", "1e", "##", "@", "\xE4\xB8\xAD"};
+        "#12345678", "pi", " ", ".5", "1e", "##", "@", "\xE4\xB8\xAD", "field(", "lcg(", "abs(", "floor(", "lerp(",
+        "max(", "sqrt("};
     const Scope scope = basic_scope();
     size_t compiled = 0, total = 0;
     Value slots[4]{Value::number(1e300), Value::number(-0.0), Value::rgba(2, -1, 0.5), Value::number(3)};
@@ -1666,6 +2170,14 @@ void fuzz(double budget_seconds) {
             frame.slots = slots;
             frame.index = rng.next();
             const Value v = result.program.eval(frame);
+            // 数字快路径必须和完整求值逐位一致。
+            if (result.program.type() == Type::number) {
+                const double fast = result.program.number(frame);
+                if (!(fast == v.v[0] || (std::isnan(fast) && std::isnan(v.v[0])))) {
+                    ++failures;
+                    std::printf("  FAIL: 快路径 %.17g ≠ 完整求值 %.17g: %s\n", fast, v.v[0], source.c_str());
+                }
+            }
             for (double c : v.v) {
                 if (!std::isfinite(c)) {
                     ++failures;
@@ -1733,6 +2245,9 @@ int main(int argc, char** argv) {
     test_legacy_post();
     test_legacy_pour();
     test_legacy_orbit_exit();
+    test_legacy_resize_fade();
+    test_legacy_reveal_cut();
+    bench_mask();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

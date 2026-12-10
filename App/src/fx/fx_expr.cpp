@@ -144,7 +144,7 @@ enum Fn : std::uint16_t {
     fn_sin, fn_cos, fn_tan, fn_sqrt, fn_exp, fn_log, fn_abs, fn_floor, fn_ceil, fn_round, fn_fract,
     fn_atan2, fn_pow, fn_mod, fn_step,
     fn_min, fn_max, fn_clamp, fn_lerp, fn_smoothstep,
-    fn_noise, fn_rand, fn_lcg, fn_pick,
+    fn_noise, fn_rand, fn_lcg, fn_pick, fn_field,
     fn_mix, fn_alpha, fn_rgb, fn_hsv, fn_sample, fn_text, fn_luma, fn_channel, fn_snap,
 };
 
@@ -163,7 +163,8 @@ constexpr FnInfo functions[]{
     {"step", fn_step, 2, 2, true},
     {"min", fn_min, 2, 8, true}, {"max", fn_max, 2, 8, true}, {"clamp", fn_clamp, 3, 3, true},
     {"lerp", fn_lerp, 3, 3, true}, {"smoothstep", fn_smoothstep, 3, 3, true},
-    {"noise", fn_noise, 1, 2, true}, {"rand", fn_rand, 0, 1, false}, {"lcg", fn_lcg, 1, 1, false}, {"pick", fn_pick, 2, 17, true},
+    {"noise", fn_noise, 1, 2, true}, {"rand", fn_rand, 0, 1, false}, {"lcg", fn_lcg, 1, 2, false}, {"pick", fn_pick, 2, 17, true},
+    {"field", fn_field, 2, 2, false},
     {"mix", fn_mix, 3, 3, true}, {"alpha", fn_alpha, 2, 2, true}, {"rgb", fn_rgb, 3, 4, true},
     {"hsv", fn_hsv, 3, 4, true}, {"sample", fn_sample, 2, 2, false}, {"text", fn_text, 2, 2, true},
     {"luma", fn_luma, 1, 1, true}, {"channel", fn_channel, 2, 2, true},
@@ -242,6 +243,20 @@ Value binary(std::uint8_t op, std::uint8_t mode, const Value& a, const Value& b)
     return out;
 }
 
+// field(u, v)：和旧 reveal_at 一样，u、v 夹到 0–1，落到网格上双线性插值。没有表时是 0。
+double field_at(const Frame* frame, double u, double v) {
+    if (!frame || !frame->grid) return 0;
+    const Grid& grid = *frame->grid;
+    if (grid.cols < 1 || grid.rows < 1 || grid.values.size() != static_cast<size_t>(grid.cols * grid.rows)) return 0;
+    const double column = std::clamp(u, 0.0, 1.0) * double(grid.cols - 1);
+    const double row = std::clamp(v, 0.0, 1.0) * double(grid.rows - 1);
+    const long left = static_cast<long>(column), upper = static_cast<long>(row);
+    const long right = std::min(left + 1, grid.cols - 1), lower = std::min(upper + 1, grid.rows - 1);
+    const auto at = [&](long cx, long cy) { return grid.values[static_cast<size_t>(cy * grid.cols + cx)]; };
+    const double du = column - double(left), dv = row - double(upper);
+    return std::lerp(std::lerp(at(left, upper), at(right, upper), du), std::lerp(at(left, lower), at(right, lower), du), dv);
+}
+
 Value call(Fn fn, std::uint8_t argc, const Value* x, const Frame* frame) {
     const auto n = [&](int k) { return x[k].v[0]; };
     switch (fn) {
@@ -294,9 +309,12 @@ Value call(Fn fn, std::uint8_t argc, const Value* x, const Frame* frame) {
             a *= a;
             steps >>= 1;
         }
-        const std::uint32_t state = frame->seed * mul + add;
+        // 第二个参数是盐：和种子异或，同一个实例里取几条互不相干的序列（旧代码的 seed ^ 常数）。
+        const std::uint32_t salt = argc > 1 ? static_cast<std::uint32_t>(std::clamp(std::floor(n(1)), 0.0, 4294967295.0)) : 0u;
+        const std::uint32_t state = (frame->seed ^ salt) * mul + add;
         return Value::number(static_cast<double>(state >> 8) / 16777216.0);
     }
+    case fn_field: return Value::number(field_at(frame, n(0), n(1)));
     case fn_pick: {
         const int options = argc - 1;
         const auto chosen = static_cast<int>(safe_mod(std::floor(n(0)), options));
@@ -359,6 +377,7 @@ Program Program::constant_of(Value value, Type type) {
     program.code_.push_back({0, 0, 0});
     program.depth_ = 1;
     program.type_ = type;
+    program.numeric_ = type == Type::number;
     return program;
 }
 
@@ -366,7 +385,9 @@ Program Program::constant_of(Value value, Type type) {
 
 Value Program::eval(const Frame& frame) const {
     // 编译器保证 depth_ <= 64。
-    std::array<Value, 64> stack;
+    // 不清零（每个像素都可能求一次值，2 KB 清零比算式本身还贵）；只读写到 top 以内。
+    alignas(Value) unsigned char storage[sizeof(Value) * 64];
+    Value* stack = reinterpret_cast<Value*>(storage);
     size_t top = 0;
     for (const auto& in : code_) {
         switch (in.op) {
@@ -393,6 +414,78 @@ Value Program::eval(const Frame& frame) const {
         }
     }
     return top ? sanitize(stack[0], type_) : Value{};
+}
+
+double Program::number(const Frame& frame) const {
+    if (!numeric_) return eval(frame).num();
+    double stack[64];
+    size_t top = 0;
+    for (const auto& in : code_) {
+        switch (in.op) {
+        case op_const: stack[top++] = constants_[in.arg].v[0]; break;
+        case op_load: stack[top++] = frame.slots ? frame.slots[in.arg].v[0] : 0.0; break;
+        case op_neg: stack[top - 1] = -stack[top - 1]; break;
+        case op_not: stack[top - 1] = stack[top - 1] == 0 ? 1 : 0; break;
+        case op_select:
+            stack[top - 3] = stack[top - 3] != 0 ? stack[top - 2] : stack[top - 1];
+            top -= 2;
+            break;
+        case op_call: {
+            top -= in.mode;
+            const double* x = stack + top;
+            double r;
+            // 常用的几个函数直接算（和 call() 里的写法逐字一样）；其余的打包成 Value 交给 call()。
+            switch (in.arg) {
+            case fn_abs: r = std::abs(x[0]); break;
+            case fn_floor: r = std::floor(x[0]); break;
+            case fn_sqrt: r = x[0] > 0 ? std::sqrt(x[0]) : 0; break;
+            case fn_min: r = x[0]; for (int k = 1; k < in.mode; ++k) r = std::min(r, x[k]); break;
+            case fn_max: r = x[0]; for (int k = 1; k < in.mode; ++k) r = std::max(r, x[k]); break;
+            case fn_clamp: r = std::max(x[1], std::min(x[2], x[0])); break;
+            case fn_lerp: r = x[0] + (x[1] - x[0]) * x[2]; break;
+            case fn_field: r = field_at(&frame, x[0], x[1]); break;
+            case fn_smoothstep: {
+                const double span = x[1] - x[0];
+                const double t = span == 0 ? (x[2] >= x[1] ? 1.0 : 0.0) : std::clamp((x[2] - x[0]) / span, 0.0, 1.0);
+                r = t * t * (3 - 2 * t);
+                break;
+            }
+            default: {
+                Value args[17];
+                for (int k = 0; k < in.mode; ++k) args[k] = Value::number(x[k]);
+                r = call(static_cast<Fn>(in.arg), in.mode, args, &frame).v[0];
+                break;
+            }
+            }
+            stack[top++] = r;
+            break;
+        }
+        default: {
+            const double x = stack[top - 2], y = stack[top - 1];
+            double r = 0;
+            switch (in.op) {
+            case op_add: r = x + y; break;
+            case op_sub: r = x - y; break;
+            case op_mul: r = x * y; break;
+            case op_div: r = y == 0 ? 0 : x / y; break;
+            case op_mod: r = safe_mod(x, y); break;
+            case op_pow: r = std::pow(x, y); break;
+            case op_lt: r = x < y; break;
+            case op_le: r = x <= y; break;
+            case op_gt: r = x > y; break;
+            case op_ge: r = x >= y; break;
+            case op_eq: r = x == y; break;
+            case op_ne: r = x != y; break;
+            case op_and: r = (x != 0) && (y != 0); break;
+            case op_or: r = (x != 0) || (y != 0); break;
+            }
+            stack[top - 2] = finite(r);
+            --top;
+            break;
+        }
+        }
+    }
+    return top ? finite(stack[0]) : 0.0;
 }
 
 // ── 词法 ──────────────────────────────────────────────────────────────────
@@ -559,12 +652,19 @@ public:
         emit(root, program, depth, deepest);
         if (deepest > 64) return fail(result, "表达式嵌套太深", 0);
         program.depth_ = static_cast<std::uint16_t>(deepest);
+        program.numeric_ = all_numbers(root);
         result.ok = true;
         result.program = std::move(program);
         return result;
     }
 
 private:
+    bool all_numbers(int node) const {
+        if (nodes_[node].type != Type::number) return false;
+        for (const int kid : nodes_[node].kids)
+            if (!all_numbers(kid)) return false;
+        return true;
+    }
     CompileResult& fail(CompileResult& result, const std::string& error, size_t pos) {
         result.ok = false;
         result.error = error;

@@ -764,329 +764,11 @@ COLORREF mix(COLORREF from, COLORREF to, double progress) {
 }
 
 
-constexpr double reveal_delay = 130.0;
-constexpr double reveal_sweep = 0.66;
-constexpr double reveal_feather = 1 - reveal_sweep;
-
-unsigned fresh_seed() {
-    // 对照截图用：OPENIME_SEED=n 让星点等随机布局每次都一样，新旧实现才能逐像素比。
-    char fixed[16]{};
-    if (GetEnvironmentVariableA("OPENIME_SEED", fixed, sizeof(fixed)) > 0)
-        return static_cast<unsigned>(std::strtoul(fixed, nullptr, 10));
-    static std::atomic<unsigned> sequence{0};
-    LARGE_INTEGER counter{};
-    QueryPerformanceCounter(&counter);
-    return static_cast<unsigned>(counter.QuadPart) ^ (sequence.fetch_add(1, std::memory_order_relaxed) * 0x9e3779b9u)
-        ^ GetCurrentProcessId();
-}
-
-double random_unit(unsigned& state) {
-    state = state * 1664525u + 1013904223u;
-    return static_cast<double>(state >> 8) / 16777216.0;
-}
-
-constexpr int deposit_columns = 49;
-constexpr int deposit_rows = 17;
-
-double reveal_at(double x, double y, double time, double duration, double start, const std::vector<double>& arrivals) {
-    if (x <= start || start >= 1.0) return 1.0;
-    x = std::clamp((x - start) / (1 - start), 0.0, 1.0);
-    double arrival = reveal_delay + duration * reveal_sweep * x;
-    if (arrivals.size() == deposit_columns * deposit_rows) {
-        const double column = x * (deposit_columns - 1);
-        const double row = std::clamp(y, 0.0, 1.0) * (deposit_rows - 1);
-        const int left = static_cast<int>(column), upper = static_cast<int>(row);
-        const int right = std::min(left + 1, deposit_columns - 1), lower = std::min(upper + 1, deposit_rows - 1);
-        const auto at = [&](int cx, int cy) { return arrivals[cy * deposit_columns + cx]; };
-        const double u = column - left, v = row - upper;
-        arrival = std::lerp(std::lerp(at(left, upper), at(right, upper), u),
-            std::lerp(at(left, lower), at(right, lower), u), v);
-    }
-    const double fade_ms = std::clamp(duration * 0.34, 150.0, 390.0);
-    const double p = std::clamp((time - arrival) / fade_ms, 0.0, 1.0);
-    return p * p * (3 - 2 * p);
-}
-double cut_time(double x, double time) {
-    return time + 8.0 - 43.0 * std::clamp(x, 0.0, 1.0);
-}
-
-double spread_at(double local, double duration) {
-    const double p = std::clamp((local - 30.0) / std::clamp(duration * 0.16, 105.0, 240.0), 0.0, 1.0);
-    return p * p * (3 - 2 * p);
-}
-
-// 裂口在这一列张开了多少；还没裂到这一列返回 -1。只和列有关，逐像素合成时每列算一次就够。
-double cut_opening(double x, double time, double duration) {
-    const double local = cut_time(x, time);
-    if (local <= 22) return -1;
-    return spread_at(local, duration);
-}
-double cut_edge(double opening, double distance) {
-    if (opening < 0) return 0;
-    const double soft_edge = std::clamp((opening * 1.18 - std::clamp(distance, 0.0, 1.0)) / 0.17, 0.0, 1.0);
-    return soft_edge * soft_edge * (3 - 2 * soft_edge);
-}
-double cut_coverage(double x, double distance, double time, double duration) {
-    return cut_edge(cut_opening(x, time, duration), distance);
-}
-
-double opening_flash(double time, double duration) {
-    const double peak = 57 + std::clamp(duration * 0.16, 105.0, 240.0);
-    const double phase = (time - peak) / (time < peak ? 26 : 53);
-    return std::exp(-phase * phase);
-}
-void draw_cut(HDC dc, RECT frame, int seam, int dpi, double time, double duration, int radius,
-    unsigned seed, StarRenderer& renderer, const SkinGlow& glow) {
-    const COLORREF rail_halo = glow.custom ? mix(glow.a, glow.deep, 0.55) : RGB(129, 41, 235);
-    const COLORREF rail_body = glow.custom ? glow.a : RGB(179, 91, 255);
-    const COLORREF rail_top = glow.custom ? mix(glow.a, glow.hot, 0.62) : RGB(238, 194, 255);
-    const int inset = std::max(2, scale(2, dpi));
-    const int span = std::max(1, static_cast<int>(frame.right - frame.left - 2 * inset));
-    const int step = std::max(1, scale(2, dpi));
-    const int reach = std::max(1, radius - inset);
-    const int halo = std::max(2, scale(3, dpi));
-    // 三条轨道（接缝 + 上下边）每条三层，每 2 像素一列就是 9 次 FillRect，一帧五千多次 GDI 调用。
-    // 相邻列颜色、高度一样就并成一长条再画。各列的 x 互不重叠，只有同一列里的几层会叠；
-    // 所以只要有任何一层接不上，就把所有攒着的条按原来的先后顺序一起画掉——像素和逐列画完全一样。
-    struct Strip { RECT rect; COLORREF color; bool live; };
-    std::array<Strip, 9> strips{};
-    std::array<Strip, 9> next{};
-    const auto flush = [&] {
-        for (auto& strip : strips) {
-            if (strip.live) fill(dc, strip.rect, strip.color);
-            strip.live = false;
-        }
-    };
-    const auto commit = [&] {
-        bool joins = true;
-        for (size_t i = 0; i < strips.size() && joins; ++i) {
-            const auto& have = strips[i];
-            const auto& want = next[i];
-            if (!have.live) continue;   // 这一层之前没在攒：从这一列开始攒，不影响别的层
-            joins = want.live && want.color == have.color && want.rect.left == have.rect.right
-                && want.rect.top == have.rect.top && want.rect.bottom == have.rect.bottom;
-        }
-        if (!joins) flush();
-        for (size_t i = 0; i < strips.size(); ++i) {
-            if (!next[i].live) continue;
-            if (strips[i].live) strips[i].rect.right = next[i].rect.right;
-            else strips[i] = next[i];
-        }
-    };
-    const auto rail = [&](size_t track, int x, int right, int at, double strength) {
-        if (strength < 0.04 || right <= x) return;
-        next[track * 3] = {{x, at - halo, right, at + halo + 1}, mix(RGB(0,0,0), rail_halo, strength * 0.34), true};
-        next[track * 3 + 1] = {{x, at - 1, right, at + 2}, mix(RGB(0,0,0), rail_body, strength * 0.64), true};
-        next[track * 3 + 2] = {{x, at, right, at + 1}, mix(RGB(0,0,0), rail_top, strength), true};
-    };
-    const auto edge = [&](int column, bool lower) {
-        const int corner = std::clamp(std::max(reach - column, column - (span - reach)), 0, reach);
-        const int lift = reach - static_cast<int>(std::sqrt(reach * reach - corner * corner));
-        return lower ? frame.bottom - inset - 1 - lift : frame.top + inset + lift;
-    };
-
-    struct Landing { int column; double time; };
-    std::vector<Landing> landings[2];
-    std::vector<ParticleLight> lights;
-    const int count = std::clamp(span / std::max(1, scale(7, dpi)), 18, 64);
-    lights.reserve(static_cast<size_t>(count) * 2);
-    const double journey = std::clamp(duration * 0.19, 115.0, 255.0);
-    const bool settled = time > 70 + 115 + journey * 1.22 + 130;
-    for (int side = 0; !settled && side < 2; ++side) {
-        for (int index = 0; index < count; ++index) {
-            const double position = (index + 0.16 + 0.68 * random_unit(seed)) / count;
-            const int column = static_cast<int>(position * span);
-            const double local = cut_time(position, time);
-            const double departure = 22 + 49 * random_unit(seed);
-            const double lifespan = journey * (0.70 + 0.52 * random_unit(seed));
-            const double arrival = departure + lifespan;
-            const double age = local - departure;
-            const double shift = (random_unit(seed) - 0.5) * scale(31, dpi);
-            const double bend = (random_unit(seed) - 0.5) * scale(24, dpi);
-            landings[side].push_back({column, time - local + arrival});
-            if (age < 0 || age > lifespan + 120) continue;
-            const int goal = edge(column, side != 0);
-            const auto point = [&](double t) {
-                const double p = std::clamp(t, 0.0, 1.0);
-                const double ease = p * p * (3 - 2 * p);
-                return D2D1::Point2F(static_cast<float>(frame.left + inset + column + (1 - ease) * shift
-                        + std::sin(p * 3.14159265) * bend),
-                    static_cast<float>(std::lerp(double(seam), double(goal), ease)));
-            };
-            const double t = age / lifespan;
-            const double lifetime = std::clamp((lifespan + 120 - age) / 120, 0.0, 1.0);
-            const float energy = static_cast<float>(std::min(1.0, lifetime * (0.38 + 0.30 * std::clamp(age / 75, 0.0, 1.0)) *
-                (1 + 0.75 * opening_flash(time, duration))));
-            lights.push_back({point(t), point(t - 0.20), point(t - 0.09),
-                static_cast<float>(scale(index % 7 == 0 ? 6 : 4, dpi)), energy, index % 7 == 0, StarColor::violet});
-        }
-    }
-    for (int column = 0; column < span; column += step) {
-        const double local = cut_time(column / double(span), time);
-        if (local < 0) continue;
-        const int x = frame.left + inset + column;
-        const int right = std::min(x + step, static_cast<int>(frame.right - inset));
-        for (auto& strip : next) strip.live = false;
-        rail(0, x, right, seam, 0.42 + 0.58 * std::exp(-local / 160));
-        for (int side = 0; side < 2; ++side) {
-            double first = 1000000;
-            for (const auto& landing : landings[side])
-                first = std::min(first, landing.time + std::abs(column - landing.column) * 2.6);
-            const double settle = settled ? 1.0 : std::clamp((time - first) / 108, 0.0, 1.0);
-            rail(1 + side, x, right, edge(column, side != 0), 0.92 * settle * settle * (3 - 2 * settle));
-        }
-        commit();
-    }
-    flush();
-    renderer.draw(dc, frame, lights);
-}
-void white_spark(HDC dc, int x, int y, int dpi, double pulse, bool large) {
-    const int unit = std::max(1, scale(1, dpi));
-    const int ray = std::max(2, scale((large ? 4 : 2) + static_cast<int>(pulse * 2), dpi));
-    const int inner = std::max(unit, ray / 2);
-    const auto halo = mix(RGB(0,0,0), RGB(129,153,255), 0.54 + pulse * 0.28);
-    const auto light = mix(RGB(145,174,220), RGB(255,255,255), 0.44 + pulse * 0.56);
-    fill(dc, {x - ray, y, x + ray + 1, y + unit}, halo);
-    fill(dc, {x, y - ray, x + unit, y + ray + 1}, halo);
-    fill(dc, {x - inner, y, x + inner + 1, y + unit}, light);
-    fill(dc, {x, y - inner, x + unit, y + inner + 1}, light);
-    fill(dc, {x, y, x + unit, y + unit}, RGB(255,255,255));
-}
-constexpr double star_speed_limit = 180.0; // logical pixels per second at 96 DPI
-
-double flight_scale(double distance, double curl, double lifespan, int dpi) {
-    const double peak_per_flight = 1.5 * distance + 3.14159265 * std::abs(curl) * std::hypot(1.0, 0.48);
-    if (peak_per_flight <= 0) return 1;
-    const double budget = star_speed_limit * dpi / 96.0 * lifespan / 1000;
-    return std::min(1.0, budget / peak_per_flight);
-}
-
-StarColor sky_color(bool large, double hue) {
-    if (large || hue < 0.23) return StarColor::teal;
-    if (hue < 0.31) return StarColor::red;
-    if (hue < 0.44) return StarColor::violet;
-    return StarColor::white;
-}
-void particle_reveal(HDC dc, RECT frame, int radius, int dpi, COLORREF tint,
-    double time, double duration, bool stationary, int immediate_width,
-    const std::vector<StarFlight>& flights, const std::vector<double>& arrivals, StarRenderer& renderer,
-    bool draw_horizontal_border, const SkinGlow& glow) {
-    const int width = frame.right - frame.left;
-    const int height = frame.bottom - frame.top;
-    if (width < 4 || height < 4) return;
-    const int inset = std::max(2, scale(2, dpi));
-    const int left = frame.left + inset, right = frame.right - inset - 1;
-    const int top = frame.top + inset, bottom = frame.bottom - inset - 1;
-    const int r = std::max(0, std::min({radius - inset, (right - left) / 2, (bottom - top) / 2}));
-    const double start = std::clamp(immediate_width / double(width - 1), 0.0, 1.0);
-    const int step = std::max(1, scale(2, dpi));
-    const auto edge = [&](int x) {
-        const int distance = std::max({0, left + r - x, x - (right - r)});
-        const int lift = r - static_cast<int>(std::sqrt(std::max(0, r * r - distance * distance)));
-        return std::pair{top + lift, bottom - lift};
-    };
-    const COLORREF neon[4]{glow.custom ? glow.a : RGB(235,188,255), glow.custom ? glow.b : RGB(211,146,255),
-        glow.custom ? mix(glow.a, glow.hot, 0.45) : RGB(248,210,255),
-        glow.custom ? mix(glow.c, glow.hot, 0.40) : RGB(221,164,255)};
-    const COLORREF bloom = glow.custom ? mix(glow.a, glow.deep, 0.62) : RGB(173,64,255);
-    for (int x = left; draw_horizontal_border && x <= right; x += step) {
-        const double position = (x - frame.left) / double(width - 1);
-        const auto [up, down] = edge(x);
-        const int halo = std::max(1, scale(2, dpi));
-        for (int y : {up, down}) {
-            const double v = (y - frame.top) / double(height - 1);
-            const double amount = stationary ? 1 : reveal_at(position, v, time, duration, start, arrivals);
-            if (amount <= 0.04) continue;
-            const auto outer = mix(RGB(0,0,0), bloom, amount * 0.49);
-            const auto core = mix(RGB(0,0,0), mix(neon[(x / step) % 4], tint, 0.16), amount);
-            fill(dc, {x, y - halo, x + step, y + halo + 1}, outer);
-            fill(dc, {x, y, x + std::max(1, step - 1), y + std::max(1, step / 2)}, core);
-        }
-    }
-    for (int x : {left, right}) {
-        const auto [up, down] = edge(x);
-        const double position = (x - frame.left) / double(width - 1);
-        for (int y = up; y <= down; y += step) {
-            const double amount = stationary ? 1 : reveal_at(position, (y - frame.top) / double(height - 1),
-                time, duration, start, arrivals);
-            if (amount <= 0.04) continue;
-            fill(dc, {x - 1, y, x + 2, y + std::max(1, step - 1)},
-                mix(RGB(0,0,0), neon[(y / step) % 4], amount * 0.92));
-        }
-    }
-    if (stationary || start >= 1 || time < 0 || time > reveal_delay + duration + 260) return;
-
-    std::vector<ParticleLight> lights;
-    lights.reserve(flights.size());
-    for (const auto& star : flights) {
-        if (time < star.start || time > star.arrival + 190) continue;
-        const double lifespan = star.arrival - star.start;
-        const double travel = std::clamp((time - star.start) / lifespan, 0.0, 1.0);
-        const int anchor = std::clamp(static_cast<int>(frame.left + (start + (1 - start) * star.target_x) * (width - 1)),
-            left, right);
-        const auto [up, down] = edge(anchor);
-        const double goal_y = std::lerp(double(up), double(down), star.target_y);
-        const double origin_x = star.origin_x == -2 ? anchor + std::sin(star.phase) * scale(19, dpi)
-            : frame.left + star.origin_x * width;
-        const double origin_y = frame.top + star.origin_y * height;
-        const double bend = std::sin(star.phase) * scale(star.large ? 13 : 7, dpi);
-        const double speed_scale = flight_scale(std::hypot(origin_x - anchor, origin_y - goal_y), bend, lifespan, dpi);
-        const double from_x = std::lerp(double(anchor), origin_x, speed_scale);
-        const double from_y = std::lerp(goal_y, origin_y, speed_scale);
-        const auto point = [&](double t) {
-            t = std::clamp(t, 0.0, 1.0);
-            const double ease = t * t * (3 - 2 * t);
-            const double curl = std::sin(t * 3.14159265) * bend * speed_scale;
-            return D2D1::Point2F(static_cast<float>(std::lerp(from_x, double(anchor), ease) + curl),
-                static_cast<float>(std::lerp(from_y, goal_y, ease) - curl * 0.48));
-        };
-        const auto head = point(travel);
-        const double twinkle = 0.5 + 0.5 * std::sin(time / 105 + star.phase);
-        const double afterglow = std::clamp(1 - (time - star.arrival) / 190, 0.0, 1.0);
-        const bool leading = star.large;
-        const double expansion = std::clamp((time - star.arrival) / 190, 0.0, 1.0);
-        const float light_radius = static_cast<float>(scale(leading ? 7 : 3, dpi) *
-            (0.86 + 0.13 * twinkle + 0.42 * expansion));
-        const float intensity = static_cast<float>(std::min(1.0, (leading ? 0.47 + 0.12 * twinkle : 0.18 + 0.11 * twinkle) * afterglow *
-            (draw_horizontal_border ? 1 : 1 + 1.05 * opening_flash(time, duration))));
-        lights.push_back({head, point(travel - 58 / lifespan), point(travel - 27 / lifespan), light_radius, intensity, leading, sky_color(leading, star.phase / 6.283185307)});
-    }
-    if (renderer.draw(dc, frame, lights)) return;
-    for (const auto& star : lights) {
-        if (star.head.x < frame.left || star.head.x >= frame.right ||
-            star.head.y < frame.top || star.head.y >= frame.bottom) continue;
-        white_spark(dc, static_cast<int>(star.head.x), static_cast<int>(star.head.y), dpi, star.intensity, star.leading);
-    }
-}
 constexpr double resize_duration = 420.0;
 constexpr ULONGLONG sonar_echo_ms = 220;
 constexpr ULONGLONG sonar_hold_ms = 72;
 constexpr int sonar_echo_delay_ms = 42;
 
-void resize_stars(HDC dc, int from, int to, int height, int dpi, double time, unsigned seed) {
-    if (time >= resize_duration || !height || from == to) return;
-    const double progress = time / resize_duration;
-    const double ease = progress * progress * (3 - 2 * progress);
-    const double focus = to > from ? to : from;
-    unsigned random = seed;
-    const auto unit = [&] {
-        random = random * 1664525u + 1013904223u;
-        return static_cast<double>(random >> 8) / 16777216.0;
-    };
-    for (int i = 0; i < 30; ++i) {
-        const double position = unit();
-        const double flight = unit();
-        const double phase = unit();
-        if (phase < progress * 0.63) continue;
-        const double spread = to > from ? 1 - ease : ease;
-        const double angle = flight * 6.283;
-        const double scatter = scale(22, dpi) * spread * (0.38 + 0.62 * phase);
-        const int x = static_cast<int>(std::lround(focus + std::cos(angle) * scatter));
-        const int y = static_cast<int>(position * (height - 8) + std::sin(angle) * scatter) + 4;
-        const double flash = 0.48 + 0.52 * std::sin(time / 95 + phase * 6.283);
-        white_spark(dc, x, y, dpi, std::clamp(flash, 0.0, 1.0), i % 12 == 0);
-    }
-}
 void ring(HDC dc, RECT box, int radius, int width, COLORREF color) {
     if (box.right - box.left < 4 || box.bottom - box.top < 4) return;
     HRGN outer = CreateRoundRectRgn(box.left, box.top, box.right + 1, box.bottom + 1, radius, radius);
@@ -1385,6 +1067,7 @@ struct FxHost {
     bool active = false;
     double last_event = 0;              // 秒；OPENIME_FX_AT 定格用
     double freeze = -1;                 // OPENIME_FX_AT
+    openime::fx::MaskFrame mask;        // present() 每帧问一次：底板显现、描边光晕
     // present() 把底板（线程池）和光层（本线程）同时画：两边的 fx_paint 都要改 Runtime 的槽位，
     // 所以所有碰 Runtime / Painter 的地方都串行。每层的积木很少，锁的时间很短。
     std::mutex lock;
@@ -1444,7 +1127,7 @@ void CandidatePopup::load_fx() {
             host->presets.push_back("stars");
         }
         if (skin_.border_reveal_ms && !skin_.amount("stars", skin_.sparkles)) {
-            // 描边显形（有星点的皮肤走发光面板，描边由 particle_reveal 画，阶段 E 迁移）。
+            // 描边显形（有星点的皮肤走发光面板，描边由 reveal 预设画）。
             std::vector<std::pair<std::string, Json>> args{{"name", Json::make_string("border")},
                 {"radius", Json::make_number(skin_.radius)}, {"seconds", Json::make_number(skin_.border_reveal_ms / 1000.0)}};
             if (skin_.glow.custom) {
@@ -1455,6 +1138,39 @@ void CandidatePopup::load_fx() {
             }
             legacy.push_back(Json::make_object(std::move(args)));
             host->presets.push_back("border");
+        }
+        const bool glow_panel = skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles);
+        if (glow_panel) {
+            legacy.push_back(Json::make_string("resize"));   // 发光面板变宽时的星屑
+            host->presets.push_back("resize");
+        } else if (skin_.fade_ms && !scene_skin()) {
+            legacy.push_back(Json::make_object({{"name", Json::make_string("fade")},
+                {"ms", Json::make_number(skin_.fade_ms)}, {"seconds", Json::make_number(skin_.fade_ms / 1000.0)}}));
+            host->presets.push_back("fade");
+        }
+        if (glow_panel) {
+            // 发光面板的沉积显现（+ 环绕皮肤的裂口）：颜色按旧代码的规则先算好（没写 glow_* 的老皮肤用原来的紫）。
+            const auto& glow = skin_.glow;
+            const double ms = skin_.border_reveal_ms;
+            const int orbit = skin_.on("orbit") ? 1 : 0;
+            legacy.push_back(Json::make_object({{"name", Json::make_string("reveal")}, {"ms", Json::make_number(ms)},
+                {"stars", Json::make_number(skin_.amount("stars", skin_.sparkles))},
+                {"radius", Json::make_number(skin_.radius)}, {"orbit", Json::make_number(orbit)},
+                {"seconds", Json::make_number((ms + 790) / 1000)}, {"flight", Json::make_number((130 + ms + 260) / 1000)},
+                {"settle", Json::make_number((130 + 3 * ms + 400) / 1000)},
+                {"n0", hex(glow.custom ? glow.a : RGB(235, 188, 255))}, {"n1", hex(glow.custom ? glow.b : RGB(211, 146, 255))},
+                {"n2", hex(glow.custom ? mix(glow.a, glow.hot, 0.45) : RGB(248, 210, 255))},
+                {"n3", hex(glow.custom ? mix(glow.c, glow.hot, 0.40) : RGB(221, 164, 255))},
+                {"bloom", hex(glow.custom ? mix(glow.a, glow.deep, 0.62) : RGB(173, 64, 255))}}));
+            host->presets.push_back("reveal");
+            if (orbit) {
+                legacy.push_back(Json::make_object({{"name", Json::make_string("cut")}, {"ms", Json::make_number(ms)},
+                    {"radius", Json::make_number(skin_.radius)},
+                    {"halo_c", hex(glow.custom ? mix(glow.a, glow.deep, 0.55) : RGB(129, 41, 235))},
+                    {"body_c", hex(glow.custom ? glow.a : RGB(179, 91, 255))},
+                    {"top_c", hex(glow.custom ? mix(glow.a, glow.hot, 0.62) : RGB(238, 194, 255))}}));
+                host->presets.push_back("cut");
+            }
         }
         if (skin_.on("orbit") && skin_.border_reveal_ms) {
             // 星轨画在发光面板的光层上（没有星点就没有发光面板，也就没有星轨）；关闭飞散跟着星轨。
@@ -1511,6 +1227,13 @@ CandidatePopup::Decoding CandidatePopup::fx_text(size_t index, const std::wstrin
     return out;
 }
 
+double CandidatePopup::fx_window_opacity(ULONGLONG now) const {
+    if (!fx_ || !fx_->active || high_contrast()) return -1;
+    const std::lock_guard<std::mutex> guard(fx_->lock);
+    fx_->runtime.advance(fx_clock(*fx_, now));
+    return fx_->painter.window_opacity(fx_->runtime);
+}
+
 double CandidatePopup::fx_close_ms() const {
     // 关闭时要播多久：on: close 的积木里最长的那个（delay + duration）。
     if (!fx_ || !fx_->active || high_contrast()) return 0;
@@ -1539,6 +1262,7 @@ void CandidatePopup::fx_event(int kind, double a, double b) {
     case openime::fx::EventKind::hover:
     case openime::fx::EventKind::unhover:
     case openime::fx::EventKind::commit: event.index = a; event.word_len = b; break;
+    case openime::fx::EventKind::resize: event.dw = a; event.dh = b; break;
     default: break;
     }
     {
@@ -1599,6 +1323,7 @@ void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) cons
     layout.count = static_cast<double>(candidates_.size());
     layout.page = static_cast<double>(page_);
     layout.focus = static_cast<double>(focus_);
+    layout.first = rect(candidates_.empty() ? code_bounds_ : candidates_.front().bounds);
     if (!candidates_.empty()) {
         RECT row = candidates_.front().bounds;
         for (const auto& choice : candidates_) UnionRect(&row, &row, &choice.bounds);
@@ -2028,8 +1753,6 @@ void CandidatePopup::hide(bool animate) {
     dpi_ = 0;
     original_foreground_ = nullptr;
     border_start_ = 0;
-    flights_.clear();
-    arrivals_.clear();
     effects_enabled_ = false;
     layout_width_ = layout_height_ = resize_from_ = effect_margin_ = 0;
     effect_space_ = {};
@@ -2069,7 +1792,16 @@ void CandidatePopup::start_resize_echo() {
     echo.layout_width_ = layout_width_;
     echo.layout_height_ = layout_height_;
     echo.effect_margin_ = effect_margin_;
-    echo.star_seed_ = fresh_seed();
+    // 回声窗口只播关闭飞散：装上同一套效果积木，打开再立刻关闭，on: close 的积木就开始播。
+    echo.skin_ = skin_;
+    echo.effects_enabled_ = true;
+    echo.load_fx();
+    if (echo.fx_ && echo.fx_->active) {
+        const std::lock_guard<std::mutex> guard(echo.fx_->lock);
+        const double now = fx_seconds(frame_clock());
+        echo.fx_->runtime.dispatch({openime::fx::EventKind::open}, now);
+        echo.fx_->runtime.dispatch({openime::fx::EventKind::close}, now);
+    }
     echo.exit_started_ = frame_clock();
     if (!pacer().start(echo.window_, 4, kMidFrameMs) || !echo.present()) {
         echo.hide();
@@ -2271,9 +2003,10 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (opening) {
         original_foreground_ = dismiss_ ? GetForegroundWindow() : nullptr;
         if (original_foreground_) SetTimer(window_, 3, 50, nullptr);
-        if (!(skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)) && !scene_skin()) start_fade();
     }
-    update_effects(opening, code_changed);
+    update_effects(opening);
+    // 淡入要在打开事件之后问效果引擎（发光面板和场景皮肤用逐像素透明度，不走整窗淡入）。
+    if (opening && !(skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)) && !scene_skin()) start_fade();
     if (code_changed) {
         const bool shorter = code.size() < fx_code_length_;
         const double letters = std::abs(double(code.size()) - double(fx_code_length_));
@@ -2297,13 +2030,19 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     const bool candidate_row_disappeared = had_candidates && candidates_.empty() && height < layout_height_;
     if (!opening && effects_enabled_ && particle_panel && skin_.on("orbit") && candidate_row_disappeared)
         start_resize_echo();
+    // 面板变宽 / 变窄：交给效果引擎（变宽星屑……）。宽度回声窗口在播的时候不撒，免得两层叠在一起。
+    if (!opening && layout_width_ && (layout_width_ != width || layout_height_ != height)
+        && (!resize_echo_ || !resize_echo_->window_)) {
+        const double px = dpi / 96.0;
+        fx_event(static_cast<int>(openime::fx::EventKind::resize), (width - layout_width_) / px,
+            (height - layout_height_) / px);
+    }
     if (!opening && effects_enabled_ && particle_panel && layout_width_ && layout_width_ != width) {
         const auto now = frame_clock();
         const double previous = resize_started_ ? std::clamp(double(now - resize_started_) / resize_duration, 0.0, 1.0) : 1.0;
         const double ease = previous * previous * (3 - 2 * previous);
         effect_right_from_ = std::lerp(effect_right_from_, double(layout_width_), ease);
         resize_from_ = layout_width_;
-        resize_seed_ = fresh_seed();
         resize_started_ = frame_clock();
         pacer().start(window_, 2, kSlowFrameMs);
     }
@@ -2397,98 +2136,23 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
 }
 
 void CandidatePopup::start_fade() {
-    BOOL enabled = TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
-    if (allow_effects_ && skin_.fade_ms && enabled && !high_contrast()) {
-        if (pacer().start(window_, 1, kFadeFrameMs)) {
-            fade_start_ = frame_clock();
-            SetLayeredWindowAttributes(window_, 0, 96, LWA_ALPHA);
-            return;
-        }
+    // 窗口淡入由效果引擎的 window 积木给出（fade 预设）；没有就直接不透明。
+    const double opacity = fx_window_opacity(frame_clock());
+    if (opacity >= 0 && pacer().start(window_, 1, kFadeFrameMs)) {
+        SetLayeredWindowAttributes(window_, 0, static_cast<BYTE>(std::lround(opacity * 255)), LWA_ALPHA);
+        return;
     }
     SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA);
 }
-void CandidatePopup::update_effects(bool opening, bool changed) {
+void CandidatePopup::update_effects(bool opening) {
     if (opening) {
         BOOL enabled = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
         effects_enabled_ = allow_effects_ && enabled && !high_contrast();
-        star_seed_ = fresh_seed();
         fx_event(static_cast<int>(openime::fx::EventKind::open));
-        if (skin_.border_reveal_ms && effects_enabled_) {
-            border_start_ = frame_clock();
-            if (skin_.amount("stars", skin_.sparkles)) make_star_field();
-        }
+        if (skin_.border_reveal_ms && effects_enabled_) border_start_ = frame_clock();
     }
     if (effects_enabled_ && opening && border_start_) pacer().start(window_, 2, kSlowFrameMs);
-}
-void CandidatePopup::make_star_field() {
-    unsigned random = star_seed_;
-    const double duration = skin_.border_reveal_ms;
-    constexpr int columns = 17;
-    const int per_column = std::max(3, skin_.amount("stars", skin_.sparkles) * 2 / columns);
-    arrivals_.clear();
-    flights_.clear();
-
-    flights_.reserve(columns * per_column);
-    for (int column = 0; column < columns; ++column) {
-        const double lane = column / double(columns - 1);
-        const double jitter = (random_unit(random) - 0.5) * duration * 0.055;
-        const double nominal = 22 + duration * reveal_sweep * lane + jitter;
-        for (int index = 0; index < per_column; ++index) {
-            StarFlight star{};
-            const int side = (index + static_cast<int>(random_unit(random) * 4)) % 4;
-            const double offset = random_unit(random);
-            const double distance = 0.025 + random_unit(random) * 0.12;
-            star.origin_x = side == 0 ? -distance : side == 1 ? 1 + distance : offset;
-            star.origin_y = side == 2 ? -distance : side == 3 ? 1 + distance : offset;
-            star.target_x = std::clamp(lane + (random_unit(random) - 0.5) * 0.045, 0.0, 1.0);
-            star.target_y = index % 4 == 0 ? 0 : index % 4 == 1 ? 1 : 0.08 + random_unit(random) * 0.84;
-            if (index % 4 == 0 || index % 4 == 1) {
-                star.origin_x = -2; // Place these flights above or below their own landing column.
-                star.origin_y = index % 4 == 0 ? -distance : 1 + distance;
-            }
-            star.arrival = std::max(34.0, nominal + duration * (0.015 + 0.095 * random_unit(random)));
-            star.start = std::max(0.0, star.arrival - 145 - duration * (0.08 + 0.18 * random_unit(random)));
-            star.phase = random_unit(random) * 6.283;
-            star.large = random_unit(random) < 0.10;
-            flights_.push_back(star);
-        }
-
-    }
-    // Growth reaches each point from the nearest arriving stars, not from a shared column clock.
-    arrivals_.reserve(deposit_columns * deposit_rows);
-    for (int row = 0; row < deposit_rows; ++row) {
-        const double y = row / double(deposit_rows - 1);
-        for (int column = 0; column < deposit_columns; ++column) {
-            const double x = column / double(deposit_columns - 1);
-            double first_touch = reveal_delay + 3 * duration;
-            for (const auto& star : flights_) {
-                const double dx = (x - star.target_x) * 4.1;
-                const double dy = (y - star.target_y) * 0.94;
-                const double growth = std::hypot(dx, dy) * (190 + 0.31 * duration);
-                first_touch = std::min(first_touch, star.arrival + growth);
-            }
-            arrivals_.push_back(first_touch);
-        }
-    }
-    // Smooth the arrival field so overlapping deposits read as one soft front.
-    constexpr int weights[]{1, 4, 6, 4, 1};
-    std::vector<double> filtered(arrivals_.size());
-    for (int pass = 0; pass < 4; ++pass) {
-        for (int y = 0; y < deposit_rows; ++y) {
-            for (int x = 0; x < deposit_columns; ++x) {
-                double sum = 0;
-                for (int offset = -2; offset <= 2; ++offset) {
-                    const int px = std::clamp(x + (pass % 2 == 0 ? offset : 0), 0, deposit_columns - 1);
-                    const int py = std::clamp(y + (pass % 2 != 0 ? offset : 0), 0, deposit_rows - 1);
-                    sum += arrivals_[py * deposit_columns + px] * weights[offset + 2];
-                }
-                filtered[y * deposit_columns + x] = sum / 16;
-            }
-        }
-        arrivals_.swap(filtered);
-    }
 }
 namespace {
 // Soundings are stored in chart coordinates so resizing preserves the same trench.
@@ -2665,14 +2329,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         }
     }
     } else InflateRect(&bounds, -1, -1);
-    if (reveal && foreground) {
-        if (glow) {
-            const double time = border_start_ ? double(now - border_start_) : 0;
-            particle_reveal(dc, frame, scale(skin_.radius, dpi_), dpi_, colors.border,
-                time, skin_.border_reveal_ms, !effects_enabled_ || !border_start_, reveal_start(), flights_, arrivals_,
-                star_renderer_, !skin_.on("orbit") || !effects_enabled_, skin_.glow);
-        }
-    }
     if (foreground) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::content), now);
     const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
     if (skin_.on("sonar") && decorative && background) paint_sonar(dc, bounds, now);
@@ -2701,12 +2357,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     if (background && !candidates_.empty() && !split) {
         const int rule_y = code_bounds_.bottom + scale(skin_.gap, dpi_);
         fill(dc, {scale(skin_.padding, dpi_), rule_y, bounds.right + 1 - scale(skin_.padding, dpi_), rule_y + 1}, colors.border);
-    }
-    if (glow && split) {
-        const int seam = std::clamp(static_cast<int>(code_bounds_.bottom) + scale(skin_.gap, dpi_),
-            1, static_cast<int>(frame.bottom - 2));
-        draw_cut(dc, frame, seam, dpi_, double(now - border_start_), skin_.border_reveal_ms,
-            scale(skin_.radius, dpi_), star_seed_ ^ 0xb12eaul, star_renderer_, skin_.glow);
     }
     if (glow || pass == 0) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::glow), now);
     const int inset = scale(6, dpi_);
@@ -2830,10 +2480,6 @@ void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
     }
 }
 
-int CandidatePopup::reveal_start() const {
-    const LONG first = candidates_.empty() ? code_bounds_.right : candidates_.front().bounds.right;
-    return static_cast<int>(first) + scale(5, dpi_);
-}
 namespace {
 double border_halo(int x, int y, int width, int height, int radius, int reach) {
     const int dx = std::max(radius - x, x - (width - 1 - radius));
@@ -3023,6 +2669,16 @@ bool CandidatePopup::FrameSurface::ensure(int w, int h) {
     height = h;
     return true;
 }
+const openime::fx::MaskFrame* CandidatePopup::fx_mask(ULONGLONG now, int width, int height) const {
+    // mask 积木（发光面板的沉积显现、星轨的裂口）：底板每个像素显现了多少、每列描边外的光晕。
+    if (!fx_ || !fx_->active || high_contrast()) return nullptr;
+    const std::lock_guard<std::mutex> guard(fx_->lock);
+    fx_->runtime.advance(fx_clock(*fx_, now));
+    fx_->painter.mask(fx_->runtime, width, height, dpi_ ? dpi_ / 96.0 : 1.0, fx_->mask,
+        [](int rows, const std::function<void(int, int)>& body) { parallel_for(rows, parallel_lanes(), body); });
+    return &fx_->mask;
+}
+
 bool CandidatePopup::present(const RECT* frame) {
     RECT screen{};
     if (frame) screen = *frame;
@@ -3033,12 +2689,9 @@ bool CandidatePopup::present(const RECT* frame) {
     auto& ink = ink_frame_;
     if (!base.ensure(w, h) || !ink.ensure(w, h)) return false;
     std::fill_n(ink.pixels, static_cast<size_t>(w) * h, DWORD{});
-    const bool full = !effects_enabled_ || !border_start_;
-    const bool split = skin_.on("orbit") && !full;
     const double panel_opacity = high_contrast() ? 1.0
         : (skin_.opacity >= 0 ? skin_.opacity / 100.0 : (skin_.on("orbit") ? 0.91 : 0.68));
     const auto frame_time = frame_clock();
-    const double time = border_start_ ? double(frame_time - border_start_) : 0;
     const int left = margin_left_, top = margin_top_;
     const int panel_height = h - top - margin_bottom_;
     const int panel_ceiling = w - left - margin_right_;
@@ -3073,8 +2726,6 @@ bool CandidatePopup::present(const RECT* frame) {
         if (gpu) star_renderer_.record(&star_batches_, gpu_stars_.get());
         paint(ink.dc, panel, 2, frame_time);
         star_renderer_.record(nullptr);
-        if (resize_time < resize_duration && (!resize_echo_ || !resize_echo_->window_))
-            resize_stars(ink.dc, resize_from_, panel.right, panel_height, dpi_, resize_time, resize_seed_);
         GdiFlush();
     });
     if (gpu) {
@@ -3106,10 +2757,7 @@ bool CandidatePopup::present(const RECT* frame) {
         }
     }
     const int panel_width = static_cast<int>(panel.right);
-    const double width_span = std::max(1, panel_width - 1);
-    const double start = std::clamp(reveal_start() / width_span, 0.0, 1.0);
     const int radius = std::min({scale(skin_.radius, dpi_), panel_width / 2, panel_height / 2});
-    const int seam = std::clamp(static_cast<int>(code_bounds_.bottom) + scale(skin_.gap, dpi_), 1, std::max(1, panel_height - 2));
     if (left || top || margin_right_ || margin_bottom_) {
         const int shadow_radius = std::clamp(scale(3, dpi_), 2, 5);
         const int inset = radius + shadow_radius + 1;
@@ -3118,16 +2766,16 @@ bool CandidatePopup::present(const RECT* frame) {
         scatter_particle_shadow(ink.pixels, w, h, interior, shadow_radius, shadow_buffer_);
     }
     const int halo_reach = std::max(1, scale(13, dpi_));
-    const bool background_ready = full || time >= (split ? 420 : skin_.border_reveal_ms + 790);
-    const int initial_width = reveal_start();
-    const double early_reach = scale(15, dpi_) + std::min(1.0, time / 140.0) * scale(11, dpi_);
+    // 底板显现、描边光晕都交给效果引擎（mask 积木）；没有在播的遮罩时底板直接铺满、没有光晕。
+    const auto* mask = fx_mask(frame_time, panel_width, panel_height);
+    const bool background_ready = !mask || !mask->cover;
+    const bool edge_halo = mask && mask->edge && !mask->halo.empty();
     // 每列不变的量先算好，再按行扫：像素在内存里是按行排的，按列扫每一步都跨一整行，缓存全废。
     column_scratch_.resize(static_cast<size_t>(w));
     for (int col = 0; col < w; ++col) {
         const int x = col - left;
         auto& column = column_scratch_[static_cast<size_t>(col)];
-        column.cut_opening = split ? cut_opening(x / width_span, time, skin_.border_reveal_ms) : -1;
-        column.border_ready = split ? cut_edge(column.cut_opening, 0.94) : 0;
+        column.border_ready = edge_halo ? mask->halo[static_cast<size_t>(std::clamp(x, 0, panel_width - 1))] : 0;
         column.hit_top = column.hit_bottom = 0;
         if (handler_) {
             for (const auto& choice : candidates_) {
@@ -3179,17 +2827,8 @@ bool CandidatePopup::present(const RECT* frame) {
             if (inside && background_ready && resize_opacity == 1.0) {
                 beneath = settled[alpha];
             } else if (inside) {
-                double deposited = background_ready || split ? 1 : reveal_at(x / width_span, y / double(std::max(1, panel_height - 1)),
-                    time, skin_.border_reveal_ms, start, arrivals_);
-                if (split && !background_ready) {
-                    const double distance = y < seam ? (seam - y) / double(seam)
-                        : (y - seam) / double(std::max(1, panel_height - seam - 1));
-                    deposited = cut_edge(column.cut_opening, distance);
-                } else if (!background_ready && x > initial_width) {
-
-                    const double soft_join = std::max(0.0, 1.0 - (x - initial_width) / early_reach);
-                    deposited = std::max(deposited, soft_join * soft_join);
-                }
+                const double deposited = background_ready ? 1
+                    : mask->coverage[static_cast<size_t>(y) * static_cast<size_t>(panel_width) + static_cast<size_t>(x)];
                 // solid 版面：铺满之后内部就是一块实心的板。这一条很关键——默认管线的
                 // 不透明度等于像素亮度，深色的字在亮底上会被当成"透明"而糊掉。实心版面
                 // 直接把内部 alpha 拉满、颜色照画稿原样输出，纸上才印得出真正的黑字。
@@ -3459,9 +3098,8 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             return 0;
         }
         if (wparam == 1) {
-            const auto elapsed = frame_clock() - self->fade_start_;
-            const auto duration = static_cast<ULONGLONG>(self->skin_.fade_ms);
-            const BYTE alpha = elapsed >= duration ? 255 : static_cast<BYTE>(96 + elapsed * 159 / duration);
+            const double opacity = self->fx_window_opacity(frame_clock());
+            const BYTE alpha = opacity < 0 ? 255 : static_cast<BYTE>(std::lround(opacity * 255));
             SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
             if (alpha == 255) pacer().stop(window, 1);
             return 0;

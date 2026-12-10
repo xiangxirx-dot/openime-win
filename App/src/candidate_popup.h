@@ -11,11 +11,6 @@
 #include <string>
 #include <vector>
 
-struct StarFlight {
-    double origin_x, origin_y, target_x, target_y;
-    double start, arrival, phase;
-    bool large;
-};
 enum class StarColor { white, teal, red, violet };
 
 struct ParticleLight {
@@ -28,6 +23,7 @@ struct ParticleLight {
 class GpuStars;
 // 皮肤效果运行时（App/src/fx）在候选框里的宿主状态，定义在 candidate_popup.cpp。
 struct FxHost;
+namespace openime::fx { struct MaskFrame; }
 class StarRenderer {
 public:
     // 一套星光画笔（渐变 + 线条 + 四种色调）。画笔属于创建它的渲染目标或设备，
@@ -139,7 +135,7 @@ private:
     };
     FrameSurface base_frame_, ink_frame_;
     std::vector<unsigned char> shadow_buffer_;
-    struct ColumnScratch { double border_ready, resize_opacity, cut_opening; int rounding, hit_top, hit_bottom; };
+    struct ColumnScratch { double border_ready, resize_opacity; int rounding, hit_top, hit_bottom; };
     std::vector<ColumnScratch> column_scratch_;
     struct Candidate {
         std::wstring word;
@@ -161,7 +157,7 @@ private:
     PopupScene& scene();
     void start_fade();
     void start_resize_echo();
-    void update_effects(bool opening, bool changed);
+    void update_effects(bool opening);
     // 效果积木（App/src/fx）：转发事件、按层绘制、让计时器在有动画时跑。
     void load_fx();
     void fx_event(int kind, double a = 0, double b = 0);
@@ -176,8 +172,8 @@ private:
     Decoding fx_text(size_t index, const std::wstring& word, COLORREF& color) const;
     bool fx_idle(ULONGLONG now) const;
     double fx_close_ms() const;
-    int reveal_start() const;
-    void make_star_field();
+    double fx_window_opacity(ULONGLONG now) const;
+    const openime::fx::MaskFrame* fx_mask(ULONGLONG now, int width, int height) const;
     size_t hit_test(POINT point) const;
     void set_hover(size_t index);
     int arrow_at(POINT point) const;       // 点在哪只翻页箭头上：-1 / +1，0 = 不在
@@ -205,7 +201,6 @@ private:
     HBITMAP image_{};
     SIZE image_size_{};
     RECT image_bounds_{};
-    ULONGLONG fade_start_{};
     ULONGLONG border_start_{};
     ULONGLONG sonar_scan_start_{}, sonar_scan_until_{}, sonar_echo_start_{};
     size_t sonar_code_length_{};
@@ -245,10 +240,6 @@ private:
     int resize_from_{};
     double effect_right_from_{};
     ULONGLONG resize_started_{};
-    unsigned star_seed_{};
-    unsigned resize_seed_{};
-    std::vector<StarFlight> flights_;
-    std::vector<double> arrivals_;
     int dpi_{};
     RECT code_bounds_{};
     size_t first_index_{};

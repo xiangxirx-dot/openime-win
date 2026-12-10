@@ -97,8 +97,16 @@ struct PixelView {
     long stride = 0;                 // 每行多少个像素
     long left = 0, top = 0, width = 0, height = 0;
 };
-// 按行并行：宿主把 [0, rows) 分给线程，每段调 body(first, end)。不给就在本线程顺序做。
+// 并行：宿主把 [0, count) 分给线程，每段调 body(first, end)（filter 按行分，mask 按列分）。不给就在本线程顺序做。
 using RowRunner = std::function<void(int rows, const std::function<void(int, int)>& body)>;
+
+// mask 积木（§9.3 显现遮罩）每帧的结果，面板像素坐标。
+struct MaskFrame {
+    bool cover = false;              // coverage 有效：有还没铺满的遮罩（否则底板处处是 1）
+    bool edge = false;               // halo 有效
+    std::vector<double> coverage;    // width × height，按行存：面板内每个像素底板显现了多少（0–1）
+    std::vector<double> halo;        // width：每一列描边向外的光晕强度（0–1；面板外的列取最近的边）
+};
 
 struct PaintReport {
     std::vector<std::string> lines;
@@ -116,8 +124,12 @@ public:
     // text_fx：第 candidate 个候选（共 count 个，词长 glyphs 字）现在该怎么显示。focused / hovered 是宿主的下标
     // （没有时传 -1）。多个 text_fx 同时作用时后面的覆盖前面的。
     TextFx text_fx(Runtime& runtime, size_t candidate, size_t count, size_t glyphs, size_t focused, size_t hovered);
+    // window 积木：整个窗口的不透明度（0–1，淡入这类）。没有在播的 window 积木返回 -1。
+    double window_opacity(Runtime& runtime);
     // post 层的 filter：两张图层合成完以后，在整帧像素上按积木顺序跑一遍。
     void filter(Runtime& runtime, const PixelView& view, double px_per_pt, const RowRunner& rows = {});
+    // mask 积木：面板（width × height 像素）底板的显现程度和描边光晕。几个遮罩一起作用时显现相乘、光晕取最大。
+    void mask(Runtime& runtime, long width, long height, double px_per_pt, MaskFrame& out, const RowRunner& rows = {});
     // 当前帧画了多少粒子（性能统计 / 测试用）。
     size_t particles_drawn() const { return particles_drawn_; }
 
@@ -151,6 +163,13 @@ public:
         // particles 的 dot: light
         Field tail_x, tail_y, mid_x, mid_y, leading, tone;
         Field front, weight, limit, decay, base_alpha, gain, lip, lip_alpha, cap, gamma, cool, hot;
+        // field：count 个种子（x / y 在 0–1、t 是到达时间），格点的值 = min(cap, min(t + 距离 · speed))，
+        // 距离 = hypot((格点 x − 种子 x) · scale_x, (格点 y − 种子 y) · scale_y)，最后做 blur 遍平滑。
+        Field grid_cols, grid_rows, seed_t, scale_x, scale_y, blur;
+        // mask：lets 是每列的局部量（u、x），row_lets 是每行的（v、y），cover 逐像素，halo 逐列。
+        std::vector<std::pair<std::uint16_t, Program>> row_lets;
+        Field cover, ready, halo;
+        std::uint16_t v = 0;
         std::uint16_t row = 0;
         // particles 的 along：沿锚点矩形（内缩 inset、圆角半径 corner）的路径，s 是弧长（点）。
         std::string along;
@@ -174,6 +193,17 @@ public:
     };
 
 private:
+    // field 积木算好的表：同一个实例、同样的输入（格数、种子数、面板大小）只算一次。
+    struct GridCache {
+        size_t effect = 0;
+        std::uint32_t seed = 0, trigger = 0;
+        double key[6]{};
+        bool used = false;
+        Grid grid;
+    };
+    void prepare_fields(Runtime& runtime);
+    const Grid* grid_for(const Runtime& runtime, const Effect& effect) const;
+    std::vector<GridCache> grids_;
     std::vector<Plan> plans_;          // 与 runtime.effects() 一一对应
     std::vector<Value> slots_;
     size_t particles_drawn_ = 0;

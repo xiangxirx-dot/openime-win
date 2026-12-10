@@ -56,12 +56,19 @@ private:
     std::uint16_t slots_ = 0;
 };
 
+// field 积木算出的到达时间表（cols × rows，按行存）；表达式里 field(u, v) 双线性取值。
+struct Grid {
+    long cols = 0, rows = 0;
+    std::vector<double> values;
+};
+
 // 求值时的上下文。
 struct Frame {
     const Value* slots = nullptr;       // 长度至少 Scope::slot_count()
     std::uint32_t seed = 0;             // 积木种子（open 时重取）
     std::uint32_t index = 0;            // 粒子 / 重复项下标 i
     std::uint32_t trigger = 0;          // 触发序号：每次触发的随机数不同
+    const Grid* grid = nullptr;         // field(u, v) 读的表（同组的 field 积木）；没有时 field() 返回 0
     // sample(x, y)：取关闭时面板快照的颜色；没有快照时返回透明。
     std::function<Value(double, double)> sample;
 };
@@ -77,7 +84,8 @@ public:
     // 一个常量程序（皮肤里直接写数字的字段用，不经过文本往返，避免区域设置影响小数点）。
     static Program constant_of(Value value, Type type = Type::number);
     Value eval(const Frame& frame) const;
-    double number(const Frame& frame) const { return eval(frame).num(); }
+    // 纯数字的程序（每一步都是数）走只用 double 的快路径，结果和 eval(frame).num() 完全一样。
+    double number(const Frame& frame) const;
     Type type() const { return type_; }
     bool constant() const { return code_.size() == 1 && code_[0].op == 0; }
     size_t size() const { return code_.size(); }
@@ -89,6 +97,7 @@ private:
     std::vector<Value> constants_;
     std::uint16_t depth_ = 0;     // 栈最深多少
     Type type_ = Type::number;
+    bool numeric_ = false;        // 所有中间值都是数（没有颜色、文本）
     std::string source_;
 };
 

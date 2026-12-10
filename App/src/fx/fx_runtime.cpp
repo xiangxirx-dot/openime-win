@@ -23,7 +23,7 @@ constexpr std::pair<EventKind, const char*> event_names[]{
 };
 
 constexpr const char* known_types[]{
-    "shape", "particles", "trace", "wash", "image", "text_fx", "filter", "group", "set", "scene", "clip", "native",
+    "shape", "particles", "trace", "wash", "window", "image", "text_fx", "filter", "field", "mask", "group", "set", "scene", "clip", "native",
 };
 
 constexpr const char* palette_names[]{
@@ -101,7 +101,7 @@ void Runtime::declare_scope(const Json& skin) {
         {"panel", &Layout::panel}, {"inner", &Layout::inner}, {"code", &Layout::code}, {"seam", &Layout::seam},
         {"row", &Layout::row}, {"focused", &Layout::focused}, {"hovered", &Layout::hovered},
         {"last", &Layout::last}, {"arrow.prev", &Layout::arrow_prev}, {"arrow.next", &Layout::arrow_next},
-        {"world", &Layout::world}, {"smooth", &Layout::smooth},
+        {"world", &Layout::world}, {"smooth", &Layout::smooth}, {"first", &Layout::first},
     };
     for (const auto& [name, member] : rects) {
         const std::string base(name);
@@ -288,7 +288,7 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
                             if (name == key) { existing = std::move(value); return; }
                         members.emplace_back(key, std::move(value));
                     };
-                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static"})
+                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static", "settle"})
                         if (group.has(key) && !child.has(key)) set(key, group[key]);
                     for (const char* key : {"when", "opacity"}) {
                         if (!group.has(key)) continue;
@@ -393,6 +393,8 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
             skip("duration 应该是秒数或 \"inf\"");
             continue;
         }
+        // settle：常驻效果开始后这么多秒定格（动画播完停在最后一刻，不再出帧）。
+        seconds(item["settle"], effect.settle, 3600);
         // clip 没写 duration：按帧表算。once 播完结束；hold 播完定格（常驻，但不再出帧）。
         if (effect.type == "clip" && !item.has("duration")) {
             const Json& asset = skin["assets"][item["asset"].string()];
