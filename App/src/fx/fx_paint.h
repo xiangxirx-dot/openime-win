@@ -10,6 +10,7 @@
 #include "fx_runtime.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,8 @@ public:
             line(points[k - 1].x, points[k - 1].y, points[k].x, points[k].y, width, color);
     }
     // 贴图：asset 是 skin.assets 的下标（按 JSON 里的顺序）；src 是贴图里的像素矩形。
+    // 贴一张预乘 BGRA（0xAARRGGBB）像素图，左上角在 (x, y)，按 alpha 合成（wash 用）。
+    virtual void blend_pixels(const std::vector<std::uint32_t>& pixels, long width, long height, long x, long y) = 0;
     virtual void draw_image(size_t asset, const PixelRect& src, const PixelRect& dst, double opacity) = 0;
     // 贴图尺寸（像素）；不存在返回 false。
     virtual bool image_size(size_t asset, long& width, long& height) = 0;
@@ -77,6 +80,15 @@ String garble_tail(const String& word, const String& junk, const String& classic
     return out;
 }
 
+// filter（§10.6）作用的像素：预乘 BGRA（0xAARRGGBB），只处理面板这块（left / top 是面板在缓冲里的位置）。
+struct PixelView {
+    std::uint32_t* pixels = nullptr;
+    long stride = 0;                 // 每行多少个像素
+    long left = 0, top = 0, width = 0, height = 0;
+};
+// 按行并行：宿主把 [0, rows) 分给线程，每段调 body(first, end)。不给就在本线程顺序做。
+using RowRunner = std::function<void(int rows, const std::function<void(int, int)>& body)>;
+
 struct PaintReport {
     std::vector<std::string> lines;
 };
@@ -93,6 +105,8 @@ public:
     // text_fx：第 candidate 个候选（共 count 个，词长 glyphs 字）现在该怎么显示。focused / hovered 是宿主的下标
     // （没有时传 -1）。多个 text_fx 同时作用时后面的覆盖前面的。
     TextFx text_fx(Runtime& runtime, size_t candidate, size_t count, size_t glyphs, size_t focused, size_t hovered);
+    // post 层的 filter：两张图层合成完以后，在整帧像素上按积木顺序跑一遍。
+    void filter(Runtime& runtime, const PixelView& view, double px_per_pt, const RowRunner& rows = {});
     // 当前帧画了多少粒子（性能统计 / 测试用）。
     size_t particles_drawn() const { return particles_drawn_; }
 
@@ -117,6 +131,14 @@ public:
         };
         std::vector<Stroke> strokes;
         Field from, to;
+        // filter：scanlines（unit / every / keep）、band（center / reach / amount / edge / color）、
+        // tear（strength / split / tick / tint / tints[3]）
+        std::string filter;
+        Field unit, every, keep, center, reach, amount, edge, strength, split, tick, tint;
+        Field tints[3];
+        // wash：每行求 front（液面位置，点）和 weight（这一行的浓度），逐像素按离液面的距离衰减。
+        Field front, weight, limit, decay, base_alpha, gain, lip, lip_alpha, cap, gamma, cool, hot;
+        std::uint16_t row = 0;
         // particles 的 along：沿锚点矩形（内缩 inset、圆角半径 corner）的路径，s 是弧长（点）。
         std::string along;
         Field path_inset, path_corner, path_s;

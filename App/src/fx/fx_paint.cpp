@@ -117,6 +117,14 @@ double polygon_length(const std::vector<PixelPoint>& path) {
     return total;
 }
 
+inline std::uint32_t add_light(std::uint32_t pixel, double r, double g, double b) {
+    const unsigned pr = std::min(255u, ((pixel >> 16) & 255) + static_cast<unsigned>(r));
+    const unsigned pg = std::min(255u, ((pixel >> 8) & 255) + static_cast<unsigned>(g));
+    const unsigned pb = std::min(255u, (pixel & 255) + static_cast<unsigned>(b));
+    const unsigned pa = std::max({pixel >> 24, pr, pg, pb});
+    return (pa << 24) | (pr << 16) | (pg << 8) | pb;
+}
+
 }  // namespace
 
 PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
@@ -166,6 +174,24 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             }
             return static_cast<long>(it - asset_names.begin());
         };
+        // let：按顺序编译，每个名字成为后面字段可用的变量（particles 每个粒子求一次，wash 每行求一次）。
+        const auto parse_lets = [&]() {
+            for (const auto& [let_name, source] : item["let"].members()) {
+                if (!source.is_string() && !source.is_number()) {
+                    fail("let." + let_name + " 应该是数字或表达式");
+                    break;
+                }
+                auto result = source.is_number()
+                    ? CompileResult{true, Program::constant_of(Value::number(source.number())), {}, 0}
+                    : compile(source.string(), plan.scope);
+                if (!result.ok) {
+                    fail("let." + let_name + " 编译失败：" + result.error);
+                    break;
+                }
+                const auto slot = plan.scope.variable(let_name, result.program.type());
+                plan.lets.emplace_back(slot, std::move(result.program));
+            }
+        };
         const auto geometry = [&]() {
             plan.around = item["around"].string();
             if (!plan.around.empty()) {
@@ -204,22 +230,7 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             } else if (!along.is_null()) {
                 fail("along 应该是对象");
             }
-            // let：按顺序编译，每个名字成为后面字段可用的变量。
-            for (const auto& [let_name, source] : item["let"].members()) {
-                if (!source.is_string() && !source.is_number()) {
-                    fail("let." + let_name + " 应该是数字或表达式");
-                    break;
-                }
-                auto result = source.is_number()
-                    ? CompileResult{true, Program::constant_of(Value::number(source.number())), {}, 0}
-                    : compile(source.string(), plan.scope);
-                if (!result.ok) {
-                    fail("let." + let_name + " 编译失败：" + result.error);
-                    break;
-                }
-                const auto slot = plan.scope.variable(let_name, result.program.type());
-                plan.lets.emplace_back(slot, std::move(result.program));
-            }
+            parse_lets();
             plan.kind = item["dot"].is_string() ? item["dot"].string() : "square";
             if (plan.kind != "square" && plan.kind != "circle") fail("dot 只能是 square 或 circle");
             field("count", plan.count, Type::number, nullptr);
@@ -298,6 +309,58 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
                 plan.strokes.push_back(std::move(stroke));
             }
             plan.kind = "trace";
+        } else if (effect.type == "wash") {
+            // 一片液体从左往右漫过锚点矩形：front 是这一行的液面（点，面板坐标），liquid 只铺到 limit 为止。
+            plan.around = item["around"].is_string() ? item["around"].string() : "inner";
+            if (!plan.scope.find(plan.around + ".x")) fail("没有锚点 " + plan.around);
+            plan.row = plan.scope.variable("row");   // 这一行离锚点顶边多远（点）
+            parse_lets();
+            field("front", plan.front, Type::number, nullptr);
+            field("weight", plan.weight, Type::number, "1");
+            field("limit", plan.limit, Type::number, "1000000");   // 液体最远铺到哪（点）
+            field("decay", plan.decay, Type::number, "8");
+            field("base", plan.base_alpha, Type::number, "0");
+            field("gain", plan.gain, Type::number, "1");
+            field("lip", plan.lip, Type::number, "0");
+            field("lip_alpha", plan.lip_alpha, Type::number, "0");
+            field("cap", plan.cap, Type::number, "1");
+            field("gamma", plan.gamma, Type::number, "1");
+            field("cool", plan.cool, Type::color, nullptr);
+            field("hot", plan.hot, Type::color, nullptr);
+            plan.kind = "wash";
+        } else if (effect.type == "filter") {
+            // 后处理：只能在 post 层。kind 决定字段（§10.6）。
+            if (effect.layer != Layer::post) fail("filter 只能放在 post 层");
+            plan.filter = item["kind"].string();
+            if (plan.filter == "scanlines") {
+                field("unit", plan.unit, Type::number, "max(1, round(dpi)) / dpi");   // 一条线多高（点）
+                field("every", plan.every, Type::number, "3");                         // 每几条暗一条
+                field("keep", plan.keep, Type::number, "0.8125");                     // 暗线保留的亮度
+            } else if (plan.filter == "band") {
+                // 横向光带：离 center（点，面板顶起）越近越亮，reach 是半宽；edge 是下沿一条细亮线。
+                field("center", plan.center, Type::number, nullptr);
+                field("reach", plan.reach, Type::number, nullptr);
+                field("amount", plan.amount, Type::number, "0.075");
+                field("edge", plan.edge, Type::number, "0");
+                field("unit", plan.unit, Type::number, "max(1, round(dpi)) / dpi");
+                field("color", plan.color, Type::color, nullptr);
+            } else if (plan.filter == "tear") {
+                // 信号撕裂：几条横向错位的条带 + 红蓝通道分离 + 条带染色。tick 每变一次换一组条带。
+                field("strength", plan.strength, Type::number, "1");
+                field("split", plan.split, Type::number, "0");
+                field("tick", plan.tick, Type::number, "floor(t * 1000 / 45)");
+                field("tint", plan.tint, Type::number, "0.30");
+                const auto& tints = item["tints"].items();
+                if (tints.size() != 3) fail("tear 的 tints 要 3 个颜色");
+                static const char* keys[]{"0", "1", "2"};
+                for (size_t k = 0; k < 3 && k < tints.size(); ++k) {
+                    const Json wrap = Json::make_object({{keys[k], tints[k]}});
+                    field(keys[k], plan.tints[k], Type::color, nullptr, &wrap);
+                }
+            } else {
+                fail("filter 的 kind 只能是 scanlines / band / tear");
+            }
+            plan.kind = "filter";
         } else if (effect.type == "text_fx") {
             // 不画东西：宿主画候选文字时用 text_fx() 查询。glyphs = 词长；i / n = 候选下标 / 个数。
             const Json& target = item["target"];
@@ -330,6 +393,126 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
 bool Painter::has_layer(Layer layer) const {
     return std::any_of(plans_.begin(), plans_.end(),
         [&](const Plan& plan) { return plan.ok && plan.layer == layer && plan.kind != "text_fx"; });
+}
+
+void Painter::filter(Runtime& runtime, const PixelView& view, double s, const RowRunner& rows) {
+    if (!view.pixels || view.width <= 0 || view.height <= 0) return;
+    const auto run = [&](const std::function<void(int, int)>& body) {
+        const int count = static_cast<int>(view.height);
+        if (rows) rows(count, body);
+        else body(0, count);
+    };
+    const auto px = [&](double pt) { return static_cast<long>(std::lround(pt * s)); };
+    const size_t base_slots = runtime.scope().slot_count();
+    for (const auto& instance : runtime.instances()) {
+        const Effect& effect = *instance.effect;
+        if (effect.type != "filter" || !instance.started) continue;
+        const size_t index = static_cast<size_t>(&effect - runtime.effects().data());
+        if (index >= plans_.size() || !plans_[index].ok) continue;
+        const Plan& plan = plans_[index];
+        Frame frame = runtime.frame_for(instance);
+        std::copy(runtime.slots(), runtime.slots() + base_slots, slots_.begin());
+        frame.slots = slots_.data();
+        if (effect.when && effect.when->number(frame) == 0) continue;
+        const auto number = [&](const Field& field, double fallback = 0) {
+            return field.present ? field.program.number(frame) : fallback;
+        };
+        const auto line_of = [&](int y) { return view.pixels + static_cast<size_t>(y + view.top) * view.stride + view.left; };
+        const int width = static_cast<int>(view.width), height = static_cast<int>(view.height);
+        if (plan.filter == "scanlines") {
+            const long unit = std::max(1L, px(number(plan.unit, 1)));
+            const long every = std::max(1L, static_cast<long>(number(plan.every, 3)));
+            const unsigned keep = static_cast<unsigned>(std::clamp(std::lround(number(plan.keep, 0.8125) * 256), 0L, 256L));
+            run([&](int first, int end) {
+                for (int y = first; y < end; ++y) {
+                    if ((y / unit) % every != every - 1) continue;
+                    std::uint32_t* line = line_of(y);
+                    for (int x = 0; x < width; ++x) {
+                        const std::uint32_t p = line[x];
+                        if ((p >> 24) < 8) continue;
+                        const unsigned r = ((p >> 16) & 255) * keep / 256, g = ((p >> 8) & 255) * keep / 256,
+                            b = (p & 255) * keep / 256;
+                        line[x] = (p & 0xFF000000u) | (r << 16) | (g << 8) | b;
+                    }
+                }
+            });
+        } else if (plan.filter == "band") {
+            const double center = number(plan.center) * s, reach = number(plan.reach) * s;
+            if (reach <= 0) continue;
+            const double amount = number(plan.amount), edge = number(plan.edge);
+            const long unit = std::max(1L, px(number(plan.unit, 1)));
+            const Color tint = to_color(plan.color.program.eval(frame));
+            run([&](int first, int end) {
+                for (int y = first; y < end; ++y) {
+                    const double d = std::abs(y - center) / reach;
+                    if (d >= 1) continue;
+                    double k = amount * (1 - d) * (1 - d);
+                    if (y - center > 0 && y - center < unit) k += edge;
+                    std::uint32_t* line = line_of(y);
+                    for (int x = 0; x < width; ++x) {
+                        if ((line[x] >> 24) < 8) continue;
+                        line[x] = add_light(line[x], tint.r * k, tint.g * k, tint.b * k);
+                    }
+                }
+            });
+        } else if (plan.filter == "tear") {
+            const double strength = std::clamp(number(plan.strength, 1), 0.0, 1.0);
+            const long split = std::max(0L, px(number(plan.split)));
+            struct Band { long y0, y1, shift; int tint; };
+            Band bands[6]{};
+            int band_count = 0;
+            if (strength > 0) {
+                const double tick = std::clamp(std::floor(number(plan.tick)), 0.0, 4294967295.0);
+                std::uint32_t random = instance.seed ^ static_cast<std::uint32_t>((static_cast<std::uint32_t>(tick) + 1u) * 2654435761u);
+                const auto next = [&] {
+                    random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+                    return random;
+                };
+                const double dpi = s;
+                const auto scaled = [&](long v) { return static_cast<long>(std::lround(v * dpi)); };
+                band_count = 3 + static_cast<int>(next() % 4);
+                for (int i = 0; i < band_count; ++i) {
+                    const long h = scaled(2 + static_cast<long>(next() % 11));
+                    const long y0 = static_cast<long>(next() % static_cast<std::uint32_t>(std::max(1, height)));
+                    const long magnitude = scaled(3 + static_cast<long>(next() % 13));
+                    const long shift = std::lround(magnitude * strength) * ((next() & 1) ? 1 : -1);
+                    bands[i] = {y0, std::min<long>(height, y0 + h), shift, static_cast<int>(next() % 3)};
+                }
+            }
+            if (!band_count && !split) continue;
+            Color tints[3];
+            for (int k = 0; k < 3; ++k) tints[k] = to_color(plan.tints[k].program.eval(frame));
+            const double tint_amount = number(plan.tint, 0.30) * strength;
+            run([&](int first, int end) {
+                std::vector<std::uint32_t> row(static_cast<size_t>(width));
+                for (int y = first; y < end; ++y) {
+                    const Band* band = nullptr;
+                    for (int i = 0; i < band_count; ++i)
+                        if (y >= bands[i].y0 && y < bands[i].y1) band = &bands[i];
+                    if (!band && !split) continue;
+                    std::uint32_t* line = line_of(y);
+                    std::copy(line, line + width, row.begin());
+                    const long shift = band ? band->shift : 0;
+                    const long spread = band ? split * 2 : split;
+                    const auto at = [&](long x) { return row[static_cast<size_t>(std::clamp<long>(x, 0, width - 1))]; };
+                    for (int x = 0; x < width; ++x) {
+                        if (!(row[static_cast<size_t>(x)] >> 24)) continue;   // 圆角外的透明像素不让错位拖出去
+                        const std::uint32_t red = at(x - shift + spread), green = at(x - shift), blue = at(x - shift - spread);
+                        const unsigned r = (red >> 16) & 255, g = (green >> 8) & 255, b = blue & 255;
+                        const unsigned a = std::max({red >> 24, green >> 24, blue >> 24, r, g, b});
+                        line[x] = (a << 24) | (r << 16) | (g << 8) | b;
+                    }
+                    if (band) {
+                        const Color tint = tints[band->tint];
+                        for (int x = 0; x < width; ++x) {
+                            if (!(line[x] >> 24)) continue;
+                            line[x] = add_light(line[x], tint.r * tint_amount, tint.g * tint_amount, tint.b * tint_amount);
+                        }
+                    }
+                }
+            });
+        }
+    }
 }
 
 TextFx Painter::text_fx(Runtime& runtime, size_t candidate, size_t count, size_t glyphs, size_t focused, size_t hovered) {
@@ -443,6 +626,44 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
             else if (plan.kind == "ring") canvas.stroke_round_rect(rect, diameter, width, color);
             else if (plan.kind == "ellipse") canvas.fill_ellipse(rect, color);
             else if (plan.kind == "ellipse_ring") canvas.stroke_ellipse(rect, width, color);
+        } else if (effect.type == "wash") {
+            const PixelRect area = anchor_rect();
+            const long width = area.width(), height = area.height();
+            if (width < 16 || height < 8) continue;
+            // limit 在第 0 行求（面板坐标的点）；液面本身逐行求。
+            slots_[plan.row] = Value::number(0);
+            for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+            const long right = std::min(area.right, left + px(number(plan.limit)));
+            const long span = right - area.left;
+            if (span < 2) continue;
+            const double decay = std::max(1e-6, number(plan.decay, 8) * s);
+            const double base = number(plan.base_alpha), gain = number(plan.gain, 1), lip = double(px(number(plan.lip)));
+            const double lip_alpha = number(plan.lip_alpha), cap = number(plan.cap, 1), gamma = number(plan.gamma, 1);
+            const Color cool = to_color(plan.cool.program.eval(frame)), hot = to_color(plan.hot.program.eval(frame));
+            const auto blend = [](std::uint8_t a, std::uint8_t b, double k) {
+                return static_cast<unsigned>(std::lround(a + (b - a) * k));
+            };
+            std::vector<std::uint32_t> sheet(static_cast<size_t>(span) * height);
+            for (long y = 0; y < height; ++y) {
+                slots_[plan.row] = Value::number(double(y) / s);
+                for (const auto& [let_slot, program] : plan.lets) slots_[let_slot] = program.eval(frame);
+                const double front = double(left) + number(plan.front) * s;
+                const double weight = number(plan.weight, 1) * opacity;
+                std::uint32_t* line = sheet.data() + static_cast<size_t>(y) * span;
+                for (long x = 0; x < span; ++x) {
+                    const double dist = front - double(area.left + x);
+                    if (dist < 0) continue;
+                    const double k = std::exp(-dist / decay);
+                    double alpha = (base + gain * k) * weight;
+                    if (dist < lip) alpha += lip_alpha * weight;
+                    alpha = std::min(cap, std::max(0.0, alpha));
+                    const unsigned a = static_cast<unsigned>(255 * alpha);
+                    const double heat = std::pow(k, gamma);
+                    const unsigned r = blend(cool.r, hot.r, heat), g = blend(cool.g, hot.g, heat), b = blend(cool.b, hot.b, heat);
+                    line[x] = (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
+                }
+            }
+            canvas.blend_pixels(sheet, span, height, area.left, area.top);
         } else if (effect.type == "trace") {
             const auto get = [&](const char* suffix) {
                 const auto* entry = plan.scope.find(plan.along + suffix);

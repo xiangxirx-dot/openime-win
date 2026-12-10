@@ -206,11 +206,6 @@ private:
     RECT image_bounds_{};
     ULONGLONG fade_start_{};
     ULONGLONG border_start_{};
-    // 浇铸的时间窗口：只在打字后的一小段里跑计时器，静止时不占 CPU。
-    ULONGLONG press_start_{}, press_until_{};
-    // 赛博后期（glitch 模块）：信号撕裂只在敲键后两百来毫秒里跑。
-    ULONGLONG glitch_start_{}, glitch_until_{};
-    // 乱码解码（decode 模块）：候选先以自己的乱码出现，再逐字解出。
     ULONGLONG sonar_scan_start_{}, sonar_scan_until_{}, sonar_echo_start_{};
     size_t sonar_code_length_{};
     int sonar_direction_ = 1;

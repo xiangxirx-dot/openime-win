@@ -1150,81 +1150,6 @@ void resize_stars(HDC dc, int from, int to, int height, int dpi, double time, un
         white_spark(dc, x, y, dpi, std::clamp(flash, 0.0, 1.0), i % 12 == 0);
     }
 }
-constexpr ULONGLONG pour_duration_ms = 760;
-
-void pour(HDC dc, RECT bounds, int dpi, double t, const SkinGlow& glow) {
-    // 浇铸：一炉熔液从左边斜着漫过整块版面，前沿是发白的液面，后面拖着冷却中的暗橘。
-    // 面板是 32 位 DIB，所以直接拼一张二维的预乘图，一次 AlphaBlend 贴上去。
-    const int width = static_cast<int>(bounds.right - bounds.left);
-    const int height = static_cast<int>(bounds.bottom - bounds.top);
-    if (width < 16 || height < 8 || t <= 0 || t >= 1) return;
-    const int band = std::max(14, scale(230, dpi));
-    const double strength = std::sin(t * 3.141592653589793);
-    // 已经浇到的地方就是从左边一路铺到液面；液面最亮，往左慢慢冷下去。
-    const int head = static_cast<int>(bounds.left + t * (width + band));
-    const int left = static_cast<int>(bounds.left);
-    const int right = std::min(static_cast<int>(bounds.right), head);
-    if (right - left < 2) return;
-    const int span_w = right - left;
-    const double decay = std::max(8.0, double(band) * 0.42);
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(info.bmiHeader);
-    info.bmiHeader.biWidth = span_w;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    HDC source = CreateCompatibleDC(dc);
-    if (!source) return;
-    void* pixels{};
-    if (HBITMAP sheet = CreateDIBSection(source, &info, DIB_RGB_COLORS, &pixels, nullptr, 0)) {
-        const auto old = SelectObject(source, sheet);
-        auto* row = static_cast<DWORD*>(pixels);
-        const double edge = std::max(2.0, height * 0.06); // 上下留有液体的张角
-        for (int y = 0; y < height; ++y) {
-            const double fy = double(y);
-            const double wall = std::min(1.0, std::min(fy, height - 1 - fy) / edge);
-            const double pool = std::pow(wall, 0.55);
-            // 液面不是一条直边：上下一排排地起伏，像真的在流。
-            const double wob = (std::sin(fy * 0.055 + t * 7.0) * 0.6
-                + std::sin(fy * 0.017 - t * 3.3) * 0.4) * scale(7, dpi) * (0.35 + 0.65 * strength);
-            const double front = double(head) + wob;
-            const COLORREF cool = mix(glow.c, glow.deep, 0.55);
-            for (int x = 0; x < span_w; ++x) {
-                const double dist = front - double(left + x);
-                if (dist < 0) { row[y * span_w + x] = 0; continue; }
-                const double k = std::exp(-dist / decay);          // 液面 1，后面 0
-                double alpha = (0.05 + 0.42 * k) * strength * pool;
-                if (dist < scale(3, dpi)) alpha += 0.22 * strength * pool;  // 液面那道白边
-                alpha = std::min(0.55, std::max(0.0, alpha));
-                const DWORD a = static_cast<DWORD>(255 * alpha);
-                const COLORREF molten = mix(cool, glow.hot, std::pow(k, 2.2));
-                row[y * span_w + x] = (a << 24) | ((GetRValue(molten) * a / 255) << 16)
-                    | ((GetGValue(molten) * a / 255) << 8) | (GetBValue(molten) * a / 255);
-            }
-        }
-        AlphaBlend(dc, left, bounds.top, span_w, height, source, 0, 0, span_w, height,
-            BLENDFUNCTION{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
-        // 液面顶上溅出来的火星：跟着浇铸的头一起往前跑。
-        unsigned random = 0x2f9e1du;
-        for (int i = 0; i < 10; ++i) {
-            const double along = random_unit(random);
-            const double up = random_unit(random);
-            const double life = std::fmod(along + t * 2.2, 1.0);
-            const int px = head - static_cast<int>(life * band * 0.85);
-            const int py = bounds.top + static_cast<int>((0.15 + 0.85 * up) * height
-                - std::sin(life * 3.141592653589793) * scale(9, dpi));
-            if (px <= bounds.left + 1 || px >= bounds.right - 2 || py <= bounds.top + 1) continue;
-            const int dot = std::max(1, scale(up > 0.8 ? 2 : 1, dpi));
-            const COLORREF spark = mix(glow.c, glow.hot, 0.45 + 0.5 * up);
-            fill(dc, {px - dot, py - dot, px + dot, py + dot}, mix(glow.deep, spark, 0.30 * strength));
-            fill(dc, {px, py, px + dot, py + dot}, mix(glow.deep, spark, strength * (0.4 + 0.6 * up)));
-        }
-        SelectObject(source, old);
-        DeleteObject(sheet);
-    }
-    DeleteDC(source);
-}
-
 void ring(HDC dc, RECT box, int radius, int width, COLORREF color) {
     if (box.right - box.left < 4 || box.bottom - box.top < 4) return;
     HRGN outer = CreateRoundRectRgn(box.left, box.top, box.right + 1, box.bottom + 1, radius, radius);
@@ -1411,6 +1336,26 @@ public:
         if (region && GetRgnBox(region, &box) != ERROR) blend(region, box, c);
         else if (region) DeleteObject(region);
     }
+    void blend_pixels(const std::vector<std::uint32_t>& pixels, long width, long height, long x, long y) override {
+        if (width <= 0 || height <= 0 || pixels.size() < static_cast<size_t>(width) * height) return;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        HDC source = CreateCompatibleDC(dc_);
+        if (!source) return;
+        void* bits{};
+        if (HBITMAP sheet = CreateDIBSection(source, &info, DIB_RGB_COLORS, &bits, nullptr, 0)) {
+            std::memcpy(bits, pixels.data(), pixels.size() * sizeof(std::uint32_t));
+            const auto old = SelectObject(source, sheet);
+            AlphaBlend(dc_, x, y, width, height, source, 0, 0, width, height, BLENDFUNCTION{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+            SelectObject(source, old);
+            DeleteObject(sheet);
+        }
+        DeleteDC(source);
+    }
     void polyline(const std::vector<openime::fx::PixelPoint>& points, long width, openime::fx::Color c) override {
         if (points.size() < 2) return;
         std::vector<POINT> line(points.size());
@@ -1546,11 +1491,17 @@ void CandidatePopup::load_fx() {
     using openime::fx::Json;
     std::vector<std::string> plain;
     std::vector<Json> legacy;
-    if (skin_.on("press")) plain.push_back("press.ring");
+    if (skin_.on("press")) {
+        plain.push_back("pour");        // 浇铸先画（底板），光环在光层
+        plain.push_back("press.ring");
+    }
     if (skin_.on("embers")) plain.push_back("embers");
     if (skin_.on("arrow_glow")) plain.push_back("arrow_glow");
     if (skin_.on("seal")) plain.push_back("seal");
     if (skin_.on("decode")) plain.push_back("decode");
+    // 后处理按顺序跑：先撕裂再扫描线（和旧的逐行顺序一致）。
+    if (skin_.on("glitch")) plain.push_back("glitch");
+    if (skin_.on("scanlines")) plain.push_back("scanlines");
     if (!doc.is_object()) {
         const auto hex = [](COLORREF c) {
             char text[8];
@@ -2088,7 +2039,6 @@ void CandidatePopup::hide(bool animate) {
     sonar_scan_start_ = sonar_scan_until_ = sonar_echo_start_ = 0;
     sonar_code_length_ = 0;
     sonar_closing_ = false;
-    press_start_ = press_until_ = 0;
     fx_event(static_cast<int>(openime::fx::EventKind::close));
     fx_code_length_ = 0;
     if (window_) KillTimer(window_, 8);
@@ -2516,17 +2466,7 @@ void CandidatePopup::update_effects(bool opening, bool changed) {
             if (skin_.amount("stars", skin_.sparkles)) make_star_field();
         }
     }
-    if (!effects_enabled_) return;
-    const auto now = frame_clock();
-    // 撕裂：开屏和每次敲键各抖一下，信号接通的那一瞬。
-    if (skin_.on("glitch") && (opening || changed)) { glitch_start_ = now; glitch_until_ = now + (opening ? 340 : 230); }
-    if (skin_.on("press") && changed && now >= press_until_) {
-        press_start_ = now;
-        press_until_ = now + pour_duration_ms;
-    }
-    if ((opening && border_start_) || press_until_ > now
-        || glitch_until_ > now)
-        pacer().start(window_, 2, kSlowFrameMs);
+    if (effects_enabled_ && opening && border_start_) pacer().start(window_, 2, kSlowFrameMs);
 }
 void CandidatePopup::make_star_field() {
     unsigned random = star_seed_;
@@ -2765,12 +2705,6 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
                 }
                 paint_layers(dc, bounds, skin_.layers, image_, image_size_, mist_seconds, effect_space_, effect_offset_);
                 if (survey_clip) RestoreDC(dc, survey_clip);
-                double pour_t = -1;
-                if (skin_.on("press") && effects_enabled_ && now < press_until_)
-                    pour_t = double(now - press_start_) / pour_duration_ms;
-                if (const char* freeze = std::getenv("OPENIME_POUR_FREEZE"))  // 调试：定格浇铸的某一刻
-                    pour_t = std::atof(freeze);
-                if (pour_t >= 0) pour(dc, bounds, dpi_, pour_t, skin_.glow);
                 fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::base), now);
             }
             RestoreDC(dc, state);
@@ -3001,113 +2935,6 @@ void parallel_for(int count, int parts, const std::function<void(int, int)>& bod
     job.run();
     WaitForThreadpoolWorkCallbacks(work, FALSE);
     CloseThreadpoolWork(work);
-}
-// 赛博后期：直接在合成好的预乘 BGRA 帧上做，两张图层都画完以后才跑，所以对
-// 别的模块零侵入。scanlines = CRT 扫描线 + 一道缓慢滚过的刷新光带；
-// glitch = 敲键那一瞬的信号撕裂：横向错位的条带 + 红蓝通道分离 + 霓虹染色。
-// 预乘格式下只要每个通道都不超过 alpha 就合法：变暗是乘系数（alpha 不动），
-// 加光是加到通道上再把 alpha 抬到最亮通道。
-struct CyberPost {
-    DWORD* pixels = nullptr;
-    int stride = 0, left = 0, top = 0, width = 0, height = 0, dpi = 96;
-    bool scanlines = false, roll = false;
-    double glitch = -1;          // 0..1，<0 表示不在撕裂窗口里
-    unsigned seed = 0;
-    ULONGLONG now = 0, glitch_age = 0;
-    COLORREF tint_a{}, tint_b{}, tint_hot{};
-};
-inline DWORD add_light(DWORD pixel, double r, double g, double b) {
-    const unsigned pr = std::min(255u, static_cast<unsigned>((pixel >> 16) & 255) + static_cast<unsigned>(r));
-    const unsigned pg = std::min(255u, static_cast<unsigned>((pixel >> 8) & 255) + static_cast<unsigned>(g));
-    const unsigned pb = std::min(255u, static_cast<unsigned>(pixel & 255) + static_cast<unsigned>(b));
-    const unsigned pa = std::max(static_cast<unsigned>(pixel >> 24), brightest(pr, pg, pb));
-    return (pa << 24) | (pr << 16) | (pg << 8) | pb;
-}
-void cyber_post(const CyberPost& post) {
-    if (!post.pixels || post.width <= 0 || post.height <= 0) return;
-    const int unit = std::max(1, scale(1, post.dpi));
-    // 撕裂条带：每 45ms 换一组，看起来是信号在抖，而不是一帧一个样的雪花。
-    struct Band { int y0, y1, shift; int tint; };
-    Band bands[6]{};
-    int band_count = 0;
-    int split = 0;
-    double strength = 0;
-    if (post.glitch >= 0 && post.glitch < 1) {
-        strength = std::pow(1.0 - post.glitch, 1.4);
-        unsigned random = post.seed ^ static_cast<unsigned>((post.glitch_age / 45 + 1) * 2654435761u);
-        const auto next = [&] {
-            random ^= random << 13; random ^= random >> 17; random ^= random << 5;
-            return random;
-        };
-        band_count = 3 + static_cast<int>(next() % 4);
-        for (int i = 0; i < band_count; ++i) {
-            const int h = scale(2 + static_cast<int>(next() % 11), post.dpi);
-            const int y0 = static_cast<int>(next() % static_cast<unsigned>(std::max(1, post.height)));
-            const int magnitude = scale(3 + static_cast<int>(next() % 13), post.dpi);
-            const int shift = static_cast<int>(std::lround(magnitude * strength)) * ((next() & 1) ? 1 : -1);
-            bands[i] = {y0, std::min(post.height, y0 + h), shift, static_cast<int>(next() % 3)};
-        }
-        split = std::max(post.glitch < 0.55 ? 1 : 0, static_cast<int>(std::lround(scale(4, post.dpi) * strength)));
-    }
-    // 刷新光带：4.2 秒从上到下扫一遍，带着一条极细的亮前沿。
-    const double period = 4200.0;
-    const double reach = std::max(6.0, post.height * 0.22);
-    const double phase = std::fmod(double(post.now), period) / period;
-    const double band_center = -reach + phase * (post.height + 2 * reach);
-    const double tr = GetRValue(post.tint_b), tg = GetGValue(post.tint_b), tb = GetBValue(post.tint_b);
-    parallel_for(post.height, parallel_lanes(), [&](int first, int end) {
-        std::vector<DWORD> row(static_cast<size_t>(post.width));
-        for (int y = first; y < end; ++y) {
-            DWORD* line = post.pixels + static_cast<size_t>(y + post.top) * post.stride + post.left;
-            const Band* band = nullptr;
-            for (int i = 0; i < band_count; ++i)
-                if (y >= bands[i].y0 && y < bands[i].y1) band = &bands[i];
-            if (band || split) {
-                std::copy(line, line + post.width, row.begin());
-                const int shift = band ? band->shift : 0;
-                const int spread = band ? split * 2 : split;
-                const auto at = [&](int x) {
-                    return row[static_cast<size_t>(std::clamp(x, 0, post.width - 1))];
-                };
-                for (int x = 0; x < post.width; ++x) {
-                    const DWORD red = at(x - shift + spread), green = at(x - shift), blue = at(x - shift - spread);
-                    const unsigned r = (red >> 16) & 255, g = (green >> 8) & 255, b = blue & 255;
-                    const unsigned a = std::max({static_cast<unsigned>(red >> 24), static_cast<unsigned>(green >> 24),
-                        static_cast<unsigned>(blue >> 24), r, g, b});
-                    // 原像素是透明的（圆角外）就别让错位把东西拖出去。
-                    if (!(row[static_cast<size_t>(x)] >> 24)) continue;
-                    line[x] = (a << 24) | (r << 16) | (g << 8) | b;
-                }
-                if (band) {
-                    const COLORREF tint = band->tint == 0 ? post.tint_a : band->tint == 1 ? post.tint_b : post.tint_hot;
-                    const double k = 0.30 * strength;
-                    for (int x = 0; x < post.width; ++x) {
-                        if (!(line[x] >> 24)) continue;
-                        line[x] = add_light(line[x], GetRValue(tint) * k, GetGValue(tint) * k, GetBValue(tint) * k);
-                    }
-                }
-            }
-            if (post.roll) {
-                const double d = std::abs(y - band_center) / reach;
-                if (d < 1) {
-                    double k = 0.075 * (1 - d) * (1 - d);
-                    if (y - band_center > 0 && y - band_center < unit) k += 0.16;   // 亮前沿
-                    for (int x = 0; x < post.width; ++x) {
-                        if ((line[x] >> 24) < 8) continue;
-                        line[x] = add_light(line[x], tr * k, tg * k, tb * k);
-                    }
-                }
-            }
-            if (post.scanlines && (y / unit) % 3 == 2) {
-                for (int x = 0; x < post.width; ++x) {
-                    const DWORD p = line[x];
-                    if ((p >> 24) < 8) continue;
-                    const unsigned r = ((p >> 16) & 255) * 13 / 16, g = ((p >> 8) & 255) * 13 / 16, b = (p & 255) * 13 / 16;
-                    line[x] = (p & 0xFF000000u) | (r << 16) | (g << 8) | b;
-                }
-            }
-        }
-    });
 }
 // side 交给线程池，here 在调用线程上做，两件都做完才返回（here 里可以放只能在本线程用的东西，比如 D2D）。
 void CALLBACK side_work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
@@ -3442,31 +3269,13 @@ bool CandidatePopup::present(const RECT* frame) {
         }
     }
     });
-    if (!high_contrast() && (skin_.on("scanlines") || skin_.on("glitch"))) {
-        CyberPost post;
-        post.pixels = base.pixels;
-        post.stride = w;
-        post.left = left;
-        post.top = top;
-        post.width = std::min(panel_width, w - left);
-        post.height = std::min(panel_height, h - top);
-        post.dpi = dpi_;
-        post.scanlines = skin_.on("scanlines");
-        post.roll = post.scanlines && effects_enabled_;
-        post.now = frame_time;
-        if (skin_.on("glitch") && effects_enabled_ && frame_time < glitch_until_) {
-            post.glitch_age = frame_time - glitch_start_;
-            post.glitch = double(post.glitch_age) / double(glitch_until_ - glitch_start_);
-        }
-        if (const char* freeze = std::getenv("OPENIME_GLITCH_FREEZE")) {  // 调试：定格撕裂
-            post.glitch = std::atof(freeze);
-            post.glitch_age = 0;
-        }
-        post.seed = star_seed_ ^ static_cast<unsigned>(glitch_start_);
-        post.tint_a = skin_.glow.a;
-        post.tint_b = skin_.glow.b;
-        post.tint_hot = skin_.glow.hot;
-        cyber_post(post);
+    if (fx_ && fx_->active && !high_contrast() && fx_->painter.has_layer(openime::fx::Layer::post)) {
+        // post 层滤镜（扫描线、撕裂……）：两张图层合成完以后在整帧像素上跑，按行分给线程池。
+        const std::lock_guard<std::mutex> guard(fx_->lock);
+        const openime::fx::PixelView view{reinterpret_cast<std::uint32_t*>(base.pixels), w, left, top,
+            std::min(panel_width, w - left), std::min(panel_height, h - top)};
+        fx_->painter.filter(fx_->runtime, view, dpi_ / 96.0,
+            [](int rows, const std::function<void(int, int)>& body) { parallel_for(rows, parallel_lanes(), body); });
     }
     POINT position{screen.left, screen.top}, origin{};
     SIZE size{w, h};
@@ -3697,8 +3506,6 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
             }
             InvalidateRect(window, nullptr, FALSE);
             if ((!self->border_start_ || now - self->border_start_ >= static_cast<ULONGLONG>(self->skin_.border_reveal_ms + 790))
-                && now >= self->press_until_
-                && now >= self->glitch_until_
                 && !self->resize_started_ && !self->skin_.on("orbit") && self->fx_idle(now)) {
                 pacer().stop(window, 2);
                 self->fx_kick();   // 只剩空闲效果在等：改用定时器 8 睡到那一刻

@@ -485,6 +485,12 @@ struct Recording : Canvas {
         std::vector<PixelPoint> points;
     };
     std::vector<Call> calls;
+    std::vector<std::uint32_t> sheet;
+    long sheet_w = 0, sheet_h = 0, sheet_x = 0, sheet_y = 0;
+    void blend_pixels(const std::vector<std::uint32_t>& p, long w, long h, long x, long y) override {
+        sheet = p; sheet_w = w; sheet_h = h; sheet_x = x; sheet_y = y;
+        calls.push_back({"sheet", {x, y, x + w, y + h}, 0, 0, {}});
+    }
     void polyline(const std::vector<PixelPoint>& p, long width, Color c) override {
         calls.push_back({"polyline", {}, 0, width, c, p});
     }
@@ -751,6 +757,154 @@ std::vector<Stroke> border(long L, long T, long R, long B, long radius, int dpi,
     out.push_back({std::max(2L, scale(5, dpi)), body, trace});
     out.push_back({std::max(1L, scale(2, dpi)), mix(core, color, 0.65), trace});
     out.push_back({std::max(1L, scale(1, dpi)), finish, trace});
+    return out;
+}
+// cyber_post()（去掉线程池，其余原样）。
+struct CyberPost {
+    std::uint32_t* pixels = nullptr;
+    int stride = 0, left = 0, top = 0, width = 0, height = 0, dpi = 96;
+    bool scanlines = false, roll = false;
+    double glitch = -1;
+    unsigned seed = 0;
+    unsigned long long now = 0, glitch_age = 0;
+    Rgb tint_a{}, tint_b{}, tint_hot{};
+};
+inline std::uint32_t add_light(std::uint32_t pixel, double r, double g, double b) {
+    const unsigned pr = std::min(255u, static_cast<unsigned>((pixel >> 16) & 255) + static_cast<unsigned>(r));
+    const unsigned pg = std::min(255u, static_cast<unsigned>((pixel >> 8) & 255) + static_cast<unsigned>(g));
+    const unsigned pb = std::min(255u, static_cast<unsigned>(pixel & 255) + static_cast<unsigned>(b));
+    const unsigned pa = std::max(static_cast<unsigned>(pixel >> 24), std::max(pr, std::max(pg, pb)));
+    return (pa << 24) | (pr << 16) | (pg << 8) | pb;
+}
+void cyber_post(const CyberPost& post) {
+    const int unit = std::max(1, int(scale(1, post.dpi)));
+    struct Band { int y0, y1, shift; int tint; };
+    Band bands[6]{};
+    int band_count = 0, split = 0;
+    double strength = 0;
+    if (post.glitch >= 0 && post.glitch < 1) {
+        strength = std::pow(1.0 - post.glitch, 1.4);
+        unsigned random = post.seed ^ static_cast<unsigned>((post.glitch_age / 45 + 1) * 2654435761u);
+        const auto next = [&] { random ^= random << 13; random ^= random >> 17; random ^= random << 5; return random; };
+        band_count = 3 + static_cast<int>(next() % 4);
+        for (int i = 0; i < band_count; ++i) {
+            const int h = int(scale(2 + static_cast<int>(next() % 11), post.dpi));
+            const int y0 = static_cast<int>(next() % static_cast<unsigned>(std::max(1, post.height)));
+            const int magnitude = int(scale(3 + static_cast<int>(next() % 13), post.dpi));
+            const int shift = static_cast<int>(std::lround(magnitude * strength)) * ((next() & 1) ? 1 : -1);
+            bands[i] = {y0, std::min(post.height, y0 + h), shift, static_cast<int>(next() % 3)};
+        }
+        split = std::max(post.glitch < 0.55 ? 1 : 0, static_cast<int>(std::lround(scale(4, post.dpi) * strength)));
+    }
+    const double period = 4200.0;
+    const double reach = std::max(6.0, post.height * 0.22);
+    const double phase = std::fmod(double(post.now), period) / period;
+    const double band_center = -reach + phase * (post.height + 2 * reach);
+    const double tr = post.tint_b.r, tg = post.tint_b.g, tb = post.tint_b.b;
+    std::vector<std::uint32_t> row(static_cast<size_t>(post.width));
+    for (int y = 0; y < post.height; ++y) {
+        std::uint32_t* line = post.pixels + static_cast<size_t>(y + post.top) * post.stride + post.left;
+        const Band* band = nullptr;
+        for (int i = 0; i < band_count; ++i)
+            if (y >= bands[i].y0 && y < bands[i].y1) band = &bands[i];
+        if (band || split) {
+            std::copy(line, line + post.width, row.begin());
+            const int shift = band ? band->shift : 0;
+            const int spread = band ? split * 2 : split;
+            const auto at = [&](int x) { return row[static_cast<size_t>(std::clamp(x, 0, post.width - 1))]; };
+            for (int x = 0; x < post.width; ++x) {
+                const std::uint32_t red = at(x - shift + spread), green = at(x - shift), blue = at(x - shift - spread);
+                const unsigned r = (red >> 16) & 255, g = (green >> 8) & 255, b = blue & 255;
+                const unsigned a = std::max({static_cast<unsigned>(red >> 24), static_cast<unsigned>(green >> 24),
+                    static_cast<unsigned>(blue >> 24), r, g, b});
+                if (!(row[static_cast<size_t>(x)] >> 24)) continue;
+                line[x] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+            if (band) {
+                const Rgb tint = band->tint == 0 ? post.tint_a : band->tint == 1 ? post.tint_b : post.tint_hot;
+                const double k = 0.30 * strength;
+                for (int x = 0; x < post.width; ++x) {
+                    if (!(line[x] >> 24)) continue;
+                    line[x] = add_light(line[x], tint.r * k, tint.g * k, tint.b * k);
+                }
+            }
+        }
+        if (post.roll) {
+            const double d = std::abs(y - band_center) / reach;
+            if (d < 1) {
+                double k = 0.075 * (1 - d) * (1 - d);
+                if (y - band_center > 0 && y - band_center < unit) k += 0.16;
+                for (int x = 0; x < post.width; ++x) {
+                    if ((line[x] >> 24) < 8) continue;
+                    line[x] = add_light(line[x], tr * k, tg * k, tb * k);
+                }
+            }
+        }
+        if (post.scanlines && (y / unit) % 3 == 2) {
+            for (int x = 0; x < post.width; ++x) {
+                const std::uint32_t p = line[x];
+                if ((p >> 24) < 8) continue;
+                const unsigned r = ((p >> 16) & 255) * 13 / 16, g = ((p >> 8) & 255) * 13 / 16, b = (p & 255) * 13 / 16;
+                line[x] = (p & 0xFF000000u) | (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+}
+// pour()：返回贴上去的预乘图（和位置）以及之后的火星方块。
+struct Pour {
+    std::vector<std::uint32_t> sheet;
+    long x = 0, y = 0, w = 0, h = 0;
+    std::vector<Fill> sparks;
+};
+Pour pour(long L, long T, long R, long B, int dpi, double t, const Glow& glow) {
+    Pour out;
+    const int width = int(R - L), height = int(B - T);
+    if (width < 16 || height < 8 || t <= 0 || t >= 1) return out;
+    const int band = std::max(14, int(scale(230, dpi)));
+    const double strength = std::sin(t * 3.141592653589793);
+    const int head = static_cast<int>(L + t * (width + band));
+    const int left = int(L);
+    const int right = std::min(int(R), head);
+    if (right - left < 2) return out;
+    const int span_w = right - left;
+    const double decay = std::max(8.0, double(band) * 0.42);
+    out.sheet.assign(size_t(span_w) * height, 0);
+    out.x = L; out.y = T; out.w = span_w; out.h = height;
+    const double edge = std::max(2.0, height * 0.06);
+    const Rgb cool = mix(glow.c, glow.deep, 0.55);
+    for (int y = 0; y < height; ++y) {
+        const double fy = double(y);
+        const double wall = std::min(1.0, std::min(fy, height - 1 - fy) / edge);
+        const double pool = std::pow(wall, 0.55);
+        const double wob = (std::sin(fy * 0.055 + t * 7.0) * 0.6 + std::sin(fy * 0.017 - t * 3.3) * 0.4)
+            * scale(7, dpi) * (0.35 + 0.65 * strength);
+        const double front = double(head) + wob;
+        for (int x = 0; x < span_w; ++x) {
+            const double dist = front - double(left + x);
+            if (dist < 0) continue;
+            const double k = std::exp(-dist / decay);
+            double alpha = (0.05 + 0.42 * k) * strength * pool;
+            if (dist < scale(3, dpi)) alpha += 0.22 * strength * pool;
+            alpha = std::min(0.55, std::max(0.0, alpha));
+            const unsigned a = static_cast<unsigned>(255 * alpha);
+            const Rgb molten = mix(cool, glow.hot, std::pow(k, 2.2));
+            out.sheet[size_t(y) * span_w + x] = (a << 24) | ((unsigned(molten.r) * a / 255) << 16)
+                | ((unsigned(molten.g) * a / 255) << 8) | (unsigned(molten.b) * a / 255);
+        }
+    }
+    unsigned random = 0x2f9e1du;
+    for (int i = 0; i < 10; ++i) {
+        const double along = random_unit(random);
+        const double up = random_unit(random);
+        const double life = std::fmod(along + t * 2.2, 1.0);
+        const int px = head - static_cast<int>(life * band * 0.85);
+        const int py = int(T) + static_cast<int>((0.15 + 0.85 * up) * height - std::sin(life * 3.141592653589793) * scale(9, dpi));
+        if (px <= L + 1 || px >= R - 2 || py <= T + 1) continue;
+        const long dot = std::max(1L, scale(up > 0.8 ? 2 : 1, dpi));
+        const Rgb spark = mix(glow.c, glow.hot, 0.45 + 0.5 * up);
+        out.sparks.push_back({px - dot, py - dot, px + dot, py + dot, mix(glow.deep, spark, 0.30 * strength)});
+        out.sparks.push_back({px, py, px + dot, py + dot, mix(glow.deep, spark, strength * (0.4 + 0.6 * up))});
+    }
     return out;
 }
 }  // namespace legacy
@@ -1085,6 +1239,114 @@ void test_legacy_border() {
     }
 }
 
+void test_legacy_post() {
+    std::printf("legacy scanlines / glitch\n");
+    const legacy::Glow glow{{2, 8, 5}, {0x45, 0xE8, 0x8F}, {0x56, 0xD8, 0xFF}, {0xFF, 0xAE, 0x4D}, {0xF4, 0xFF, 0xE9}};
+    auto doc = parse_json(R"({"glow_deep": "#020805", "glow_a": "#45E88F", "glow_b": "#56D8FF", "glow_c": "#FFAE4D",
+        "glow_hot": "#F4FFE9", "presets": ["glitch", "scanlines"]})");
+    std::uint32_t random = 99;
+    const auto next = [&] { random = random * 1664525u + 1013904223u; return random >> 8; };
+    for (const int dpi : {96, 144, 192}) {
+        const double s = dpi / 96.0;
+        const int W = 300, H = 90, margin = 7, stride = W + 2 * margin, rows = H + 2 * margin;
+        for (const double t : {0.0, 0.1, 0.2, 0.3, 0.33, 0.6}) {
+            std::vector<std::uint32_t> source(static_cast<size_t>(stride) * rows);
+            for (auto& p : source) {
+                const unsigned a = next() % 5 == 0 ? 0 : next() % 256;
+                const unsigned r = a ? next() % (a + 1) : 0, g = a ? next() % (a + 1) : 0, b = a ? next() % (a + 1) : 0;
+                p = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+            Runtime runtime;
+            runtime.load(doc.value);
+            Painter painter;
+            const auto painted = painter.load(runtime, doc.value);
+            for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+            Layout layout;
+            layout.panel = {0, 0, W / s, H / s};
+            layout.dpi = s;
+            runtime.set_layout(layout);
+            const double start = 8.4;   // 4.2 秒的整数倍：光带相位从 0 开始，和旧的毫秒钟对得上
+            runtime.dispatch({EventKind::open}, start);
+            runtime.advance(start + t);
+            std::uint32_t seed = 0;
+            for (const auto& instance : runtime.instances())
+                if (instance.effect->id == "glitch.open") seed = instance.seed;
+            auto mine = source;
+            painter.filter(runtime, {mine.data(), stride, margin, margin, W, H}, s);
+            auto old = source;
+            legacy::CyberPost post;
+            post.pixels = old.data();
+            post.stride = stride;
+            post.left = post.top = margin;
+            post.width = W;
+            post.height = H;
+            post.dpi = dpi;
+            post.scanlines = post.roll = true;
+            post.now = static_cast<unsigned long long>(std::llround((start + t) * 1000)) % 4200;
+            post.glitch = t < 0.34 ? (t * 1000) / 340.0 : -1;
+            post.glitch_age = static_cast<unsigned long long>(std::llround(t * 1000));
+            post.seed = seed;
+            post.tint_a = glow.a;
+            post.tint_b = glow.b;
+            post.tint_hot = glow.hot;
+            legacy::cyber_post(post);
+            size_t differ = 0;
+            for (size_t k = 0; k < old.size(); ++k) differ += old[k] != mine[k];
+            if (differ) {
+                std::printf("  post dpi %d t %.2f: %zu pixels differ; rows:", dpi, t, differ);
+                for (int y = 0; y < rows; ++y)
+                    for (int x = 0; x < stride; ++x)
+                        if (old[size_t(y) * stride + x] != mine[size_t(y) * stride + x]) { std::printf(" %d", y - margin); break; }
+                std::printf("\n");
+            }
+            CHECK(differ == 0);
+        }
+    }
+}
+
+void test_legacy_pour() {
+    std::printf("legacy pour\n");
+    const legacy::Glow glow{{2, 8, 5}, {0x45, 0xE8, 0x8F}, {0x56, 0xD8, 0xFF}, {0xFF, 0xAE, 0x4D}, {0xF4, 0xFF, 0xE9}};
+    auto doc = parse_json(R"({"glow_deep": "#020805", "glow_a": "#45E88F", "glow_b": "#56D8FF", "glow_c": "#FFAE4D",
+        "glow_hot": "#F4FFE9", "presets": ["pour"]})");
+    for (const int dpi : {96, 120, 144, 192}) {
+        const double s = dpi / 96.0;
+        const long W = 661, H = 187;
+        for (const double t : {0.05, 0.2, 0.37, 0.53, 0.71, 0.93}) {   // 避开 0.5：液面头正好落在整数上，浮点差一点就差一列
+            Runtime runtime;
+            runtime.load(doc.value);
+            Painter painter;
+            const auto painted = painter.load(runtime, doc.value);
+            for (const auto& line : painted.lines) std::printf("  paint: %s\n", line.c_str());
+            Layout layout;
+            layout.panel = {0, 0, W / s, H / s};
+            layout.inner = {1 / s, 1 / s, (W - 2) / s, (H - 2) / s};
+            layout.dpi = s;
+            runtime.set_layout(layout);
+            runtime.dispatch({EventKind::open}, 1);
+            Event key{EventKind::key};
+            key.count = 1;
+            runtime.dispatch(key, 2);
+            runtime.advance(2 + t * 0.76);
+            Recording calls;
+            painter.paint(runtime, Layer::base, calls, s, 0, 0);
+            const auto old = legacy::pour(1, 1, W - 1, H - 1, dpi, t, glow);
+            size_t differ = old.sheet.size() == calls.sheet.size() ? 0 : 1;
+            for (size_t k = 0; !differ && k < old.sheet.size(); ++k) differ += old.sheet[k] != calls.sheet[k];
+            const bool placed = old.x == calls.sheet_x && old.y == calls.sheet_y && old.w == calls.sheet_w && old.h == calls.sheet_h;
+            if (differ || !placed)
+                std::printf("  pour dpi %d t %.2f: sheet %ldx%ld vs %ldx%ld, %zu pixels differ\n", dpi, t, old.w, old.h,
+                    calls.sheet_w, calls.sheet_h, differ);
+            CHECK(placed && differ == 0);
+            Recording sparks;
+            for (const auto& call : calls.calls) if (call.op != "sheet") sparks.calls.push_back(call);
+            char what[64];
+            std::snprintf(what, sizeof(what), "pour sparks dpi %d t %.2f", dpi, t);
+            CHECK(same_fills(old.sparks, sparks.calls, what));
+        }
+    }
+}
+
 void test_presets() {
     std::printf("presets\n");
     std::string error;
@@ -1290,6 +1552,8 @@ int main(int argc, char** argv) {
     test_legacy_seal_seam();
     test_legacy_decode();
     test_legacy_border();
+    test_legacy_post();
+    test_legacy_pour();
     fuzz(budget);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -15,6 +15,9 @@
 //   seam        —— 熔线（环绕皮肤：拼音行下的分隔线上流过一段熔液）
 //   seal        —— 落款（文末右下角砸下一枚朱印）
 //   decode      —— 乱码解码：打开 / 敲键后每个候选先是乱码，再从左到右逐字解出来
+//   scanlines   —— CRT 扫描线 + 刷新光带（post 层滤镜）
+//   glitch      —— 打开 / 敲键时的信号撕裂（post 层滤镜）
+//   pour        —— 浇铸（敲键后一片熔液漫过版面）
 //   stars       —— 底板上的星点（sparkles / modules.stars）；GPU 星场（光层）仍是旧代码
 //
 // 写法说明：旧实现都在设备像素上取整（scale() = MulDiv(v, dpi, 96)，int 截断），
@@ -305,6 +308,77 @@ constexpr const char* border = R"json({
       { "width": "max(1, round(2 * dpi)) / dpi", "color": "snap(mix($core, border, 0.65))" },
       { "width": "max(1, round(dpi)) / dpi", "color": "$finish" } ] } ] })json";
 
+// CRT 扫描线：每 3 行暗一行，外加一道 4.2 秒从上到下扫一遍的刷新光带。光带在最后一次输入后再走 30 秒才停
+// （旧代码靠星轨一直刷新，光带永远在走；引擎不允许永远在后台转的动画，§7.3）。
+constexpr const char* scanlines = R"json([
+  { "type": "filter", "id": "scanlines.roll", "layer": "post", "until_idle": 30, "kind": "band", "when": "motion > 0",
+    "center": "(-max(6, round(panel.h * dpi) * 0.22) + fract(now / 4.2) * (round(panel.h * dpi) + 2 * max(6, round(panel.h * dpi) * 0.22))) / dpi",
+    "reach": "max(6, round(panel.h * dpi) * 0.22) / dpi",
+    "amount": 0.075, "edge": 0.16, "color": "glow_b" },
+  { "type": "filter", "id": "scanlines", "layer": "post", "static": true, "kind": "scanlines" }
+])json";
+
+// 信号撕裂：打开时 0.34 秒、每次敲键 0.23 秒，横向错位条带 + 红蓝分离 + 霓虹染色，越往后越弱。
+constexpr const char* glitch_body = R"json(
+  { "type": "filter", "id": "glitch.$on", "layer": "post", "kind": "tear", "on": $events, "duration": $seconds,
+    "retrigger": "restart",
+    "strength": "(1 - p) ^ 1.4",
+    "split": "max(p < 0.55 ? 1 : 0, round(round(4 * dpi) * (1 - p) ^ 1.4)) / dpi",
+    "tints": ["glow_a", "glow_b", "glow_hot"] })json";
+
+std::string glitch_json() {
+    const auto fill = [](std::string body, const char* on, const char* events, const char* seconds) {
+        for (const auto& [key, value] : {std::pair<std::string, std::string>{"$on", on}, {"$events", events}, {"$seconds", seconds}})
+            for (size_t at = body.find(key); at != std::string::npos; at = body.find(key, at)) body.replace(at, key.size(), value);
+        return body;
+    };
+    return "[" + fill(glitch_body, "open", "\"open\"", "0.34") + "," + fill(glitch_body, "key", "[\"key\", \"backspace\"]", "0.23") + "]";
+}
+
+// 浇铸：敲键后一炉熔液从左边斜着漫过整块版面（0.76 秒），前沿是发白的液面，后面拖着冷却中的暗橘；
+// 液面顶上溅出 10 粒火星。火星位置是旧代码固定种子 0x2f9e1d 的随机序列，原样写成常量。
+constexpr const char* pour = R"json([
+  { "type": "wash", "id": "pour", "on": ["key", "backspace"], "duration": 0.76, "retrigger": "ignore", "layer": "base",
+    "around": "inner",
+    "let": {
+      "L": "round(inner.x * dpi)", "T": "round(inner.y * dpi)",
+      "W": "round(inner.w * dpi)", "H": "round(inner.h * dpi)",
+      "band": "max(14, round(230 * dpi))",
+      "strength": "sin(p * 3.141592653589793)",
+      "head": "floor(L + p * (W + band))",
+      "fy": "row * dpi",
+      "edge": "max(2, H * 0.06)",
+      "pool": "min(1, min(fy, H - 1 - fy) / edge) ^ 0.55",
+      "wob": "(sin(fy * 0.055 + p * 7) * 0.6 + sin(fy * 0.017 - p * 3.3) * 0.4) * round(7 * dpi) * (0.35 + 0.65 * strength)"
+    },
+    "front": "(head + wob) / dpi", "limit": "head / dpi", "weight": "strength * pool",
+    "decay": "max(8, band * 0.42) / dpi", "base": 0.05, "gain": 0.42,
+    "lip": "round(3 * dpi) / dpi", "lip_alpha": 0.22, "cap": 0.55, "gamma": 2.2,
+    "cool": "snap(mix(glow_c, glow_deep, 0.55))", "hot": "glow_hot" },
+  { "type": "particles", "id": "pour.sparks", "on": ["key", "backspace"], "duration": 0.76, "retrigger": "ignore",
+    "layer": "base", "count": 10,
+    "let": {
+      "L": "round(inner.x * dpi)", "T": "round(inner.y * dpi)",
+      "W": "round(inner.w * dpi)", "H": "round(inner.h * dpi)",
+      "band": "max(14, round(230 * dpi))",
+      "strength": "sin(p * 3.141592653589793)",
+      "head": "floor(L + p * (W + band))",
+      "along": "pick(i, 0.6589131355285645, 0.699068009853363, 0.9742391705513, 0.2482086420059204, 0.054458796977996826, 0.36202192306518555, 0.19587409496307373, 0.997151255607605, 0.3102237582206726, 0.880736231803894)",
+      "up": "pick(i, 0.7066949605941772, 0.4934546947479248, 0.7456871867179871, 0.7871361374855042, 0.3147144317626953, 0.8465423583984375, 0.6337457895278931, 0.4321334958076477, 0.45272231101989746, 0.771994411945343)",
+      "life": "fract(along + p * 2.2)",
+      "sx": "head - floor(life * band * 0.85)",
+      "raw": "(0.15 + 0.85 * up) * H - sin(life * 3.141592653589793) * round(9 * dpi)",
+      "sy": "T + (raw < 0 ? ceil(raw) : floor(raw))",
+      "dot": "max(1, round((up > 0.8 ? 2 : 1) * dpi))",
+      "spark": "snap(mix(glow_c, glow_hot, 0.45 + 0.5 * up))"
+    },
+    "alpha": "W >= 16 and H >= 8 and p > 0 and p < 1 and sx > L + 1 and sx < L + W - 2 and sy > T + 1 ? 1 : 0",
+    "x": "(sx - dot) / dpi", "y": "(sy - dot) / dpi", "size": "2 * dot / dpi",
+    "color": "mix(glow_deep, spark, 0.30 * strength)",
+    "parts": [ { "x": "sx / dpi", "y": "sy / dpi", "w": "dot / dpi", "h": "dot / dpi",
+                 "color": "mix(glow_deep, spark, strength * (0.4 + 0.6 * up))" } ] }
+])json";
+
 struct Param {
     const char* name;
     const char* fallback;
@@ -325,6 +399,9 @@ const std::vector<Preset>& presets() {
             {"core", "#9468FF"}, {"finish", "#DCE0FF"}}},
         {"seal", seal_json(), {}},
         {"decode", decode, {}},
+        {"scanlines", scanlines, {}},
+        {"glitch", glitch_json(), {}},
+        {"pour", pour, {}},
         {"stars", stars, {{"count", "40"}, {"orbit", "0"}, {"base", "#161330"}, {"warm", "#FFE09A"},
             {"middle", "#BF97FF"}, {"cool", "#9CDAFF"}}},
     };

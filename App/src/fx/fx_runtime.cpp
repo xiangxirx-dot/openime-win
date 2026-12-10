@@ -23,7 +23,7 @@ constexpr std::pair<EventKind, const char*> event_names[]{
 };
 
 constexpr const char* known_types[]{
-    "shape", "particles", "trace", "image", "text_fx", "filter", "group", "set", "scene", "clip", "native",
+    "shape", "particles", "trace", "wash", "image", "text_fx", "filter", "group", "set", "scene", "clip", "native",
 };
 
 constexpr const char* palette_names[]{
