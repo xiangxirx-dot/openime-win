@@ -1,0 +1,36 @@
+expressions
+random / noise
+  random_unit(1,2,3,4) = 0.667791128  noise1(0.5) = 0.614894569  noise2(0.25,0.75) = 0.459225009
+json
+runtime
+  log: effects[8]（future） hologram：这一版输入法不认识这种积木，跳过
+  log: effects[9]（broken） shape：opacity 编译失败：表达式不完整（第 4 个字节），跳过
+  log: effects[10]（badcolor） shape：opacity 的类型不对，跳过
+  log: effects[11]（badevent） shape：不认识的事件 teleport，跳过
+  log: effects[12] set：没有状态变量 nope，跳过
+  log: effects[13]（nosample） shape：opacity 编译失败：sample() 只能用在 on: close 的效果里（第 6 个字节），跳过
+  log: effects[14]（forever） shape：常驻效果没写 until_idle 或 static，按 until_idle = 5 秒处理
+presets
+legacy patrol
+group
+  log: group 里不能再放 group 或非对象，跳过一项
+  log: group 里不能再放 group 或非对象，跳过一项
+  log: group 里不能再放 group 或非对象，跳过一项
+legacy arrow_glow
+legacy seal / seam
+legacy decode
+legacy border
+legacy scanlines / glitch
+legacy pour
+legacy orbit / exit
+legacy resize / fade
+legacy reveal / cut
+legacy layers / mist
+legacy sonar
+  #60 旧 rect (325,43,330,44) w0 4FA09CFF / 新 rect (325,43,330,44) w0 50A09CFF
+  FAIL sonar on dpi 192 361x97 echo @2400: 旧 100 条 / 新 100 条
+  FAIL line 2181: same_calls(old, calls.calls, what)
+bench mask 690x260: engine 18.58 ms, legacy 3.89 ms per frame (1)
+fuzz 20s
+  7706000 条表达式，52007 条编译通过
+3031 checks, 1 failures

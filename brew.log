@@ -1,0 +1,20 @@
+[34m==>[0m [1mPouring snappy--1.3.1.arm64_sequoia.bottle.tar.gz[0m
+🍺  /opt/homebrew/Cellar/snappy/1.3.1: 20 files, 171.6KB
+[32m==>[0m [1mInstalling librime dependency: [32mleveldb[39m (1.23_2)[0m
+[34m==>[0m [1mPouring leveldb--1.23_2.arm64_sequoia.bottle.tar.gz[0m
+🍺  /opt/homebrew/Cellar/leveldb/1.23_2: 32 files, 817.4KB
+[32m==>[0m [1mInstalling librime dependency: [32mlua[39m (5.5.1)[0m
+[34m==>[0m [1mPouring lua--5.5.1.arm64_sequoia.bottle.tar.gz[0m
+🍺  /opt/homebrew/Cellar/lua/5.5.1: 30 files, 928.1KB
+[32m==>[0m [1mInstalling librime dependency: [32mmarisa[39m (0.3.1)[0m
+[34m==>[0m [1mPouring marisa--0.3.1.arm64_sequoia.bottle.tar.gz[0m
+🍺  /opt/homebrew/Cellar/marisa/0.3.1: 30 files, 571.4KB
+[32m==>[0m [1mInstalling librime dependency: [32mopencc[39m (1.4.2)[0m
+[34m==>[0m [1mPouring opencc--1.4.2.arm64_sequoia.bottle.tar.gz[0m
+🍺  /opt/homebrew/Cellar/opencc/1.4.2: 94 files, 21.9MB
+[32m==>[0m [1mInstalling librime dependency: [32myaml-cpp[39m (0.9.0)[0m
+[34m==>[0m [1mPouring yaml-cpp--0.9.0.arm64_sequoia.bottle.tar.gz[0m
+🍺  /opt/homebrew/Cellar/yaml-cpp/0.9.0: 51 files, 458.1KB
+[32m==>[0m [1mInstalling [32mlibrime[39m[0m
+[34m==>[0m [1mPouring librime--1.17.0_2.arm64_sequoia.bottle.tar.gz[0m
+🍺  /opt/homebrew/Cellar/librime/1.17.0_2: 23 files, 4.7MB

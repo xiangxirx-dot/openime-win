@@ -1,0 +1,54 @@
+-- The C compiler identification is AppleClang 17.0.0.17000013
+-- The CXX compiler identification is AppleClang 17.0.0.17000013
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- The OBJCXX compiler identification is AppleClang 17.0.0.17000013
+-- Detecting OBJCXX compiler ABI info
+-- Detecting OBJCXX compiler ABI info - done
+-- Check for working OBJCXX compiler: /usr/bin/c++ - skipped
+-- librime: /opt/homebrew/opt/librime/lib/librime.dylib
+-- Configuring done (3.6s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/runner/work/openime-win/openime-win/mac-build
+[  4%] Building CXX object CMakeFiles/openime-skin.dir/Users/runner/work/openime-win/openime-win/App/src/candidate_skin.cpp.o
+[  8%] Building CXX object CMakeFiles/openime-fx.dir/Users/runner/work/openime-win/openime-win/App/src/fx/fx_json.cpp.o
+[ 12%] Building CXX object CMakeFiles/openime-fx.dir/Users/runner/work/openime-win/openime-win/App/src/fx/fx_expr.cpp.o
+[ 16%] Building CXX object CMakeFiles/openime-fx.dir/Users/runner/work/openime-win/openime-win/App/src/fx/fx_paint.cpp.o
+[ 20%] Building CXX object CMakeFiles/openime-fx.dir/Users/runner/work/openime-win/openime-win/App/src/fx/fx_presets.cpp.o
+[ 24%] Building CXX object CMakeFiles/openime-engine.dir/Users/runner/work/openime-win/openime-win/App/src/engine.cpp.o
+[ 28%] Building CXX object CMakeFiles/openime-fx.dir/Users/runner/work/openime-win/openime-win/App/src/fx/fx_runtime.cpp.o
+[ 32%] Building CXX object CMakeFiles/openime-engine.dir/Users/runner/work/openime-win/openime-win/App/src/split.cpp.o
+[ 36%] Building CXX object CMakeFiles/openime-engine.dir/Users/runner/work/openime-win/openime-win/App/src/shuangpin.cpp.o
+[ 40%] Building CXX object CMakeFiles/openime-engine.dir/engine/rime_backend_mac.cpp.o
+[ 44%] Building CXX object CMakeFiles/openime-engine.dir/engine/char_lm_stub.cpp.o
+[ 48%] Linking CXX static library libopenime-skin.a
+[ 48%] Built target openime-skin
+[ 52%] Building OBJCXX object CMakeFiles/openime-render.dir/render/skin_render.mm.o
+[ 56%] Linking CXX static library libopenime-fx.a
+[ 56%] Built target openime-fx
+[ 60%] Building CXX object CMakeFiles/fx_test.dir/Users/runner/work/openime-win/openime-win/App/src/fx/fx_test.cpp.o
+[ 64%] Linking CXX static library libopenime-render.a
+[ 64%] Built target openime-render
+[ 68%] Building OBJCXX object CMakeFiles/skin_preview.dir/tools/skin_preview.mm.o
+[ 72%] Linking CXX executable skin_preview
+[ 72%] Built target skin_preview
+[ 76%] Linking CXX static library libopenime-engine.a
+[ 76%] Built target openime-engine
+[ 80%] Building OBJCXX object CMakeFiles/OpenIME.dir/Sources/main.mm.o
+[ 84%] Building OBJCXX object CMakeFiles/OpenIME.dir/Sources/OpenIMEInputController.mm.o
+[ 88%] Building CXX object CMakeFiles/openime-cli.dir/tools/cli.cpp.o
+[ 92%] Linking CXX executable openime-cli
+[ 92%] Built target openime-cli
+[ 96%] Linking CXX executable pkg/OpenIME.app/Contents/MacOS/OpenIME
+复制 rime-data 与基础词表进包
+[ 96%] Built target OpenIME
+[100%] Linking CXX executable fx_test
+[100%] Built target fx_test
