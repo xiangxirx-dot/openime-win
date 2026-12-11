@@ -50,20 +50,28 @@ jobs:
       - name: Package and test Windows installer
         shell: pwsh
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\OpenIME.iss
-          if ($LASTEXITCODE) { throw 'Installer build failed' }
-          $setup = 'App\build\installer\OpenIME-Setup-x64.exe'
-          $app = "$env:ProgramFiles\OpenIME"
-          $com = 'HKLM:\SOFTWARE\Classes\CLSID\{D82DB557-F1DE-4FAD-9EB9-EC300FFC059A}\InprocServer32'
-          $tip = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{D82DB557-F1DE-4FAD-9EB9-EC300FFC059A}\LanguageProfile\0x00000804\{9CC05222-FB72-425E-9002-AE6ACDAF94F6}'
-          foreach ($pass in 1..2) {
-            $r = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-            if ($r.ExitCode -or (Get-Item $com).GetValue('') -ne "$app\LocalPinyin.dll" -or !(Test-Path $tip)) { throw "Registration failed on pass $pass" }
+          try {
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (!(Test-Path $iscc)) { throw "ISCC not found at $iscc" }
+            $out = & $iscc installer\OpenIME.iss 2>&1
+            if ($LASTEXITCODE) { throw ('Installer build failed: ' + (($out | Select-Object -Last 12) -join ' | ')) }
+            $setup = 'App\build\installer\OpenIME-Setup-x64.exe'
+            $app = "$env:ProgramFiles\OpenIME"
+            $com = 'HKLM:\SOFTWARE\Classes\CLSID\{D82DB557-F1DE-4FAD-9EB9-EC300FFC059A}\InprocServer32'
+            $tip = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{D82DB557-F1DE-4FAD-9EB9-EC300FFC059A}\LanguageProfile\0x00000804\{9CC05222-FB72-425E-9002-AE6ACDAF94F6}'
+            foreach ($pass in 1..2) {
+              $r = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+              if ($r.ExitCode -or (Get-Item $com).GetValue('') -ne "$app\LocalPinyin.dll" -or !(Test-Path $tip)) { throw "Registration failed on pass $pass (exit $($r.ExitCode), com $(Test-Path $com), tip $(Test-Path $tip))" }
+            }
+            $r = Start-Process "$app\settings\OpenIMESettings.exe" -ArgumentList '--enable-profile' -Wait -PassThru
+            if ($r.ExitCode) { throw "Windows could not enable the profile (exit $($r.ExitCode))" }
+            $r = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+            if ($r.ExitCode -or (Test-Path $com) -or (Test-Path $tip) -or (Test-Path "$app\LocalPinyin.dll")) { throw "Uninstall failed (exit $($r.ExitCode), com $(Test-Path $com), tip $(Test-Path $tip), dll $(Test-Path "$app\LocalPinyin.dll"))" }
+          } catch {
+            # 出错原因写成注解：不登录也能通过 API 读到
+            Write-Output "::error title=installer::$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+            exit 1
           }
-          $r = Start-Process "$app\settings\OpenIMESettings.exe" -ArgumentList '--enable-profile' -Wait -PassThru
-          if ($r.ExitCode) { throw 'Windows could not enable the profile' }
-          $r = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-          if ($r.ExitCode -or (Test-Path $com) -or (Test-Path $tip) -or (Test-Path "$app\LocalPinyin.dll")) { throw 'Uninstall failed' }
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
