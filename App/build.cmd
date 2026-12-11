@@ -41,6 +41,8 @@ if exist "..\tests\corpus.txt" .\smoke.exe --corpus "..\tests\corpus.txt" || exi
 popd
 if /I "%~1"=="--reload" goto publish_reload
 call "%~dp0..\settings\settings.cmd" || exit /b 1
+rem CI 机器上没有注册输入法，部署无处可去；只构建和测试
+if defined GITHUB_ACTIONS exit /b 0
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0deploy.ps1" || exit /b 1
 exit /b 0
 

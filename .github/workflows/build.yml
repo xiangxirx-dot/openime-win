@@ -32,6 +32,17 @@ jobs:
         shell: cmd
         run: App\build.cmd
 
+      - name: Prebuild Rime dictionary bins
+        # rime-data\build 不进版本库；安装包要预置它，这里现编一份再放进 App\build
+        shell: pwsh
+        run: |
+          python Addons\tools\check_bins.py --refresh
+          if ($LASTEXITCODE) { throw 'Rime prebuild failed' }
+          python Addons\tools\check_bins.py
+          if ($LASTEXITCODE) { throw 'Prebuilt bins do not match the dictionary' }
+          New-Item -ItemType Directory -Force -Path 'App\build\rime-data\build' | Out-Null
+          Copy-Item 'resources\rime\runtime\rime-data\build\*' 'App\build\rime-data\build' -Force
+
       - name: Report binary size
         shell: pwsh
         run: Get-ChildItem App\build\*.dll, App\build\smoke.exe | Select-Object Name, Length
