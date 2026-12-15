@@ -100,7 +100,7 @@ public:
     }
     bool start(HWND window, UINT id, double interval_ms) {
         if (!window) return false;
-        const double period = std::max(interval_ms, refresh_period_ms(window));
+        const double period = std::max({interval_ms, refresh_period_ms(window), floor_ms_.load()});
         std::lock_guard<std::mutex> lock(mutex_);
         const double now = precise_ms();
         auto at = find(window, id);
@@ -117,6 +117,8 @@ public:
         SetEvent(wake_);
         return true;
     }
+    // 画质档位的帧间隔下限（像素档 30 fps）：所有特效帧都不比它快。
+    void set_floor(double ms) { floor_ms_ = ms; }
     void stop(HWND window, UINT id) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto at = find(window, id);
@@ -225,6 +227,7 @@ private:
     }
 
     std::mutex mutex_;
+    std::atomic<double> floor_ms_{0};
     std::vector<Slot> slots_;
     HANDLE wake_ = nullptr;
     HMODULE module_ = nullptr;
@@ -549,6 +552,19 @@ int theme_mode() {
             RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
         return 0;
     return value > 2 ? 0 : static_cast<int>(value);
+}
+
+// 设置面板里的「画质」滑块（GPU 渲染器设计 §7）：0 像素 / 1 标准 / 2 极致 / 3 Ultra，默认 1。
+// 和明暗一样每次弹出读一次，改完下一次弹出生效。OPENIME_QUALITY 环境变量优先（调试、录屏用）。
+int quality_setting() {
+    char forced[4]{};
+    if (GetEnvironmentVariableA("OPENIME_QUALITY", forced, sizeof(forced)) > 0 && forced[0] >= '0' && forced[0] <= '3')
+        return forced[0] - '0';
+    DWORD value = 1, size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\XiangLocalPinyinSettings", L"quality",
+            RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+        return 1;
+    return value > 3 ? 1 : static_cast<int>(value);
 }
 
 SkinPalette palette(const CandidateSkin& skin) {
@@ -1319,6 +1335,7 @@ void CandidatePopup::fx_commit(size_t index, RECT box, bool closing) {
     {
         const std::lock_guard<std::mutex> guard(fx_->lock);
         fx_->runtime.set_reduced_motion(!effects_enabled_);
+        fx_->runtime.set_quality(quality_);
         const double now = fx_seconds(frame_clock());
         fx_->last_event = now;
         fx_->runtime.dispatch(event, now);
@@ -1350,6 +1367,7 @@ void CandidatePopup::fx_event(int kind, double a, double b) {
     {
         const std::lock_guard<std::mutex> guard(fx_->lock);
         fx_->runtime.set_reduced_motion(!effects_enabled_);
+        fx_->runtime.set_quality(quality_);
         const double now = fx_seconds(frame_clock());
         fx_->last_event = now;
         fx_->runtime.dispatch(event, now);
@@ -2220,6 +2238,9 @@ void CandidatePopup::update_effects(bool opening) {
         BOOL enabled = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
         effects_enabled_ = allow_effects_ && enabled && !high_contrast();
+        // GPU 渲染器（R2 起）就绪之前，极致 / Ultra 按标准档画。
+        quality_ = std::min(quality_setting(), 1);
+        pacer().set_floor(quality_ == 0 ? 1000.0 / 30.0 : 0.0);
         fx_event(static_cast<int>(openime::fx::EventKind::open));
         if (skin_.border_reveal_ms && effects_enabled_) border_start_ = frame_clock();
     }

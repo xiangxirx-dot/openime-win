@@ -96,6 +96,7 @@ struct Effect {
     double until_idle = 0;     // 常驻效果：距最后一次输入多少秒后冻结（0 = 不冻结，配合 still）
     bool still = false;        // "static": true —— 只画一次
     bool hold = false;         // "hold": true —— 上屏关闭面板时，宿主留着窗口把它播完（on: commit 的积木）
+    int min_quality = 0;       // 画质档位低于它就不触发；没写时 particles / filter 为 1，其余为 0
     double settle = 0;         // >0：开始后这么多秒定格不再动（clip 的 hold：播完停在最后一帧）
     Retrigger retrigger = Retrigger::restart;
     Layer layer = Layer::glow;
@@ -156,6 +157,9 @@ public:
     void set_color(std::string_view name, Value color);
     // 系统"减少动态效果" / 关闭动画：所有积木直接跳到静止状态（§7.3、§13）。
     void set_reduced_motion(bool on) { reduced_motion_ = on; }
+    // 画质档位（GPU 渲染器设计 §7）：0 像素、1 标准、2 极致、3 Ultra。低于积木 min_quality 的不触发。
+    void set_quality(int quality) { quality_ = quality < 0 ? 0 : (quality > 3 ? 3 : quality); }
+    int quality() const { return quality_; }
     // 对照截图 / 调试：每个实例都定格在自己的局部时间 t = seconds（< 0 取消）。定格时实例不会播完、不出帧。
     void set_freeze(double seconds) { freeze_ = seconds; }
 
@@ -176,7 +180,7 @@ public:
     // 槽位数组（画布层在逐粒子求值前写 i / u / x / y 等）。
     Value* slots() { return slots_.data(); }
     struct Slots {
-        std::uint16_t t, p, now, i, n, u, x, y, dpi, motion, group_i, group_n;
+        std::uint16_t t, p, now, i, n, u, x, y, dpi, motion, quality, group_i, group_n;
     };
     const Slots& slot_of() const { return slot_; }
     // 编译一条属于某个积木的表达式（画布层在后续阶段解析专属字段时用）。
@@ -220,6 +224,7 @@ private:
     double last_input_ = 0;
     double last_state_change_ = -1e9;
     bool reduced_motion_ = false;
+    int quality_ = 1;
     bool open_ = false;
     double freeze_ = -1;
 };

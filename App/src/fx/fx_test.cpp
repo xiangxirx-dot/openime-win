@@ -464,6 +464,55 @@ void test_runtime() {
     CHECK(runtime.instances()[0].seed != first);
 }
 
+// 画质档位（GPU 渲染器设计 §7）：像素档默认不触发粒子和 post 滤镜，min_quality 可以改，组会传下去。
+void test_quality() {
+    auto doc = parse_json(R"({"effects": [
+        {"id": "dots", "type": "particles", "on": "key", "duration": 0.5, "count": 3, "size": 2, "color": "#FFFFFF"},
+        {"id": "scan", "type": "filter", "layer": "post", "on": "key", "duration": 0.5, "kind": "scanlines"},
+        {"id": "ring", "type": "shape", "on": "key", "duration": 0.5, "shape": "rect", "color": "#FFFFFF"},
+        {"id": "lite", "type": "particles", "on": "key", "duration": 0.5, "min_quality": 0, "count": 1, "size": 2, "color": "#FFFFFF"},
+        {"id": "deluxe", "type": "shape", "on": "key", "duration": 0.5, "min_quality": 2, "shape": "rect",
+         "color": "#FFFFFF", "when": "quality * 10"},
+        {"type": "group", "min_quality": 3, "repeat": 2, "effects": [
+            {"id": "ultra", "type": "shape", "on": "key", "duration": 0.5, "shape": "rect", "color": "#FFFFFF"}]}
+    ]})");
+    CHECK(doc.ok);
+    const auto count = [](Runtime& runtime, const char* id) {
+        size_t n = 0;
+        for (const auto& instance : runtime.instances()) n += instance.effect->id.rfind(id, 0) == 0;
+        return n;
+    };
+    const int expect[4][6] = {{0, 0, 1, 1, 0, 0}, {1, 1, 1, 1, 0, 0}, {1, 1, 1, 1, 1, 0}, {1, 1, 1, 1, 1, 2}};
+    const char* ids[6] = {"dots", "scan", "ring", "lite", "deluxe", "ultra"};
+    for (int quality = 0; quality <= 3; ++quality) {
+        Runtime runtime;
+        CHECK(runtime.load(doc.value).skipped == 0);
+        runtime.set_quality(quality);
+        CHECK(runtime.quality() == quality);
+        runtime.dispatch({EventKind::open}, 1);
+        runtime.dispatch({EventKind::key}, 1.1);
+        runtime.advance(1.2);
+        for (int k = 0; k < 6; ++k) {
+            const size_t got = count(runtime, ids[k]);
+            if (got != static_cast<size_t>(expect[quality][k]))
+                std::printf("  quality %d %s: %zu, want %d\n", quality, ids[k], got, expect[quality][k]);
+            CHECK(got == static_cast<size_t>(expect[quality][k]));
+        }
+        if (quality >= 2) {   // 表达式里读得到 quality
+            for (const auto& instance : runtime.instances()) {
+                if (instance.effect->id != "deluxe") continue;
+                Frame frame = runtime.frame_for(instance);
+                CHECK(instance.effect->when && near(instance.effect->when->number(frame), quality * 10));
+            }
+        }
+    }
+    Runtime clamp;
+    clamp.set_quality(9);
+    CHECK(clamp.quality() == 3);
+    clamp.set_quality(-2);
+    CHECK(clamp.quality() == 0);
+}
+
 // ── 模糊测试 ──────────────────────────────────────────────────────────────
 
 struct Rng {
@@ -2653,6 +2702,7 @@ int main(int argc, char** argv) {
     test_random();
     test_json();
     test_runtime();
+    test_quality();
     test_presets();
     test_legacy_patrol();
     test_group();

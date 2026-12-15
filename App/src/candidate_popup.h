@@ -209,6 +209,7 @@ private:
     double hold_ms_{};
     bool effects_enabled_{};
     bool allow_effects_ = true;
+    int quality_ = 1;   // 画质档位（0 像素 / 1 标准；2、3 等 GPU 渲染器）
     bool warmed_{}, flashing_{};
     UINT_PTR warm_timer_{};
     ULONGLONG exit_started_{};

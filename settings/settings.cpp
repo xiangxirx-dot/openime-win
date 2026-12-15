@@ -63,6 +63,7 @@ enum Id {
     kAnimations = 20,
     kTraditional = 21,
     kInlinePreedit = 25,   // 25 行内拼音开关
+    kQualityBase = 26,     // 26 像素 / 27 标准 / 28 极致 / 29 Ultra
     kThemeBase = 22,   // 22 跟随系统 / 23 浅色 / 24 深色
     kClearWords = 30,
     kOpenDir = 31,
@@ -372,6 +373,7 @@ struct Ui {
     // 候选窗明暗：0 跟随系统 / 1 浅色 / 2 深色。面板写进 themeMode，
     // 输入法每次画候选框都重读，所以选完不用重启。
     int theme{};
+    int quality{1};   // 画质档位：0 像素 / 1 标准 / 2 极致 / 3 Ultra
     // 行内拼音：打字时把字母写进文档里（不再只显示在候选框）。
     bool inline_preedit{true};
     std::wstring skin;
@@ -427,6 +429,7 @@ void reload(Ui& ui) {
     ui.animations = settings_bool(L"animations", true);
     ui.traditional = settings_bool(L"traditional", false);
     ui.theme = std::max(0, std::min(2, settings_int(L"themeMode", 0)));
+    ui.quality = std::max(0, std::min(3, settings_int(L"quality", 1)));
     ui.inline_preedit = settings_bool(L"inline_preedit", true);
     ui.skin = settings_string(L"skin");
     // Nothing chosen yet: name whatever is deployed, so the list shows it as active.
@@ -550,6 +553,28 @@ void toggle(Ui& ui, Brushes& brushes, int id, float x, float y, const wchar_t* t
     const float knob_x = on ? x + 46 - 13 - 4 : x + 4;
     ui.target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knob_x + 9, y + 17), 9, 9), brushes.knob);
     label(ui, on ? brushes.text : brushes.muted, text, D2D1::RectF(x + 60, y + 6, row.right, y + 32), ui.body);
+}
+
+// 画质滑块：一条胶囊轨道上四个档位，选中的那一档垫一块高亮的滑块。
+// available 之后的档位（要 GPU 渲染器的极致 / Ultra）先画成灰的、点不动。
+void quality_slider(Ui& ui, Brushes& brushes, int id_base, float x, float y, float w, float h, int active,
+                    int available, const wchar_t* const (&texts)[4]) {
+    const D2D1_ROUNDED_RECT track{D2D1::RectF(x, y, x + w, y + h), h * 0.5f, h * 0.5f};
+    ui.target->FillRoundedRectangle(track, brushes.pill);
+    ui.target->DrawRoundedRectangle(track, brushes.edge, 1.0f);
+    const float cell = w / 4.0f;
+    for (int i = 0; i < 4; ++i) {
+        const D2D1_RECT_F box = D2D1::RectF(x + cell * i, y, x + cell * (i + 1), y + h);
+        const bool open = i <= available;
+        if (open) ui.hit(box, id_base + i);
+        const D2D1_ROUNDED_RECT knob{D2D1::RectF(box.left + 3, box.top + 3, box.right - 3, box.bottom - 3),
+                                     (h - 6) * 0.5f, (h - 6) * 0.5f};
+        if (i == active) ui.target->FillRoundedRectangle(knob, brushes.accent);
+        else if (open && ui.hover == id_base + i) ui.target->FillRoundedRectangle(knob, brushes.selected);
+        ID2D1Brush* ink = i == active ? static_cast<ID2D1Brush*>(brushes.knob)
+                        : open ? static_cast<ID2D1Brush*>(brushes.muted) : static_cast<ID2D1Brush*>(brushes.edge);
+        label(ui, ink, texts[i], box, ui.body_center);
+    }
 }
 
 void tile(Ui& ui, Brushes& brushes, int id, D2D1_RECT_F box, const std::wstring& title,
@@ -1186,6 +1211,19 @@ void paint(Ui& ui) {
         toggle(ui, brushes, kInlinePreedit, 430, metrics.skins_top + 92.0f, L"\u884c\u5185\u62fc\u97f3",
             ui.inline_preedit);
     }
+    // 「画质」：像素（省电，30 帧、不画粒子和滤镜）/ 标准 / 极致 / Ultra。后两档要 GPU 渲染器，还没做好，先灰着。
+    {
+        const wchar_t* const tiers[4] = {L"\u50cf\u7d20", L"\u6807\u51c6", L"\u6781\u81f4", L"Ultra"};
+        constexpr int kAvailableTier = 1;
+        label(ui, brushes.muted, L"\u753b\u8d28",
+            D2D1::RectF(536, metrics.skins_top + 54.0f, 576, metrics.skins_top + 74.0f), ui.caption);
+        quality_slider(ui, brushes, kQualityBase, 576, metrics.skins_top + 46.0f, 256, 34,
+            std::min(ui.quality, kAvailableTier), kAvailableTier, tiers);
+        label(ui, brushes.muted,
+            ui.quality == 0 ? L"\u7701\u7535\uff1a30 \u5e27\u3001\u65e0\u7c92\u5b50"
+                            : L"\u6781\u81f4 / Ultra \u5373\u5c06\u63a8\u51fa",
+            D2D1::RectF(660, metrics.skins_top + 100.0f, 832, metrics.skins_top + 120.0f), ui.caption);
+    }
     label(ui, brushes.muted, L"\u76ae\u80a4",
         D2D1::RectF(48, metrics.skins_top + 136.0f, 200, metrics.skins_top + 156.0f), ui.caption);
     {
@@ -1599,6 +1637,9 @@ void act(Ui& ui, int id, HWND hwnd) {
     } else if (id == kInlinePreedit) {
         ui.inline_preedit = !ui.inline_preedit;
         write_bool(L"inline_preedit", ui.inline_preedit);
+    } else if (id >= kQualityBase && id < kQualityBase + 4) {
+        ui.quality = id - kQualityBase;
+        write_int(L"quality", ui.quality);
     } else if (id >= kThemeBase && id < kThemeBase + 3) {
         ui.theme = id - kThemeBase;
         write_int(L"themeMode", ui.theme);

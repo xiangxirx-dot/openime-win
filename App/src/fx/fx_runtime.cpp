@@ -87,6 +87,7 @@ void Runtime::declare_scope(const Json& skin) {
     slot_.p = scope_.variable("p");
     slot_.now = scope_.variable("now");
     slot_.motion = scope_.variable("motion");   // 1 = 正常，0 = 系统要求减少动态效果
+    slot_.quality = scope_.variable("quality");   // 画质档位 0–3
     slot_.group_i = scope_.variable("group.i");   // group 展开的份号 / 份数（§10.7）
     slot_.group_n = scope_.variable("group.n");
     slot_.i = scope_.variable("i");
@@ -310,7 +311,7 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
                             if (name == key) { existing = std::move(value); return; }
                         members.emplace_back(key, std::move(value));
                     };
-                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static", "settle", "clip", "hold"})
+                    for (const char* key : {"on", "duration", "retrigger", "layer", "priority", "until_idle", "static", "settle", "clip", "hold", "min_quality"})
                         if (group.has(key) && !child.has(key)) set(key, group[key]);
                     for (const char* key : {"when", "opacity"}) {
                         if (!group.has(key)) continue;
@@ -439,6 +440,9 @@ LoadReport Runtime::load(const Json& skin, StateStore* store, std::string store_
         seconds(item["until_idle"], effect.until_idle, 3600);
         effect.still = item["static"].boolean(false);
         effect.hold = item["hold"].boolean(false);
+        // 像素档（0）默认不画粒子和 post 滤镜：老皮肤不改一个字就能变轻。皮肤可以自己写 min_quality 改掉。
+        const int default_quality = effect.type == "particles" || effect.type == "filter" ? 1 : 0;
+        effect.min_quality = static_cast<int>(std::clamp(item["min_quality"].number(default_quality), 0.0, 3.0));
         if (std::isinf(effect.duration) && !effect.still && effect.settle <= 0 && effect.until_idle <= 0
             && effect.type != "set") {
             log(describe(effect) + "：常驻效果没写 until_idle 或 static，按 until_idle = 5 秒处理");
@@ -630,6 +634,7 @@ void Runtime::fire(EventKind kind, double now, const std::string* state_name, do
 void Runtime::trigger(const Effect& effect, double now) {
     const size_t index = static_cast<size_t>(&effect - effects_.data());
     if (reduced_motion_ && !effect.persistent) return;
+    if (quality_ < effect.min_quality) return;
     if (effect.retrigger == Retrigger::ignore) {
         for (const auto& instance : instances_)
             if (instance.effect == &effect) return;
@@ -684,6 +689,7 @@ void Runtime::apply_set(const Effect& effect, double now, int depth) {
     for (auto& var : states_) {
         if (var.name != effect.var) continue;
         slots_[slot_.motion] = Value::number(reduced_motion_ ? 0 : 1);
+        slots_[slot_.quality] = Value::number(quality_);
         slots_[slot_.now] = Value::number(now - (epoch_ < 0 ? 0 : epoch_));   // 事件发生的那一刻
         Frame frame;
         frame.slots = slots_.data();
@@ -810,6 +816,7 @@ Frame Runtime::frame_for(const Instance& instance, std::uint32_t index) {
     slots_[slot_.p] = Value::number(instance.p);
     slots_[slot_.now] = Value::number(instance.clock - (epoch_ < 0 ? 0 : epoch_));
     slots_[slot_.motion] = Value::number(reduced_motion_ ? 0 : 1);
+    slots_[slot_.quality] = Value::number(quality_);
     for (size_t k = 0; k < std::size(instance.event); ++k) slots_[event_slots_[k]] = Value::number(instance.event[k]);
     slots_[slot_.i] = Value::number(index ? index : instance.effect->copy);
     slots_[slot_.group_i] = Value::number(instance.effect->copy);
