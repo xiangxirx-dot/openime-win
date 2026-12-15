@@ -206,7 +206,6 @@ bool FrameSurface::ensure(int w, int h) {
     height = h;
     return true;
 }
-namespace {
 // 调试：OPENIME_DUMP_FRAME=路径 时，把交给系统的那一帧（预乘 BGRA）原样写成 32 位 BMP，每帧覆盖。
 // 屏幕截图会混进面板后面的桌面；这一张不会，改渲染器前后拿它逐像素对照。
 void dump_frame(const DWORD* pixels, int w, int h) {
@@ -228,6 +227,7 @@ void dump_frame(const DWORD* pixels, int w, int h) {
     fwrite(pixels, static_cast<size_t>(w) * h * 4, 1, file);
     fclose(file);
 }
+namespace {
 
 
 class Compositor final : public CpuCompositor {
@@ -243,8 +243,9 @@ public:
     HDC ink_dc() override { return ink_.dc; }
     DWORD* ink_pixels() override { return ink_.pixels; }
     void reset_cache() override { shadow_.clear(); }
-    int width() const { return base_.width; }
-    int height() const { return base_.height; }
+    int width() const override { return base_.width; }
+    int height() const override { return base_.height; }
+    const DWORD* base_pixels() const override { return base_.pixels; }
     HDC dc() const { return base_.dc; }
 
     const DWORD* compose_glow() override {

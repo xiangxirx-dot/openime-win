@@ -4,11 +4,17 @@
 // 系统 DLL 全部按需加载（和 gpu_stars 一样）：输入法装进每个宿主进程，不给它们多挂硬依赖。
 #include "render.h"
 #include <d3d11.h>
+#include <d3dcommon.h>
 #include <dcomp.h>
 #include <dxgi1_3.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <vector>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 using Microsoft::WRL::ComPtr;
@@ -98,6 +104,284 @@ Device* shared_device() {
     return device;
 }
 
+
+// ── R3：合成与粒子投影的着色器（逐像素照抄 render_cpu.cpp 的整数算式） ──────────────
+constexpr char kCompositeHlsl[] = R"HLSL(
+cbuffer Frame : register(b0) {
+    int width, height, left, top;
+    int panel_w, panel_h, radius, reach;
+    int has_shadow, background_ready, interior_l, interior_t;
+    int interior_r, interior_b, tap_count, margins;
+    float panel_opacity, pad0, pad1, pad2;
+};
+struct Column { float border_ready; float resize_opacity; int rounding; int hit_top; int hit_bottom; };
+Texture2D<float4> base_layer : register(t0);
+Texture2D<float4> ink_layer : register(t1);
+Texture2D<float> coverage : register(t2);
+StructuredBuffer<Column> columns : register(t3);
+StructuredBuffer<uint> settled : register(t4);
+Texture2D<uint> shadow_map : register(t5);
+StructuredBuffer<int2> taps : register(t6);
+StructuredBuffer<uint> shade : register(t7);     // tap × 256
+StructuredBuffer<uint> stops : register(t8);     // 256
+
+float4 vs_main(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+uint3 load_rgb(Texture2D<float4> layer, int2 p, out uint a) {
+    float4 v = layer.Load(int3(p, 0));
+    uint4 u = uint4(round(v * 255.0));
+    a = u.a;
+    return u.rgb;
+}
+
+// 粒子投影：CPU 版是「每个亮点往四周撒」，这里倒过来「每个像素往四周收」，取最大值，结果相同。
+uint ps_shadow(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    uint best = 0;
+    for (int i = 0; i < tap_count; ++i) {
+        int2 src = p - taps[i];
+        if (src.x < 0 || src.y < 0 || src.x >= width || src.y >= height) continue;
+        if (src.y > interior_t && src.y < interior_b && src.x > interior_l && src.x < interior_r) continue;
+        uint a;
+        uint3 c = load_rgb(ink_layer, src, a);
+        if ((c.r | c.g | c.b) == 0) continue;
+        uint b = max(c.r, max(c.g, c.b));
+        if (b < 5 || (uint)i >= stops[b]) continue;
+        best = max(best, shade[i * 256 + b]);
+    }
+    return best;
+}
+
+float border_halo(int x, int y) {
+    int dx = max(radius - x, x - (panel_w - 1 - radius));
+    int dy = max(radius - y, y - (panel_h - 1 - radius));
+    if (dx > radius + reach || dy > radius + reach) return 0;
+    int ex = max(0, dx), ey = max(0, dy);
+    float edge = sqrt((float)(ex * ex + ey * ey)) - radius;
+    if (edge < 0 || edge >= reach) return 0;
+    float fade = 1 - edge / reach;
+    return 0.23 * fade * fade * fade;
+}
+
+float4 ps_composite(float4 pos : SV_Position) : SV_Target {
+    int col = (int)pos.x, row = (int)pos.y;
+    int x = col - left, y = row - top;
+    Column column = columns[col];
+    uint unused;
+    uint3 bg = load_rgb(base_layer, int2(col, row), unused);
+    uint3 fg = load_rgb(ink_layer, int2(col, row), unused);
+    int rounding = column.rounding;
+    bool inside = x >= 0 && x < panel_w && y >= rounding && y < panel_h - rounding;
+    bool beyond_halo = column.border_ready <= 0 || x < -reach || x > panel_w - 1 + reach || y < -reach || y > panel_h - 1 + reach;
+    uint shadow_cov = has_shadow ? shadow_map.Load(int3(col, row, 0)) : 0;
+    uint hit = (y >= column.hit_top && y < column.hit_bottom) ? 1 : 0;
+    if (!inside && (fg.r | fg.g | fg.b) == 0 && beyond_halo && !(has_shadow && shadow_cov))
+        return float4(0, 0, 0, hit / 255.0);
+    uint alpha = max(fg.r, max(fg.g, fg.b));
+    uint beneath = 0;
+    if (inside && background_ready && column.resize_opacity == 1.0) {
+        beneath = settled[alpha];
+    } else if (inside) {
+        float deposited = background_ready ? 1.0 : coverage.Load(int3(x, y, 0));
+        beneath = (uint)((255 - alpha) * deposited * column.resize_opacity * panel_opacity);
+    }
+    bool rim = x < 0 || x >= panel_w || y < rounding || y >= panel_h - rounding;
+    uint shadow = 0;
+    if (has_shadow && rim) shadow = shadow_cov * (255 - alpha) / 255;
+    uint halo = 0;
+    if (column.border_ready > 0 && rim) halo = (uint)((255 - alpha - shadow) * border_halo(x, y) * column.border_ready);
+    uint a = max(alpha + beneath + shadow + halo, hit);
+    uint r = fg.r + (bg.r * beneath + 205 * halo) / 255;
+    uint g = fg.g + (bg.g * beneath + 157 * halo) / 255;
+    uint b = fg.b + (bg.b * beneath + 255 * halo) / 255;
+    return float4(r, g, b, a) / 255.0;
+}
+)HLSL";
+
+struct FrameConstants {
+    int width, height, left, top;
+    int panel_w, panel_h, radius, reach;
+    int has_shadow, background_ready, interior_l, interior_t;
+    int interior_r, interior_b, tap_count, margins;
+    float panel_opacity, pad0, pad1, pad2;
+};
+struct GpuColumn { float border_ready, resize_opacity; int rounding, hit_top, hit_bottom; };
+
+// 粒子投影的抽头和深浅表：和 render_cpu.cpp 的 scatter_particle_shadow 同一套算法（排序、提前停）。
+struct ShadowTable {
+    int radius = -1;
+    std::vector<int> taps;            // dx, dy 交替
+    std::vector<std::uint32_t> shade; // tap × 256
+    std::vector<std::uint32_t> stop;  // 256
+    int count = 0;
+    void build(int r) {
+        if (radius == r) return;
+        radius = r;
+        struct Tap { int x, y, weight; };
+        Tap list[121];
+        count = 0;
+        const int span = (r + 1) * (r + 1);
+        for (int dy = -r; dy <= r; ++dy)
+            for (int dx = -r; dx <= r; ++dx) {
+                const int d = dx * dx + dy * dy;
+                if (d && d <= r * r) list[count++] = {dx, dy, (span - d) * (span - d)};
+            }
+        const unsigned divisor = static_cast<unsigned>(span * span * 5);
+        std::stable_sort(list, list + count, [](const Tap& a, const Tap& b) { return a.weight > b.weight; });
+        taps.assign(static_cast<size_t>(count) * 2, 0);
+        for (int i = 0; i < count; ++i) taps[2 * i] = list[i].x, taps[2 * i + 1] = list[i].y;
+        shade.assign(static_cast<size_t>(count) * 256, 0);
+        stop.assign(256, 0);
+        for (unsigned level = 0; level < 256; ++level) {
+            int live = 0;
+            for (int i = 0; i < count; ++i) {
+                const unsigned strength = level * static_cast<unsigned>(list[i].weight) / divisor;
+                if (!strength) break;
+                shade[static_cast<size_t>(i) * 256 + level] = std::min(42u, strength);
+                live = i + 1;
+            }
+            stop[level] = static_cast<std::uint32_t>(live);
+        }
+    }
+};
+
+
+using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const void*, void*, LPCSTR, LPCSTR, UINT, UINT,
+    ID3DBlob**, ID3DBlob**);
+
+CompileFn shader_compiler() {
+    static HMODULE module = load_system(L"d3dcompiler_47.dll");
+    static CompileFn compile = module ? reinterpret_cast<CompileFn>(
+        reinterpret_cast<void*>(GetProcAddress(module, "D3DCompile"))) : nullptr;
+    return compile;
+}
+
+ComPtr<ID3DBlob> compile_shader(const char* source, size_t length, const char* entry, const char* target) {
+    const CompileFn compile = shader_compiler();
+    if (!compile) return nullptr;
+    ComPtr<ID3DBlob> code, errors;
+    if (FAILED(compile(source, length, "openime", nullptr, nullptr, entry, target, 0, 0, code.GetAddressOf(),
+            errors.GetAddressOf()))) {
+        if (errors) note(static_cast<const char*>(errors->GetBufferPointer()));
+        return nullptr;
+    }
+    return code;
+}
+
+// 一个结构化缓冲（只读，着色器里按 StructuredBuffer 用）：内容变了就整块重传，大小变了就重建。
+struct GpuBuffer {
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11ShaderResourceView> view;
+    UINT stride = 0, count = 0;
+    bool upload(ID3D11Device* device, ID3D11DeviceContext* context, const void* data, UINT element, UINT n) {
+        if (!n) return false;
+        if (!buffer || stride != element || count < n) {
+            buffer.Reset();
+            view.Reset();
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = element * n;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            desc.StructureByteStride = element;
+            if (FAILED(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))) return false;
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+            srv.Format = DXGI_FORMAT_UNKNOWN;
+            srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            srv.Buffer.NumElements = n;
+            if (FAILED(device->CreateShaderResourceView(buffer.Get(), &srv, view.GetAddressOf()))) return false;
+            stride = element;
+            count = n;
+        }
+        D3D11_BOX box{0, 0, 0, element * n, 1, 1};
+        context->UpdateSubresource(buffer.Get(), 0, &box, data, 0, 0);
+        return true;
+    }
+};
+
+// 一张 2D 纹理（可选可渲染）：尺寸变了才重建。
+struct GpuTexture {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11RenderTargetView> target;
+    int width = 0, height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool ensure(ID3D11Device* device, int w, int h, DXGI_FORMAT f, bool renderable) {
+        if (texture && w == width && h == height && f == format) return true;
+        texture.Reset();
+        view.Reset();
+        target.Reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(w);
+        desc.Height = static_cast<UINT>(h);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = f;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (renderable ? D3D11_BIND_RENDER_TARGET : 0);
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
+            || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf())))
+            return false;
+        if (renderable && FAILED(device->CreateRenderTargetView(texture.Get(), nullptr, target.GetAddressOf())))
+            return false;
+        width = w;
+        height = h;
+        format = f;
+        return true;
+    }
+};
+
+// 着色器和常量缓冲：每台设备编一次。
+struct Pipeline {
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> shadow, composite;
+    ComPtr<ID3D11Buffer> constants;
+    bool ready = false, failed = false;
+    bool build(ID3D11Device* device) {
+        if (ready || failed) return ready;
+        failed = true;
+        const size_t length = sizeof(kCompositeHlsl) - 1;
+        auto vs = compile_shader(kCompositeHlsl, length, "vs_main", "vs_5_0");
+        auto ps_shadow = compile_shader(kCompositeHlsl, length, "ps_shadow", "ps_5_0");
+        auto ps_composite = compile_shader(kCompositeHlsl, length, "ps_composite", "ps_5_0");
+        if (!vs || !ps_shadow || !ps_composite) return false;
+        if (FAILED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, vertex.GetAddressOf()))
+            || FAILED(device->CreatePixelShader(ps_shadow->GetBufferPointer(), ps_shadow->GetBufferSize(), nullptr,
+                shadow.GetAddressOf()))
+            || FAILED(device->CreatePixelShader(ps_composite->GetBufferPointer(), ps_composite->GetBufferSize(), nullptr,
+                composite.GetAddressOf())))
+            return false;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(FrameConstants);
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, constants.GetAddressOf()))) return false;
+        failed = false;
+        ready = true;
+        return true;
+    }
+};
+
+// 每个界面线程一套（跟设备走）；设备换了就重编。
+Pipeline* pipeline_for(Device* device) {
+    thread_local Pipeline pipeline;
+    thread_local ID3D11Device* owner = nullptr;
+    if (owner != device->device.Get()) {
+        pipeline = Pipeline{};
+        owner = device->device.Get();
+    }
+    return pipeline.build(device->device.Get()) ? &pipeline : nullptr;
+}
+
+bool env_set(const char* name) {
+    char value[4]{};
+    return GetEnvironmentVariableA(name, value, sizeof(value)) > 0;
+}
+
 class GpuRenderer final : public Renderer {
 public:
     explicit GpuRenderer(Device* device) : device_(device), compositor_(make_cpu_compositor()) {}
@@ -118,7 +402,22 @@ public:
     }
 
     bool present(HWND window, POINT position, const FrameInput& input) override {
-        return show(window, position, compositor_->compose(input));
+        // post 层滤镜还是 CPU 上的程序（R5 翻译成着色器）：有它时整帧在 CPU 上合成，再上传。
+        Pipeline* pipeline = input.post ? nullptr : pipeline_for(device_);
+        if (!pipeline) return show(window, position, compositor_->compose(input));
+        if (!size_chain(width_, height_) || !bind(window)) return fail();
+        ComPtr<ID3D11Texture2D> buffer;
+        if (FAILED(chain_->GetBuffer(0, IID_PPV_ARGS(buffer.GetAddressOf())))) return fail();
+        if (!compose_on_gpu(*pipeline, input, buffer.Get())) return fail();
+        const bool dump = env_set("OPENIME_DUMP_FRAME"), verify = env_set("OPENIME_RENDER_VERIFY");
+        if (dump || verify) {
+            std::vector<DWORD> frame;
+            if (read_back(buffer.Get(), frame)) {
+                if (verify) compare_with_cpu(input, frame);
+                if (dump) dump_frame(frame.data(), width_, height_);
+            }
+        }
+        return finish(window, position);
     }
     bool present_glow(HWND window, POINT position) override { return show(window, position, compositor_->compose_glow()); }
 
@@ -178,6 +477,10 @@ private:
         ComPtr<ID3D11Texture2D> buffer;
         if (FAILED(chain_->GetBuffer(0, IID_PPV_ARGS(buffer.GetAddressOf())))) return fail();
         device_->context->UpdateSubresource(buffer.Get(), 0, nullptr, pixels, static_cast<UINT>(width_) * 4, 0);
+        return finish(window, position);
+    }
+
+    bool finish(HWND window, POINT position) {
         // 不等垂直同步：特效帧跑在宿主的界面线程上，等一次就是卡一次；节拍由 FramePacer 管。
         const HRESULT presented = chain_->Present(0, 0);
         if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET || FAILED(presented))
@@ -190,6 +493,170 @@ private:
         shown_once_ = true;
         g_failures = 0;
         return true;
+    }
+
+    // ── R3：合成在显卡上做（算式见 kCompositeHlsl，与 render_cpu.cpp 逐项对应） ──
+    bool compose_on_gpu(Pipeline& pipeline, const FrameInput& input, ID3D11Texture2D* target) {
+        ID3D11Device* device = device_->device.Get();
+        ID3D11DeviceContext* context = device_->context.Get();
+        const int w = width_, h = height_;
+        const UINT pitch = static_cast<UINT>(w) * 4;
+        if (!base_.ensure(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, false)
+            || !ink_.ensure(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, false))
+            return false;
+        context->UpdateSubresource(base_.texture.Get(), 0, nullptr, compositor_->base_pixels(), pitch, 0);
+        context->UpdateSubresource(ink_.texture.Get(), 0, nullptr, compositor_->ink_pixels(), pitch, 0);
+
+        const int left = input.left, top = input.top, radius = input.radius;
+        const int panel_width = input.panel_width, panel_height = input.panel_height;
+        const auto* mask = input.mask;
+        const bool background_ready = !mask || !mask->cover;
+        const bool edge_halo = mask && mask->edge && !mask->halo.empty();
+        columns_.resize(static_cast<size_t>(w));
+        for (int col = 0; col < w; ++col) {
+            const int x = col - left;
+            auto& column = columns_[static_cast<size_t>(col)];
+            column.border_ready = edge_halo
+                ? static_cast<float>(mask->halo[static_cast<size_t>(std::clamp(x, 0, panel_width - 1))]) : 0.0f;
+            column.hit_top = column.hit_bottom = 0;
+            for (const auto& hit : input.hits) {
+                if (x >= hit.left && x < hit.right) {
+                    column.hit_top = static_cast<int>(hit.top);
+                    column.hit_bottom = static_cast<int>(hit.bottom);
+                    break;
+                }
+            }
+            double resize_opacity = 1.0;
+            if (input.resize_time < input.resize_duration && panel_width > input.resize_from && x >= input.resize_from) {
+                const double along = (x - input.resize_from) / double(panel_width - input.resize_from);
+                const double coverage = std::clamp((input.resize_time / input.resize_duration - 0.58 * along) / 0.42, 0.0, 1.0);
+                resize_opacity = coverage * coverage * (3 - 2 * coverage);
+            }
+            column.resize_opacity = static_cast<float>(resize_opacity);
+            const int corner = std::max({0, radius - x, x - (panel_width - 1 - radius)});
+            column.rounding = corner > radius ? h : radius - static_cast<int>(std::sqrt(radius * radius - corner * corner));
+        }
+        std::uint32_t settled[256];
+        for (unsigned level = 0; level < 256; ++level)
+            settled[level] = static_cast<std::uint32_t>((255 - level) * 1.0 * 1.0 * input.panel_opacity);
+        if (!columns_buffer_.upload(device, context, columns_.data(), sizeof(GpuColumn), static_cast<UINT>(w))
+            || !settled_buffer_.upload(device, context, settled, 4, 256))
+            return false;
+        ID3D11ShaderResourceView* coverage_view = nullptr;
+        if (!background_ready && panel_width > 0 && panel_height > 0) {
+            if (!coverage_.ensure(device, panel_width, panel_height, DXGI_FORMAT_R32_FLOAT, false)) return false;
+            coverage_values_.resize(mask->coverage.size());
+            for (size_t i = 0; i < coverage_values_.size(); ++i) coverage_values_[i] = static_cast<float>(mask->coverage[i]);
+            context->UpdateSubresource(coverage_.texture.Get(), 0, nullptr, coverage_values_.data(),
+                static_cast<UINT>(panel_width) * 4, 0);
+            coverage_view = coverage_.view.Get();
+        }
+
+        FrameConstants constants{};
+        constants.width = w;
+        constants.height = h;
+        constants.left = left;
+        constants.top = top;
+        constants.panel_w = panel_width;
+        constants.panel_h = panel_height;
+        constants.radius = radius;
+        constants.reach = input.halo_reach;
+        constants.has_shadow = input.margins && (left || top);
+        constants.background_ready = background_ready;
+        constants.panel_opacity = static_cast<float>(input.panel_opacity);
+        const int inset = radius + input.shadow_radius + 1;
+        constants.interior_l = left + inset;
+        constants.interior_t = top + inset;
+        constants.interior_r = left + panel_width - inset;
+        constants.interior_b = top + panel_height - inset;
+        if (constants.has_shadow) {
+            table_.build(input.shadow_radius);
+            constants.tap_count = table_.count;
+            if (uploaded_radius_ != table_.radius) {
+                if (!taps_buffer_.upload(device, context, table_.taps.data(), 8, static_cast<UINT>(table_.count))
+                    || !shade_buffer_.upload(device, context, table_.shade.data(), 4, static_cast<UINT>(table_.shade.size()))
+                    || !stops_buffer_.upload(device, context, table_.stop.data(), 4, 256))
+                    return false;
+                uploaded_radius_ = table_.radius;
+            }
+            if (!shadow_.ensure(device, w, h, DXGI_FORMAT_R8_UINT, true)) return false;
+        }
+        context->UpdateSubresource(pipeline.constants.Get(), 0, nullptr, &constants, 0, 0);
+
+        D3D11_VIEWPORT viewport{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
+        context->RSSetViewports(1, &viewport);
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(pipeline.vertex.Get(), nullptr, 0);
+        ID3D11Buffer* cb = pipeline.constants.Get();
+        context->PSSetConstantBuffers(0, 1, &cb);
+        ID3D11ShaderResourceView* none[9]{};
+        if (constants.has_shadow) {
+            ID3D11RenderTargetView* shadow_target = shadow_.target.Get();
+            context->OMSetRenderTargets(1, &shadow_target, nullptr);
+            ID3D11ShaderResourceView* inputs[9] = {nullptr, ink_.view.Get(), nullptr, nullptr, nullptr, nullptr,
+                taps_buffer_.view.Get(), shade_buffer_.view.Get(), stops_buffer_.view.Get()};
+            context->PSSetShaderResources(0, 9, inputs);
+            context->PSSetShader(pipeline.shadow.Get(), nullptr, 0);
+            context->Draw(3, 0);
+            context->PSSetShaderResources(0, 9, none);
+        }
+        D3D11_RENDER_TARGET_VIEW_DESC desc{};
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11RenderTargetView> output;
+        if (FAILED(device->CreateRenderTargetView(target, &desc, output.GetAddressOf()))) return false;
+        ID3D11RenderTargetView* output_view = output.Get();
+        context->OMSetRenderTargets(1, &output_view, nullptr);
+        ID3D11ShaderResourceView* inputs[9] = {base_.view.Get(), ink_.view.Get(), coverage_view, columns_buffer_.view.Get(),
+            settled_buffer_.view.Get(), constants.has_shadow ? shadow_.view.Get() : nullptr, nullptr, nullptr, nullptr};
+        context->PSSetShaderResources(0, 9, inputs);
+        context->PSSetShader(pipeline.composite.Get(), nullptr, 0);
+        context->Draw(3, 0);
+        context->PSSetShaderResources(0, 9, none);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        return true;
+    }
+
+    bool read_back(ID3D11Texture2D* source, std::vector<DWORD>& frame) {
+        D3D11_TEXTURE2D_DESC desc{};
+        source->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags = 0;
+        ComPtr<ID3D11Texture2D> staging;
+        if (FAILED(device_->device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
+        device_->context->CopyResource(staging.Get(), source);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(device_->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        frame.resize(static_cast<size_t>(width_) * height_);
+        for (int y = 0; y < height_; ++y)
+            std::memcpy(frame.data() + static_cast<size_t>(y) * width_,
+                static_cast<const char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch,
+                static_cast<size_t>(width_) * 4);
+        device_->context->Unmap(staging.Get(), 0);
+        return true;
+    }
+
+    // OPENIME_RENDER_VERIFY：同一帧再用 CPU 合成一遍，逐通道比，结果记进 OPENIME_RENDER_LOG。
+    void compare_with_cpu(const FrameInput& input, const std::vector<DWORD>& frame) {
+        const DWORD* cpu = compositor_->compose(input);
+        int worst = 0;
+        size_t over = 0, differing = 0;
+        for (size_t i = 0; i < frame.size(); ++i) {
+            int most = 0;
+            for (int shift = 0; shift < 32; shift += 8)
+                most = std::max(most, std::abs(static_cast<int>((frame[i] >> shift) & 255)
+                    - static_cast<int>((cpu[i] >> shift) & 255)));
+            worst = std::max(worst, most);
+            differing += most > 0;
+            over += most > 2;
+        }
+        char line[160];
+        std::snprintf(line, sizeof(line), "verify: %dx%d max %d, differing %zu, over-2 %zu", width_, height_, worst,
+            differing, over);
+        note(line);
     }
 
     bool fail() {
@@ -208,6 +675,12 @@ private:
     int width_ = 0, height_ = 0, chain_w_ = 0, chain_h_ = 0;
     BYTE opacity_ = 255;
     bool shown_once_ = false;
+    GpuTexture base_, ink_, coverage_, shadow_;
+    GpuBuffer columns_buffer_, settled_buffer_, taps_buffer_, shade_buffer_, stops_buffer_;
+    ShadowTable table_;
+    int uploaded_radius_ = -1;
+    std::vector<GpuColumn> columns_;
+    std::vector<float> coverage_values_;
 };
 
 }  // namespace

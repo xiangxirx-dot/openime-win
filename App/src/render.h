@@ -83,7 +83,13 @@ public:
     // 合成完的整帧（预乘 BGRA，w × h，按行存）。
     virtual const DWORD* compose(const FrameInput& input) = 0;
     virtual const DWORD* compose_glow() = 0;
+    virtual const DWORD* base_pixels() const = 0;   // 合成前：底板层；合成后：整帧
+    virtual int width() const = 0;
+    virtual int height() const = 0;
 };
+
+// OPENIME_DUMP_FRAME=路径：把交给屏幕的那一帧（预乘 BGRA）原样写成 BMP，给对照测试用。
+void dump_frame(const DWORD* pixels, int w, int h);
 
 std::unique_ptr<CpuCompositor> make_cpu_compositor();
 std::unique_ptr<Renderer> make_cpu_renderer();
