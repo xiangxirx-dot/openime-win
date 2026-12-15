@@ -92,10 +92,17 @@ Root: HKCU; Subkey: "Software\Microsoft\CTF\TIP\{{{#Service}}"; Flags: uninsdele
 Name: "{commonprograms}\OpenIME 设置"; Filename: "{app}\settings\OpenIMESettings.exe"
 
 [Code]
-// 注册动作直接在 setup 进程里做：Inno 的 regserver 会另起 regsvr32.exe，
-// 那是 requireAdministrator + autoElevate 的程序，装一次就多一次 UAC。
-procedure RegisterLp(); external 'DllRegisterServer@files:LocalPinyin.dll stdcall delayload';
-procedure UnregisterLp(); external 'DllUnregisterServer@files:LocalPinyin.dll stdcall delayload';
+// 注册交给 64 位的设置程序（--register / --unregister）：setup 本身是 32 位进程，在进程里加载
+// 64 位的 LocalPinyin.dll 必然失败；regsvr32 又是 requireAdministrator + autoElevate，会多一次 UAC。
+function RunSettings(const Switch: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{app}\settings\OpenIMESettings.exe'), Switch, '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  if not Result then
+    Log(Format('OpenIMESettings.exe %s 失败（退出码 %d）', [Switch, ResultCode]));
+end;
 
 const
   TipProfileKey = 'Software\Microsoft\CTF\TIP\{#Service}\LanguageProfile\0x00000804\{9CC05222-FB72-425E-9002-AE6ACDAF94F6}';
@@ -121,11 +128,8 @@ var
   ResultCode: Integer;
 begin
   if CurStep <> ssPostInstall then exit;
-  try
-    RegisterLp();
-  except
+  if not RunSettings('--register') then
     Log('DllRegisterServer 没跑通，输入法可能不会出现在语言列表里');
-  end;
   // TIP 已经在这台机器上注册过（重装、升级都是这种情况）时只改当前用户的 Enable 值。
   // 这时候再调 --enable-profile 会卡在 InstallLayoutOrTip 里，安装程序就永远不返回。
   if TipRegistered() and ProfileEnabled() then begin
@@ -148,11 +152,8 @@ begin
   Exe := ExpandConstant('{app}\settings\OpenIMESettings.exe');
   if FileExists(Exe) then
     Exec(Exe, '--disable-profile', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  try
-    UnregisterLp();
-  except
+  if not RunSettings('--unregister') then
     Log('DllUnregisterServer 没跑通，类注册可能残留');
-  end;
   // 兜底：就算上面那步失败，也要把当前用户这条关掉。
   if RegKeyExists(HKEY_CURRENT_USER, TipProfileKey) then
     RegWriteDWordValue(HKEY_CURRENT_USER, TipProfileKey, 'Enable', 0);

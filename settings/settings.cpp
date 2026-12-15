@@ -2049,6 +2049,31 @@ static bool has_switch(PCWSTR command, PCWSTR name) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
+    // 装包程序是 32 位的，加载不了 64 位的 LocalPinyin.dll；注册 / 反注册交给本程序（64 位、asInvoker，
+    // 装包本身已经提权，不会多一次 UAC）。DLL 在本程序上一级目录：{app}\settings\.. = {app}。
+    if (has_switch(command, L"--register") || has_switch(command, L"--unregister")) {
+        wchar_t path[MAX_PATH]{};
+        const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        if (!length || length >= MAX_PATH) return 2;
+        for (int up = 0; up < 2; ++up) {
+            wchar_t* slash = wcsrchr(path, L'\\');
+            if (!slash) return 2;
+            *slash = L'\0';
+        }
+        if (wcscat_s(path, L"\\LocalPinyin.dll") != 0) return 2;
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        HMODULE dll = LoadLibraryExW(path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+        if (dll) {
+            using Entry = HRESULT (STDAPICALLTYPE*)();
+            const auto entry = reinterpret_cast<Entry>(GetProcAddress(dll,
+                has_switch(command, L"--register") ? "DllRegisterServer" : "DllUnregisterServer"));
+            hr = entry ? entry() : E_NOINTERFACE;
+            FreeLibrary(dll);
+        }
+        if (SUCCEEDED(com)) CoUninitialize();
+        return SUCCEEDED(hr) ? 0 : 3;
+    }
     if (has_switch(command, L"--enable-profile") || has_switch(command, L"--disable-profile")) {
         HMODULE input = LoadLibraryExW(L"input.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!input) return 1;
@@ -2056,7 +2081,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         auto action = reinterpret_cast<LayoutAction>(GetProcAddress(input, "InstallLayoutOrTip"));
         constexpr wchar_t profile[] = L"0x0804:{D82DB557-F1DE-4FAD-9EB9-EC300FFC059A}"
                                       L"{9CC05222-FB72-425E-9002-AE6ACDAF94F6}";
-        const bool ok = action && action(profile, wcscmp(command, L"--disable-profile") == 0 ? 1 : 0);
+        const bool ok = action && action(profile, has_switch(command, L"--disable-profile") ? 1 : 0);
         FreeLibrary(input);
         return ok ? 0 : 1;
     }
