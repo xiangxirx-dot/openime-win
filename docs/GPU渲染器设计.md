@@ -64,6 +64,8 @@ fx::Painter ──┼── 绘制命令 ──▶ Renderer ──┬── GpuR
 - 交换链：`CreateSwapChainForComposition`，`DXGI_ALPHA_MODE_PREMULTIPLIED`，`FLIP_SEQUENTIAL`，两个缓冲。
 - `IDCompositionDevice` → target → visual → 交换链。窗口整体透明度（`window` 积木、淡入）用 visual 的 opacity，不再 `SetLayeredWindowAttributes`。
 - 鼠标：现在靠「候选上 alpha 至少为 1」让点击不穿透；新窗口不是分层窗口，改为全由 `WM_NCHITTEST` 决定（现在已经在这么判断，只是多了 alpha 这道保险）。
+  注意：`HTTRANSPARENT` 只把点击让给**同一线程**的窗口。候选窗建在宿主的界面线程上，下面通常就是宿主自己的编辑窗口，所以够用；
+  特效边缘压在别的进程的窗口上时，那一小圈点不穿（分层窗口能点穿）。R6 验收时专门看这一点，必要时给特效边缘设窗口区域。
 - 变宽、回声窗口（面板变窄时的宽度回声）同理各自一个 visual；以后可以并成同一窗口里的两个 visual。
 - 要求：Windows 10 起（DirectComposition + DXGI 1.2 都有）。安装包现在只限 x64，没写最低系统版本；要加 `MinVersion=10.0`，Windows 8.1 及更早只走 CPU。
 
@@ -151,7 +153,7 @@ fx::Painter ──┼── 绘制命令 ──▶ Renderer ──┬── GpuR
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
 | R1 渲染器接口 + 档位 ✅ | 抽出 `Renderer`（`render.h`）；`present()` 的合成原样搬进 `CpuRenderer`（`render_cpu.cpp`）；设置面板四档滑块，`quality` 变量和 `min_quality`，像素档（0）的降帧和默认关闭规则；调试用 `OPENIME_DUMP_FRAME`（交给系统的那一帧原样存盘）和定格时固定种子 | 标准档画面逐像素不变（`OPENIME_FX_AT` + `OPENIME_DUMP_FRAME` 对照）；现有测试全过 |
-| R2 交给屏幕 | 设备管理、DirectComposition 窗口、交换链、设备丢失与后备开关；先把 CPU 画好的帧上传成纹理显示 | 所有皮肤显示不变；鼠标、淡入、关闭动画正常 |
+| R2 交给屏幕 ✅ | 设备管理（每个界面线程一台，系统 DLL 按需加载）、DirectComposition 窗口、交换链、设备丢失与后备；先把 CPU 合成好的帧上传成交换链的后台缓冲。启用条件：画质 2、3 档或 `OPENIME_RENDER=gpu`，且皮肤走合成路径（发光面板）；`OPENIME_RENDER_LOG` 记录选择与退回原因 | 所有皮肤显示不变；鼠标、淡入、关闭动画正常 |
 | R3 GPU 合成 | 合成、粒子阴影、光点改成着色器；底板 / 光层仍由 CPU 画好上传 | 像素对照通过（2 档对 1 档）；CPU 帧时间降一半以上 |
 | R4 GPU 绘制 | 面板 `paint()` 改走 `Canvas`（加 `text()`，CPU 版仍是 GDI）；`D2dCanvas` + DirectWrite：底板层、光层全在显卡上画 | 标准档仍逐像素不变；GPU 像素对照通过；去掉每帧上传 |
 | R5 像素程序 | 表达式 → HLSL 翻译器、编译缓存；mask / filter / field / wash 上 GPU | 翻译模糊测试通过；像素对照通过 |

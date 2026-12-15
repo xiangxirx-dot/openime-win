@@ -230,7 +230,7 @@ void dump_frame(const DWORD* pixels, int w, int h) {
 }
 
 
-class CpuRenderer final : public Renderer {
+class Compositor final : public CpuCompositor {
 public:
     bool begin(int w, int h, POINT origin) override {
         if (!base_.ensure(w, h) || !ink_.ensure(w, h)) return false;
@@ -243,8 +243,11 @@ public:
     HDC ink_dc() override { return ink_.dc; }
     DWORD* ink_pixels() override { return ink_.pixels; }
     void reset_cache() override { shadow_.clear(); }
+    int width() const { return base_.width; }
+    int height() const { return base_.height; }
+    HDC dc() const { return base_.dc; }
 
-    bool present_glow(HWND window, POINT position) override {
+    const DWORD* compose_glow() override {
         auto& base = base_;
         auto& ink = ink_;
         const int w = base.width, h = base.height;
@@ -254,13 +257,10 @@ public:
             const DWORD alpha = brightest((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
             base.pixels[index] = rgb | (alpha << 24);
         }
-        POINT source{};
-        SIZE size{w, h};
-        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        return UpdateLayeredWindow(window, nullptr, &position, &size, base.dc, &source, 0, &blend, ULW_ALPHA);
+        return base.pixels;
     }
 
-    bool present(HWND window, POINT position, const FrameInput& input) override {
+    const DWORD* compose(const FrameInput& input) override {
         auto& base = base_;
         auto& ink = ink_;
         const int w = base.width, h = base.height;
@@ -371,10 +371,7 @@ public:
             input.post(view);
         }
         dump_frame(base.pixels, w, h);
-        POINT origin{};
-        SIZE size{w, h};
-        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        return UpdateLayeredWindow(window, nullptr, &position, &size, base.dc, &origin, 0, &blend, ULW_ALPHA);
+        return base.pixels;
     }
 
 private:
@@ -383,8 +380,34 @@ private:
     std::vector<unsigned char> shadow_;
     std::vector<ColumnScratch> columns_;
 };
+
+// 分层窗口：合成好的位图交给 UpdateLayeredWindow（画质 0、1 档和后备）。
+class CpuRenderer final : public Renderer {
+public:
+    bool begin(int w, int h, POINT origin) override { return compositor_.begin(w, h, origin); }
+    HDC base_dc() override { return compositor_.base_dc(); }
+    HDC ink_dc() override { return compositor_.ink_dc(); }
+    DWORD* ink_pixels() override { return compositor_.ink_pixels(); }
+    void reset_cache() override { compositor_.reset_cache(); }
+    bool present(HWND window, POINT position, const FrameInput& input) override {
+        return show(window, position, compositor_.compose(input));
+    }
+    bool present_glow(HWND window, POINT position) override { return show(window, position, compositor_.compose_glow()); }
+    void set_opacity(HWND window, BYTE alpha) override { SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA); }
+    DWORD window_style() const override { return WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED; }
+
+private:
+    bool show(HWND window, POINT position, const DWORD*) {
+        POINT origin{};
+        SIZE size{compositor_.width(), compositor_.height()};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        return UpdateLayeredWindow(window, nullptr, &position, &size, compositor_.dc(), &origin, 0, &blend, ULW_ALPHA);
+    }
+    Compositor compositor_;
+};
 }  // namespace
 
+std::unique_ptr<CpuCompositor> make_cpu_compositor() { return std::make_unique<Compositor>(); }
 std::unique_ptr<Renderer> make_cpu_renderer() { return std::make_unique<CpuRenderer>(); }
 
 }  // namespace openime::render

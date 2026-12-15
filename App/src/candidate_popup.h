@@ -125,7 +125,10 @@ public:
     void set_focus(size_t index);
 
 private:
-    std::unique_ptr<openime::render::Renderer> renderer_;   // 合成并交给屏幕（R1：只有 CPU 渲染器）
+    std::unique_ptr<openime::render::Renderer> renderer_;   // 合成并交给屏幕：CPU（分层窗口）或 GPU（DirectComposition）
+    bool want_gpu() const;
+    void set_window_alpha(BYTE alpha);
+    bool presented(bool ok);
     struct Candidate {
         std::wstring word;
         RECT bounds;

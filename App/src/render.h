@@ -64,8 +64,32 @@ public:
     virtual bool present_glow(HWND window, POINT position) = 0;
     // 皮肤换了：缓存（投影）按新圆角重建。
     virtual void reset_cache() = 0;
+    // 窗口整体透明度（淡入、window 积木）：CPU 版是分层窗口的 SetLayeredWindowAttributes，GPU 版是合成层的不透明度。
+    virtual void set_opacity(HWND window, BYTE alpha) = 0;
+    // 候选窗该用什么扩展样式建（分层窗口 / DirectComposition 窗口）。
+    virtual DWORD window_style() const = 0;
+    virtual bool gpu() const { return false; }
 };
 
+// CPU 合成器：只合成、不交给窗口（GPU 渲染器 R2 / R3 过渡期拿它合成，再上传成纹理）。
+class CpuCompositor {
+public:
+    virtual ~CpuCompositor() = default;
+    virtual bool begin(int w, int h, POINT panel_origin) = 0;
+    virtual HDC base_dc() = 0;
+    virtual HDC ink_dc() = 0;
+    virtual DWORD* ink_pixels() = 0;
+    virtual void reset_cache() = 0;
+    // 合成完的整帧（预乘 BGRA，w × h，按行存）。
+    virtual const DWORD* compose(const FrameInput& input) = 0;
+    virtual const DWORD* compose_glow() = 0;
+};
+
+std::unique_ptr<CpuCompositor> make_cpu_compositor();
 std::unique_ptr<Renderer> make_cpu_renderer();
+// 显卡（D3D11 + DirectComposition）渲染器；建不起来（没有硬件显卡、远程桌面、OPENIME_RENDER=cpu）返回空。
+std::unique_ptr<Renderer> make_gpu_renderer();
+// 本进程的显卡渲染器是不是已经坏过太多次（设备丢失），该一直用 CPU 了。
+bool gpu_given_up();
 
 }  // namespace openime::render

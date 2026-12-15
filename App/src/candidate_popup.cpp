@@ -43,6 +43,7 @@ D2D1_COLOR_F tint_of(COLORREF color) {
 // 现在改由一个高精度可等待定时器线程按真实间隔往窗口投帧消息，时间改用性能计数器，
 // 每种特效的帧率都是原来实测值的两倍；但不超过屏幕刷新率——超出的帧屏幕根本显示不出来。
 constexpr UINT kPacerTick = WM_APP + 0x51;
+constexpr UINT kGpuLost = WM_APP + 0x52;     // 显卡渲染器交不出帧：关掉窗口，下次弹出重选渲染器
 constexpr double kFadeFrameMs = 7.8;    // 原 SetTimer 15 ms，实测 64 fps → 128 fps
 constexpr double kFastFrameMs = 12.5;   // 原 16 ms，实测 40 fps → 80 fps
 constexpr double kMidFrameMs = 15.6;    // 原 24 ms，实测 32 fps → 64 fps
@@ -1997,8 +1998,13 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
     if (opening) {
         // 皮肤文件没变就不重读：以前每次弹出都重新解析 + 解码图片 + 写 skin.log，约 5 ms。
         refresh_skin();
-        window_ = create_candidate_window(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
-            point.x, point.y, 0, 0, host_window_);
+        // 画质 2、3 档（或 OPENIME_RENDER=gpu）且这套皮肤走合成路径时用显卡渲染器；建不起来就退回 CPU。
+        const bool gpu = want_gpu();
+        if (!renderer_ || renderer_->gpu() != gpu) {
+            renderer_ = gpu ? openime::render::make_gpu_renderer() : nullptr;
+            if (!renderer_) renderer_ = openime::render::make_cpu_renderer();
+        }
+        window_ = create_candidate_window(renderer_->window_style(), point.x, point.y, 0, 0, host_window_);
         if (!window_) {
             hide();
             return;
@@ -2232,10 +2238,10 @@ void CandidatePopup::start_fade() {
     // 窗口淡入由效果引擎的 window 积木给出（fade 预设）；没有就直接不透明。
     const double opacity = fx_window_opacity(frame_clock());
     if (opacity >= 0 && pacer().start(window_, 1, kFadeFrameMs)) {
-        SetLayeredWindowAttributes(window_, 0, static_cast<BYTE>(std::lround(opacity * 255)), LWA_ALPHA);
+        set_window_alpha(static_cast<BYTE>(std::lround(opacity * 255)));
         return;
     }
-    SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA);
+    set_window_alpha(255);
 }
 void CandidatePopup::update_effects(bool opening) {
     if (opening) {
@@ -2461,7 +2467,7 @@ bool CandidatePopup::present(const RECT* frame) {
     const POINT position{screen.left, screen.top};
     if (exit_started_) {
         fx_paint(ink_dc, panel, static_cast<int>(openime::fx::Layer::glow), frame_time);   // on: close 的效果（关闭飞散）
-        return renderer_->present_glow(window_, position);
+        return presented(renderer_->present_glow(window_, position));
     }
     // 底板和光层画在两张独立的位图上，互不依赖：底板交给线程池，光层（星光要用 D2D）留在本线程，同时画。
     const double resize_time = resize_started_ ? double(frame_time - resize_started_) : resize_duration;
@@ -2532,7 +2538,30 @@ bool CandidatePopup::present(const RECT* frame) {
                 [](int rows, const std::function<void(int, int)>& body) { parallel_for(rows, parallel_lanes(), body); });
         };
     }
-    return renderer_->present(window_, position, input);
+    return presented(renderer_->present(window_, position, input));
+}
+
+bool CandidatePopup::want_gpu() const {
+    char forced[8]{};
+    if (GetEnvironmentVariableA("OPENIME_RENDER", forced, sizeof(forced)) > 0) return std::string(forced) == "gpu";
+    // 现在只有合成路径（发光面板：描边揭示 + 星光）交给渲染器；其余皮肤还是 GDI 直接画窗口（R4 统一）。
+    return quality_setting() >= 2 && !scene_skin() && skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles);
+}
+
+void CandidatePopup::set_window_alpha(BYTE alpha) {
+    if (!window_) return;
+    if (renderer_) renderer_->set_opacity(window_, alpha);
+    else SetLayeredWindowAttributes(window_, 0, alpha, LWA_ALPHA);
+}
+
+// 显卡这一帧没交出去（设备丢失、驱动重置）：窗口不是分层窗口，CPU 没法接着往上画；
+// 先关掉，下一次弹出按新的情况选渲染器（连坏几次以后本进程一直用 CPU）。
+bool CandidatePopup::presented(bool ok) {
+    if (!ok && renderer_ && renderer_->gpu() && window_) {
+        renderer_.reset();
+        PostMessageW(window_, kGpuLost, 0, 0);
+    }
+    return ok;
 }
 PopupScene& CandidatePopup::scene() {
     const bool wine = skin_.on("wine");
@@ -2682,6 +2711,9 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
         return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
+    case kGpuLost:
+        self->hide();
+        return 0;
     case kPacerTick:
         // 节拍线程投来的一帧：已经 stop 的丢掉，其余和 WM_TIMER 走同一套处理。
         if (!pacer().ack(window, static_cast<UINT>(wparam))) return 0;
@@ -2722,7 +2754,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
                 self->hide();
             } else {
                 const double opacity = self->fx_window_opacity(now);
-                if (opacity >= 0) SetLayeredWindowAttributes(window, 0, static_cast<BYTE>(std::lround(opacity * 255)), LWA_ALPHA);
+                if (opacity >= 0) self->set_window_alpha(static_cast<BYTE>(std::lround(opacity * 255)));
                 InvalidateRect(window, nullptr, FALSE);
             }
             return 0;
@@ -2764,7 +2796,7 @@ LRESULT CALLBACK CandidatePopup::window_proc(HWND window, UINT message, WPARAM w
         if (wparam == 1) {
             const double opacity = self->fx_window_opacity(frame_clock());
             const BYTE alpha = opacity < 0 ? 255 : static_cast<BYTE>(std::lround(opacity * 255));
-            SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
+            self->set_window_alpha(alpha);
             if (alpha == 255) pacer().stop(window, 1);
             return 0;
         }
