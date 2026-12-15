@@ -71,10 +71,14 @@ struct FrameInput {
     int panel_width = 0, panel_height = 0;
     double panel_opacity = 1;
     const fx::MaskFrame* mask = nullptr;   // mask 积木：底板显现与描边光晕；空 = 铺满、无光晕
+    // 对照测试（OPENIME_RENDER_VERIFY）：mask 交给显卡算时，同一帧在 CPU 上算的结果，用来比较覆盖度。
+    const fx::MaskFrame* mask_reference = nullptr;
     double resize_time = 0, resize_duration = 1;   // 面板变宽的进度（毫秒）
     long resize_from = 0;
     std::vector<HitBand> hits;
     std::function<void(const fx::PixelView&)> post;   // post 层滤镜；空 = 没有
+    // GPU 渲染器：post 层滤镜不给 CPU 程序，给每帧求好的参数（着色器照着跑；退回 CPU 时用 fx::apply_filters）。
+    std::vector<fx::FilterPass> filters;
 };
 
 class Renderer {

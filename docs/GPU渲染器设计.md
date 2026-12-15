@@ -157,7 +157,8 @@ fx::Painter ──┼── 绘制命令 ──▶ Renderer ──┬── GpuR
 | R3 ✅ | 合成、粒子阴影、光点改成着色器；底板 / 光层仍由 CPU 画好上传 | 像素对照通过（2 档对 1 档）；CPU 帧时间降一半以上 |
 | R4 GPU 绘制 ✅ | 面板 `paint()` 改走 `Canvas`（加 `text()`，CPU 版仍是 GDI）；`D2dCanvas` + DirectWrite：底板层、光层全在显卡上画 | 标准档仍逐像素不变；GPU 像素对照通过；去掉每帧上传 |
 |  | 实际：`render::Surface` 画面接口（GDI 版 = 原来的调用，16 帧基线逐字节不变）；`render_d2d.cpp`：D2D 1.1 + DirectWrite（GDI 兼容字宽）画两层到显卡纹理，光点先画在暂存层再「加」上去。post 滤镜、关闭飞散暂时读回 CPU 合成。实测（暮色星云 / 铸字局，进程总 CPU 时间每帧）：CPU 档 40–65 ms → GPU 档 5–18 ms | 观感对照：平均差 1–2 级，只差抗锯齿 |
-| R5 像素程序 | 表达式 → HLSL 翻译器、编译缓存；mask / filter / field / wash 上 GPU | 翻译模糊测试通过；像素对照通过 |
+| R5 像素程序 ✅ | 表达式 → HLSL 翻译器、编译缓存；mask / filter / field / wash 上 GPU | 翻译模糊测试通过；像素对照通过 |
+|  | 实际：`Program::to_hlsl`（纯数字程序逐条翻成临时变量；rand / noise / lcg 照搬 32 位整数算法；`field()`、颜色 / 文本函数不翻译）；mask 的 cover 拼成一个像素着色器，结果相乘写进覆盖度纹理，翻译不了的遮罩整帧退回 CPU；post 滤镜拆成「每帧求参数（`filter_passes`）+ 像素循环（`apply_filters`）」，GPU 版是固定着色器、来回倒两张中间纹理；磁盘着色器缓存（`OPENIME_SHADER_CACHE` 可改目录）。wash 仍在 CPU 上逐行生成再贴图；field 网格仍在 CPU 上算 | `hlsl_check`：45 条表达式 × 1024 组输入，单精度对双精度全部在容差内；对照：带滤镜 / 遮罩的帧（离析、暮色星云等）GPU 与 CPU 合成逐字节相同，遮罩覆盖度最大差 < 0.00005；CPU 档 16 帧基线不变 |
 | R6 开放极致 / Ultra | 性能和兼容验收；`GpuStars` 原型并入后删掉；滑块开放 2、3 档 | §9 全部通过 |
 | R7 3D 模拟与泛光 | §7.1：`z`、视差、倾斜、HDR 泛光；预设按档位加料 | 极致 / Ultra 档对照录屏人工验收；低档位画面不变 |
 

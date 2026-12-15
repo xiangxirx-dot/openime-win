@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace openime::fx {
@@ -488,6 +489,202 @@ double Program::number(const Frame& frame) const {
         }
     }
     return top ? finite(stack[0]) : 0.0;
+}
+
+// ── 翻译成 HLSL（GPU 渲染器 R5） ──────────────────────────────────────────
+// 栈机器逐条翻成临时变量：每条指令一个 float。语义照抄上面的 number()：除零得 0、二元运算结果非有限数得 0……
+// GPU 上是 32 位浮点，结果和 CPU 的双精度只差舍入（GPU 档的验收是「原理一样」）。
+
+const char* hlsl_prelude() {
+    return R"HLSL(
+uint fx_mix32(uint h) { h ^= h >> 16; h *= 0x85ebca6bu; h ^= h >> 13; h *= 0xc2b2ae35u; h ^= h >> 16; return h; }
+float fx_unit(uint h) { return (float)(h >> 8) / 16777216.0; }
+int fx_lattice(float x) { return isfinite(x) ? (int)floor(clamp(x, -1e9, 1e9)) : 0; }
+float fx_lv(int a, int b) {
+    uint h = fx_mix32((uint)a * 0x9e3779b1u ^ 0x68e31da4u);
+    h = fx_mix32(h ^ ((uint)b * 0x85ebca77u));
+    return fx_unit(h);
+}
+float fx_fade(float f) { return f * f * (3 - 2 * f); }
+float fx_fin(float x) { return isfinite(x) ? x : 0; }
+float fx_noise1(float x) {
+    if (!isfinite(x)) return 0;
+    x = clamp(x, -1e9, 1e9);
+    int i = fx_lattice(x);
+    float a = fx_lv(i, 0), b = fx_lv(i + 1, 0);
+    return a + (b - a) * fx_fade(x - (float)i);
+}
+float fx_noise2(float x, float y) {
+    if (!isfinite(x) || !isfinite(y)) return 0;
+    x = clamp(x, -1e9, 1e9);
+    y = clamp(y, -1e9, 1e9);
+    int i = fx_lattice(x), j = fx_lattice(y);
+    float u = fx_fade(x - (float)i), v = fx_fade(y - (float)j);
+    float a = fx_lv(i, j), b = fx_lv(i + 1, j), c = fx_lv(i, j + 1), d = fx_lv(i + 1, j + 1);
+    float top = a + (b - a) * u, bottom = c + (d - c) * u;
+    return top + (bottom - top) * v;
+}
+float fx_rand(uint seed, uint index, uint trigger, float k) {
+    uint key = (uint)fx_lattice(k * 256.0);
+    uint h = fx_mix32(seed ^ 0x2545f491u);
+    h = fx_mix32(h ^ (index * 0x9e3779b1u));
+    h = fx_mix32(h ^ (trigger * 0x7feb352du));
+    h = fx_mix32(h ^ (key * 0x846ca68bu));
+    return fx_unit(h);
+}
+float fx_lcg(uint seed, float n, float salt_value) {
+    uint steps = (uint)clamp(floor(n), 0.0, 1e9);
+    uint mul = 1, add = 0, a = 1664525u, c = 1013904223u;
+    [loop] while (steps != 0) {
+        if (steps & 1) { mul *= a; add = add * a + c; }
+        c = c * a + c;
+        a *= a;
+        steps >>= 1;
+    }
+    uint salt = (uint)clamp(floor(salt_value), 0.0, 4294967040.0);
+    uint state = (seed ^ salt) * mul + add;
+    return (float)(state >> 8) / 16777216.0;
+}
+float fx_mod(float a, float b) {
+    // 结果落在 [0, |b|)，和 C++ 版一致。不用 fmod：显卡上 fmod(-8, 3) 会得 -2.0000002，加 3 后取整成了 0。
+    if (b == 0 || !isfinite(a) || !isfinite(b)) return 0;
+    float m = abs(b);
+    float r = a - m * floor(a / m);
+    if (r >= m) r -= m;
+    if (r < 0) r += m;
+    return r;
+}
+float fx_round(float x) { return x < 0 ? -floor(-x + 0.5) : floor(x + 0.5); }
+float fx_pow(float x, float y) {
+    if (x >= 0) return pow(x, y);
+    if (floor(y) != y) return 0;
+    float r = pow(-x, y);
+    return fmod(abs(y), 2.0) == 1.0 ? -r : r;
+}
+float fx_smoothstep(float a, float b, float x) {
+    float span = b - a;
+    float t = span == 0 ? (x >= b ? 1.0 : 0.0) : saturate((x - a) / span);
+    return t * t * (3 - 2 * t);
+}
+)HLSL";
+}
+
+namespace {
+std::string hlsl_number(double value) {
+    if (!std::isfinite(value)) return "0.0";
+    char text[48];
+    std::snprintf(text, sizeof(text), "%.9g", value);
+    std::string out = text;
+    if (out.find_first_of(".e") == std::string::npos) out += ".0";
+    return out;
+}
+}  // namespace
+
+bool Program::to_hlsl(const std::function<std::string(std::uint16_t)>& load, const std::string& prefix, std::string& body,
+    std::string& result) const {
+    if (!numeric_ || code_.empty()) return false;
+    std::vector<std::string> stack;
+    size_t temp = 0;
+    const auto push = [&](const std::string& expression) {
+        const std::string name = prefix + std::to_string(temp++);
+        body += "    float " + name + " = " + expression + ";\n";
+        stack.push_back(name);
+    };
+    const auto pop = [&] {
+        std::string top = stack.back();
+        stack.pop_back();
+        return top;
+    };
+    for (const auto& in : code_) {
+        switch (in.op) {
+        case op_const: push(hlsl_number(constants_[in.arg].v[0])); break;
+        case op_load: push(load(in.arg)); break;
+        case op_neg: push("-" + pop()); break;
+        case op_not: push("(" + pop() + " == 0 ? 1.0 : 0.0)"); break;
+        case op_select: {
+            const std::string b = pop(), a = pop(), c = pop();
+            push("(" + c + " != 0 ? " + a + " : " + b + ")");
+            break;
+        }
+        case op_call: {
+            if (stack.size() < in.mode) return false;
+            std::vector<std::string> x(stack.end() - in.mode, stack.end());
+            stack.resize(stack.size() - in.mode);
+            const auto arg = [&](size_t k) { return k < x.size() ? x[k] : std::string("0.0"); };
+            std::string r;
+            switch (in.arg) {
+            case fn_sin: r = "sin(" + arg(0) + ")"; break;
+            case fn_cos: r = "cos(" + arg(0) + ")"; break;
+            case fn_tan: r = "fx_fin(tan(" + arg(0) + "))"; break;
+            case fn_sqrt: r = "(" + arg(0) + " > 0 ? sqrt(" + arg(0) + ") : 0.0)"; break;
+            case fn_exp: r = "fx_fin(exp(min(" + arg(0) + ", 700.0)))"; break;
+            case fn_log: r = "(" + arg(0) + " > 0 ? log(" + arg(0) + ") : 0.0)"; break;
+            case fn_abs: r = "abs(" + arg(0) + ")"; break;
+            case fn_floor: r = "floor(" + arg(0) + ")"; break;
+            case fn_ceil: r = "ceil(" + arg(0) + ")"; break;
+            case fn_round: r = "fx_round(" + arg(0) + ")"; break;
+            case fn_fract: r = "(" + arg(0) + " - floor(" + arg(0) + "))"; break;
+            case fn_atan2: r = "atan2(" + arg(0) + ", " + arg(1) + ")"; break;
+            case fn_pow: r = "fx_fin(fx_pow(" + arg(0) + ", " + arg(1) + "))"; break;
+            case fn_mod: r = "fx_mod(" + arg(0) + ", " + arg(1) + ")"; break;
+            case fn_step: r = "(" + arg(1) + " >= " + arg(0) + " ? 1.0 : 0.0)"; break;
+            case fn_min:
+            case fn_max: {
+                r = arg(0);
+                for (size_t k = 1; k < x.size(); ++k) r = std::string(in.arg == fn_min ? "min(" : "max(") + r + ", " + x[k] + ")";
+                break;
+            }
+            case fn_clamp: r = "max(" + arg(1) + ", min(" + arg(2) + ", " + arg(0) + "))"; break;
+            case fn_lerp: r = "(" + arg(0) + " + (" + arg(1) + " - " + arg(0) + ") * " + arg(2) + ")"; break;
+            case fn_smoothstep: r = "fx_smoothstep(" + arg(0) + ", " + arg(1) + ", " + arg(2) + ")"; break;
+            case fn_noise: r = x.size() == 1 ? "fx_noise1(" + arg(0) + ")" : "fx_noise2(" + arg(0) + ", " + arg(1) + ")"; break;
+            case fn_rand: r = "fx_rand(fx_seed, fx_index, fx_trigger, " + (x.empty() ? std::string("0.0") : arg(0)) + ")"; break;
+            case fn_lcg: r = "fx_lcg(fx_seed, " + arg(0) + ", " + (x.size() > 1 ? arg(1) : std::string("0.0")) + ")"; break;
+            case fn_pick: {
+                // 下标 = mod(floor(n), 选项数)，夹到范围内；选项按顺序比较。
+                const size_t options = x.size() - 1;
+                const std::string chosen = "clamp((int)fx_mod(floor(" + arg(0) + "), " + hlsl_number(double(options)) + "), 0, "
+                    + std::to_string(options - 1) + ")";
+                const std::string index = prefix + std::to_string(temp++);
+                body += "    int " + index + " = " + chosen + ";\n";
+                r = x.back();
+                for (size_t k = options - 1; k-- > 0;) r = "(" + index + " == " + std::to_string(k) + " ? " + x[1 + k] + " : " + r + ")";
+                break;
+            }
+            default: return false;   // field、颜色 / 文本函数
+            }
+            push(r);
+            break;
+        }
+        default: {
+            if (stack.size() < 2) return false;
+            const std::string y = pop(), x = pop();
+            std::string r;
+            switch (in.op) {
+            case op_add: r = "fx_fin(" + x + " + " + y + ")"; break;
+            case op_sub: r = "fx_fin(" + x + " - " + y + ")"; break;
+            case op_mul: r = "fx_fin(" + x + " * " + y + ")"; break;
+            case op_div: r = "(" + y + " == 0 ? 0.0 : fx_fin(" + x + " / " + y + "))"; break;
+            case op_mod: r = "fx_mod(" + x + ", " + y + ")"; break;
+            case op_pow: r = "fx_fin(fx_pow(" + x + ", " + y + "))"; break;
+            case op_lt: r = "(" + x + " < " + y + " ? 1.0 : 0.0)"; break;
+            case op_le: r = "(" + x + " <= " + y + " ? 1.0 : 0.0)"; break;
+            case op_gt: r = "(" + x + " > " + y + " ? 1.0 : 0.0)"; break;
+            case op_ge: r = "(" + x + " >= " + y + " ? 1.0 : 0.0)"; break;
+            case op_eq: r = "(" + x + " == " + y + " ? 1.0 : 0.0)"; break;
+            case op_ne: r = "(" + x + " != " + y + " ? 1.0 : 0.0)"; break;
+            case op_and: r = "((" + x + " != 0 && " + y + " != 0) ? 1.0 : 0.0)"; break;
+            case op_or: r = "((" + x + " != 0 || " + y + " != 0) ? 1.0 : 0.0)"; break;
+            default: return false;
+            }
+            push(r);
+            break;
+        }
+        }
+    }
+    if (stack.size() != 1) return false;
+    result = "fx_fin(" + stack.back() + ")";
+    return true;
 }
 
 // ── 词法 ──────────────────────────────────────────────────────────────────

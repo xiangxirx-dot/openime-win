@@ -90,6 +90,11 @@ public:
     bool constant() const { return code_.size() == 1 && code_[0].op == 0; }
     size_t size() const { return code_.size(); }
     const std::string& source() const { return source_; }
+    // GPU（GPU 渲染器 R5）：把纯数字程序翻译成 HLSL。body 收到一串语句（临时变量名以 prefix 开头），
+    // result 是结果表达式；load(slot) 给出读某个槽位的 HLSL 表达式。rand / lcg 读 fx_seed、fx_index、fx_trigger
+    // 三个 uint（调用方声明）。非纯数字的程序、field()、颜色 / 文本函数不支持，返回 false（调用方退回 CPU）。
+    bool to_hlsl(const std::function<std::string(std::uint16_t)>& load, const std::string& prefix, std::string& body,
+        std::string& result) const;
 
 private:
     friend class Compiler;
@@ -121,5 +126,7 @@ bool parse_color(std::string_view text, Value& out);
 double random_unit(std::uint32_t seed, std::uint32_t index, std::uint32_t trigger, double k);
 double noise1(double x);
 double noise2(double x, double y);
+// to_hlsl 生成的代码要用的函数（fx_ 开头），和上面的 C++ 版同一套整数算法。
+const char* hlsl_prelude();
 
 }  // namespace openime::fx

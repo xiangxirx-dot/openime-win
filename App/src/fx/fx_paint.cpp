@@ -559,8 +559,11 @@ const Grid* Painter::grid_for(const Runtime& runtime, const Effect& effect) cons
     return nullptr;
 }
 
-void Painter::mask(Runtime& runtime, long width, long height, double s, MaskFrame& out, const RowRunner& rows) {
-    out.cover = out.edge = false;
+void Painter::mask(Runtime& runtime, long width, long height, double s, MaskFrame& out, const RowRunner& rows,
+    bool allow_gpu) {
+    out.cover = out.edge = out.gpu = false;
+    out.passes.clear();
+    out.px_per_pt = s;
     if (width <= 0 || height <= 0) return;
     prepare_fields(runtime);
     const size_t base_slots = runtime.scope().slot_count();
@@ -613,6 +616,47 @@ void Painter::mask(Runtime& runtime, long width, long height, double s, MaskFram
                 lines[static_cast<size_t>(r) * kr + k] = slots_[plan.row_lets[k].first];
             }
         }
+        if (allow_gpu) {
+            if (!plan.hlsl_state) {
+                // 槽位怎么读：后写的盖过先写的（和下面逐像素的顺序一样：u、x → 列局部量 → v、y → 行局部量）。
+                const auto load = [&](std::uint16_t at) -> std::string {
+                    for (size_t k = kr; k-- > 0;)
+                        if (plan.row_lets[k].first == at) return "fx_data[fx_ro + fx_r * fx_kr + " + std::to_string(k) + "]";
+                    if (at == plan.v) return "in_v";
+                    if (at == slot.y) return "in_y";
+                    for (size_t k = kc; k-- > 0;)
+                        if (plan.lets[k].first == at) return "fx_data[fx_co + fx_c * fx_kc + " + std::to_string(k) + "]";
+                    if (at == slot.u) return "in_u";
+                    if (at == slot.x) return "in_x";
+                    return "fx_data[fx_so + " + std::to_string(at) + "]";
+                };
+                const bool lets_numeric = [&] {
+                    for (const auto& let : plan.lets) if (let.second.type() != Type::number) return false;
+                    for (const auto& let : plan.row_lets) if (let.second.type() != Type::number) return false;
+                    return true;
+                }();
+                plan.hlsl_state = lets_numeric && plan.cover.program.to_hlsl(load, "m", plan.hlsl_body, plan.hlsl_result) ? 1 : -1;
+            }
+            if (plan.hlsl_state < 0) return mask(runtime, width, height, s, out, rows, false);
+            MaskPass pass;
+            pass.body = plan.hlsl_body;
+            pass.result = plan.hlsl_result;
+            pass.kc = static_cast<std::uint32_t>(kc);
+            pass.kr = static_cast<std::uint32_t>(kr);
+            pass.seed = frame.seed;
+            pass.index = frame.index;
+            pass.trigger = frame.trigger;
+            pass.shared.resize(slots_.size());
+            for (size_t k = 0; k < slots_.size(); ++k) pass.shared[k] = static_cast<float>(slots_[k].v[0]);
+            pass.columns.resize(columns.size());
+            for (size_t k = 0; k < columns.size(); ++k) pass.columns[k] = static_cast<float>(columns[k].v[0]);
+            pass.lines.resize(lines.size());
+            for (size_t k = 0; k < lines.size(); ++k) pass.lines[k] = static_cast<float>(lines[k].v[0]);
+            out.passes.push_back(std::move(pass));
+            out.cover = out.gpu = true;
+            out.coverage.clear();
+            continue;
+        }
         if (!out.cover) {
             out.coverage.assign(static_cast<size_t>(width * height), 1.0);
             out.cover = true;
@@ -657,13 +701,8 @@ double Painter::window_opacity(Runtime& runtime) {
     return out;
 }
 
-void Painter::filter(Runtime& runtime, const PixelView& view, double s, const RowRunner& rows) {
-    if (!view.pixels || view.width <= 0 || view.height <= 0) return;
-    const auto run = [&](const std::function<void(int, int)>& body) {
-        const int count = static_cast<int>(view.height);
-        if (rows) rows(count, body);
-        else body(0, count);
-    };
+std::vector<FilterPass> Painter::filter_passes(Runtime& runtime, long height, double s) {
+    std::vector<FilterPass> passes;
     const auto px = [&](double pt) { return static_cast<long>(std::lround(pt * s)); };
     const size_t base_slots = runtime.scope().slot_count();
     for (const auto& instance : runtime.instances()) {
@@ -679,12 +718,72 @@ void Painter::filter(Runtime& runtime, const PixelView& view, double s, const Ro
         const auto number = [&](const Field& field, double fallback = 0) {
             return field.present ? field.program.number(frame) : fallback;
         };
-        const auto line_of = [&](int y) { return view.pixels + static_cast<size_t>(y + view.top) * view.stride + view.left; };
-        const int width = static_cast<int>(view.width), height = static_cast<int>(view.height);
+        FilterPass pass;
         if (plan.filter == "scanlines") {
-            const long unit = std::max(1L, px(number(plan.unit, 1)));
-            const long every = std::max(1L, static_cast<long>(number(plan.every, 3)));
-            const unsigned keep = static_cast<unsigned>(std::clamp(std::lround(number(plan.keep, 0.8125) * 256), 0L, 256L));
+            pass.kind = FilterPass::scanlines;
+            pass.unit = std::max(1L, px(number(plan.unit, 1)));
+            pass.every = std::max(1L, static_cast<long>(number(plan.every, 3)));
+            pass.keep = static_cast<unsigned>(std::clamp(std::lround(number(plan.keep, 0.8125) * 256), 0L, 256L));
+        } else if (plan.filter == "band") {
+            pass.kind = FilterPass::band;
+            pass.center = number(plan.center) * s;
+            pass.reach = number(plan.reach) * s;
+            if (pass.reach <= 0) continue;
+            pass.amount = number(plan.amount);
+            pass.edge = number(plan.edge);
+            pass.unit = std::max(1L, px(number(plan.unit, 1)));
+            pass.tint = to_color(plan.color.program.eval(frame));
+        } else if (plan.filter == "tear") {
+            pass.kind = FilterPass::tear;
+            const double strength = std::clamp(number(plan.strength, 1), 0.0, 1.0);
+            pass.split = std::max(0L, px(number(plan.split)));
+            if (strength > 0) {
+                const double tick = std::clamp(std::floor(number(plan.tick)), 0.0, 4294967295.0);
+                std::uint32_t random = instance.seed ^ static_cast<std::uint32_t>((static_cast<std::uint32_t>(tick) + 1u) * 2654435761u);
+                const auto next = [&] {
+                    random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+                    return random;
+                };
+                const double dpi = s;
+                const auto scaled = [&](long v) { return static_cast<long>(std::lround(v * dpi)); };
+                pass.band_count = 3 + static_cast<int>(next() % 4);
+                for (int i = 0; i < pass.band_count; ++i) {
+                    const long h = scaled(2 + static_cast<long>(next() % 11));
+                    const long y0 = static_cast<long>(next() % static_cast<std::uint32_t>(std::max(1L, height)));
+                    const long magnitude = scaled(3 + static_cast<long>(next() % 13));
+                    const long shift = std::lround(magnitude * strength) * ((next() & 1) ? 1 : -1);
+                    pass.bands[i] = {y0, std::min<long>(height, y0 + h), shift, static_cast<int>(next() % 3)};
+                }
+            }
+            if (!pass.band_count && !pass.split) continue;
+            for (int k = 0; k < 3; ++k) pass.tints[k] = to_color(plan.tints[k].program.eval(frame));
+            pass.tint_amount = number(plan.tint, 0.30) * strength;
+        } else {
+            continue;
+        }
+        passes.push_back(pass);
+    }
+    return passes;
+}
+
+void Painter::filter(Runtime& runtime, const PixelView& view, double s, const RowRunner& rows) {
+    if (!view.pixels || view.width <= 0 || view.height <= 0) return;
+    apply_filters(filter_passes(runtime, view.height, s), view, rows);
+}
+
+void apply_filters(const std::vector<FilterPass>& passes, const PixelView& view, const RowRunner& rows) {
+    if (!view.pixels || view.width <= 0 || view.height <= 0) return;
+    const auto run = [&](const std::function<void(int, int)>& body) {
+        const int count = static_cast<int>(view.height);
+        if (rows) rows(count, body);
+        else body(0, count);
+    };
+    const auto line_of = [&](int y) { return view.pixels + static_cast<size_t>(y + view.top) * view.stride + view.left; };
+    const int width = static_cast<int>(view.width), height = static_cast<int>(view.height);
+    for (const FilterPass& pass : passes) {
+        if (pass.kind == FilterPass::scanlines) {
+            const long unit = pass.unit, every = pass.every;
+            const unsigned keep = pass.keep;
             run([&](int first, int end) {
                 for (int y = first; y < end; ++y) {
                     if ((y / unit) % every != every - 1) continue;
@@ -698,12 +797,10 @@ void Painter::filter(Runtime& runtime, const PixelView& view, double s, const Ro
                     }
                 }
             });
-        } else if (plan.filter == "band") {
-            const double center = number(plan.center) * s, reach = number(plan.reach) * s;
-            if (reach <= 0) continue;
-            const double amount = number(plan.amount), edge = number(plan.edge);
-            const long unit = std::max(1L, px(number(plan.unit, 1)));
-            const Color tint = to_color(plan.color.program.eval(frame));
+        } else if (pass.kind == FilterPass::band) {
+            const double center = pass.center, reach = pass.reach, amount = pass.amount, edge = pass.edge;
+            const long unit = pass.unit;
+            const Color tint = pass.tint;
             run([&](int first, int end) {
                 for (int y = first; y < end; ++y) {
                     const double d = std::abs(y - center) / reach;
@@ -717,38 +814,16 @@ void Painter::filter(Runtime& runtime, const PixelView& view, double s, const Ro
                     }
                 }
             });
-        } else if (plan.filter == "tear") {
-            const double strength = std::clamp(number(plan.strength, 1), 0.0, 1.0);
-            const long split = std::max(0L, px(number(plan.split)));
-            struct Band { long y0, y1, shift; int tint; };
-            Band bands[6]{};
-            int band_count = 0;
-            if (strength > 0) {
-                const double tick = std::clamp(std::floor(number(plan.tick)), 0.0, 4294967295.0);
-                std::uint32_t random = instance.seed ^ static_cast<std::uint32_t>((static_cast<std::uint32_t>(tick) + 1u) * 2654435761u);
-                const auto next = [&] {
-                    random ^= random << 13; random ^= random >> 17; random ^= random << 5;
-                    return random;
-                };
-                const double dpi = s;
-                const auto scaled = [&](long v) { return static_cast<long>(std::lround(v * dpi)); };
-                band_count = 3 + static_cast<int>(next() % 4);
-                for (int i = 0; i < band_count; ++i) {
-                    const long h = scaled(2 + static_cast<long>(next() % 11));
-                    const long y0 = static_cast<long>(next() % static_cast<std::uint32_t>(std::max(1, height)));
-                    const long magnitude = scaled(3 + static_cast<long>(next() % 13));
-                    const long shift = std::lround(magnitude * strength) * ((next() & 1) ? 1 : -1);
-                    bands[i] = {y0, std::min<long>(height, y0 + h), shift, static_cast<int>(next() % 3)};
-                }
-            }
-            if (!band_count && !split) continue;
-            Color tints[3];
-            for (int k = 0; k < 3; ++k) tints[k] = to_color(plan.tints[k].program.eval(frame));
-            const double tint_amount = number(plan.tint, 0.30) * strength;
+        } else {
+            const auto* bands = pass.bands;
+            const int band_count = pass.band_count;
+            const long split = pass.split;
+            const Color* tints = pass.tints;
+            const double tint_amount = pass.tint_amount;
             run([&](int first, int end) {
                 std::vector<std::uint32_t> row(static_cast<size_t>(width));
                 for (int y = first; y < end; ++y) {
-                    const Band* band = nullptr;
+                    const FilterPass::Band* band = nullptr;
                     for (int i = 0; i < band_count; ++i)
                         if (y >= bands[i].y0 && y < bands[i].y1) band = &bands[i];
                     if (!band && !split) continue;

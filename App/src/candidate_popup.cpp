@@ -1138,6 +1138,7 @@ struct FxHost {
     double last_event = 0;              // 秒；OPENIME_FX_AT 定格用
     double freeze = -1;                 // OPENIME_FX_AT
     openime::fx::MaskFrame mask;        // present() 每帧问一次：底板显现、描边光晕
+    openime::fx::MaskFrame mask_reference;   // 对照测试：同一帧在 CPU 上算的遮罩
     bool layers = false;                // 皮肤图层列表已经换成 base 层积木（宿主不再自己画）
     // present() 把底板（线程池）和光层（本线程）同时画：两边的 fx_paint 都要改 Runtime 的槽位，
     // 所以所有碰 Runtime / Painter 的地方都串行。每层的积木很少，锁的时间很短。
@@ -2481,8 +2482,14 @@ const openime::fx::MaskFrame* CandidatePopup::fx_mask(ULONGLONG now, int width, 
     if (!fx_ || !fx_->active || high_contrast()) return nullptr;
     const std::lock_guard<std::mutex> guard(fx_->lock);
     fx_->runtime.advance(fx_clock(*fx_, now));
-    fx_->painter.mask(fx_->runtime, width, height, dpi_ ? dpi_ / 96.0 : 1.0, fx_->mask,
-        [](int rows, const std::function<void(int, int)>& body) { parallel_for(rows, parallel_lanes(), body); });
+    // GPU 渲染器：覆盖度交给显卡（翻译成 HLSL 的遮罩程序）；对照测试时 CPU 再算一份给它比。
+    const bool gpu = renderer_ && renderer_->gpu();
+    const auto rows = [](int count, const std::function<void(int, int)>& body) { parallel_for(count, parallel_lanes(), body); };
+    const double px = dpi_ ? dpi_ / 96.0 : 1.0;
+    fx_->painter.mask(fx_->runtime, width, height, px, fx_->mask, rows, gpu);
+    char verify[4]{};
+    if (fx_->mask.gpu && GetEnvironmentVariableA("OPENIME_RENDER_VERIFY", verify, sizeof(verify)) > 0)
+        fx_->painter.mask(fx_->runtime, width, height, px, fx_->mask_reference, rows, false);
     return &fx_->mask;
 }
 
@@ -2579,13 +2586,17 @@ bool CandidatePopup::present(const RECT* frame) {
     input.panel_height = panel_height;
     input.panel_opacity = panel_opacity;
     input.mask = fx_mask(frame_time, panel_width, panel_height);
+    if (input.mask && input.mask->gpu && !fx_->mask_reference.coverage.empty()) input.mask_reference = &fx_->mask_reference;
     input.resize_time = resize_time;
     input.resize_duration = resize_duration;
     input.resize_from = resize_from_;
     if (handler_)
         for (const auto& choice : candidates_)
             input.hits.push_back({choice.bounds.left, choice.bounds.right, choice.bounds.top, choice.bounds.bottom});
-    if (fx_ && fx_->active && !high_contrast() && fx_->painter.has_layer(openime::fx::Layer::post)) {
+    if (fx_ && fx_->active && !high_contrast() && fx_->painter.has_layer(openime::fx::Layer::post) && renderer_->gpu()) {
+        const std::lock_guard<std::mutex> guard(fx_->lock);
+        input.filters = fx_->painter.filter_passes(fx_->runtime, std::min(panel_height, h - top), dpi_ / 96.0);
+    } else if (fx_ && fx_->active && !high_contrast() && fx_->painter.has_layer(openime::fx::Layer::post)) {
         input.post = [this](const openime::fx::PixelView& view) {
             const std::lock_guard<std::mutex> guard(fx_->lock);
             fx_->painter.filter(fx_->runtime, view, dpi_ / 96.0,

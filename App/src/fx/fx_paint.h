@@ -107,12 +107,43 @@ struct PixelView {
 // 并行：宿主把 [0, count) 分给线程，每段调 body(first, end)（filter 按行分，mask 按列分）。不给就在本线程顺序做。
 using RowRunner = std::function<void(int rows, const std::function<void(int, int)>& body)>;
 
+// post 滤镜一遍的参数（每帧由表达式求出）。CPU 版按它逐像素改，GPU 版交给着色器（GPU 渲染器 R5）。
+struct FilterPass {
+    enum Kind { scanlines, band, tear } kind = scanlines;
+    long unit = 1, every = 3;
+    unsigned keep = 208;                 // scanlines：每 256 留多少
+    double center = 0, reach = 0, amount = 0, edge = 0;   // band（像素）
+    Color tint;
+    struct Band { long y0, y1, shift; int tint; };
+    Band bands[6]{};                     // tear：错位的横条（面板像素坐标）
+    int band_count = 0;
+    long split = 0;
+    Color tints[3];
+    double tint_amount = 0;
+};
+
+// 在整帧像素上按顺序跑这些滤镜（view 是面板那一块）。Painter::filter 就是 filter_passes + 它。
+void apply_filters(const std::vector<FilterPass>& passes, const PixelView& view, const RowRunner& rows = {});
+
+// mask 在显卡上算（GPU 渲染器 R5）：每个遮罩一段翻译好的 HLSL 和它要读的数。
+// 读法：in_u / in_x（列）、in_v / in_y（行）、fx_data[fx_so + 槽位]（每帧不变的槽位）、
+// fx_data[fx_co + fx_c * fx_kc + k]（每列的局部量）、fx_data[fx_ro + fx_r * fx_kr + k]（每行的局部量）。
+struct MaskPass {
+    std::string body, result;
+    std::vector<float> shared, columns, lines;
+    std::uint32_t kc = 0, kr = 0, seed = 0, index = 0, trigger = 0;
+};
+
 // mask 积木（§9.3 显现遮罩）每帧的结果，面板像素坐标。
 struct MaskFrame {
     bool cover = false;              // coverage 有效：有还没铺满的遮罩（否则底板处处是 1）
     bool edge = false;               // halo 有效
     std::vector<double> coverage;    // width × height，按行存：面板内每个像素底板显现了多少（0–1）
     std::vector<double> halo;        // width：每一列描边向外的光晕强度（0–1；面板外的列取最近的边）
+    // gpu：覆盖度交给显卡按 passes 算（coverage 留空，各遍结果夹到 0–1 后相乘）。只有宿主要求时才会这样。
+    bool gpu = false;
+    std::vector<MaskPass> passes;
+    double px_per_pt = 1;            // in_x = 列 / px_per_pt
 };
 
 struct PaintReport {
@@ -135,8 +166,12 @@ public:
     double window_opacity(Runtime& runtime);
     // post 层的 filter：两张图层合成完以后，在整帧像素上按积木顺序跑一遍。
     void filter(Runtime& runtime, const PixelView& view, double px_per_pt, const RowRunner& rows = {});
+    // 这一帧要跑的滤镜和参数（filter() 用的就是它）；height 是面板高度（tear 的横条落在哪）。
+    std::vector<FilterPass> filter_passes(Runtime& runtime, long height, double px_per_pt);
     // mask 积木：面板（width × height 像素）底板的显现程度和描边光晕。几个遮罩一起作用时显现相乘、光晕取最大。
-    void mask(Runtime& runtime, long width, long height, double px_per_pt, MaskFrame& out, const RowRunner& rows = {});
+    // allow_gpu：可以的话不在 CPU 上逐像素算覆盖度，改成给出 HLSL（out.gpu）；有翻译不了的遮罩时照常在 CPU 上算。
+    void mask(Runtime& runtime, long width, long height, double px_per_pt, MaskFrame& out, const RowRunner& rows = {},
+        bool allow_gpu = false);
     // 当前帧画了多少粒子（性能统计 / 测试用）。
     size_t particles_drawn() const { return particles_drawn_; }
 
@@ -179,6 +214,9 @@ public:
         // mask：lets 是每列的局部量（u、x），row_lets 是每行的（v、y），cover 逐像素，halo 逐列。
         std::vector<std::pair<std::uint16_t, Program>> row_lets;
         Field cover, ready, halo;
+        // cover 翻译成的 HLSL（第一次用到时翻译）：0 还没试、1 成功、-1 翻译不了
+        mutable int hlsl_state = 0;
+        mutable std::string hlsl_body, hlsl_result;
         std::uint16_t v = 0;
         std::uint16_t row = 0;
         // particles 的 along：沿锚点矩形（内缩 inset、圆角半径 corner）的路径，s 是弧长（点）。
