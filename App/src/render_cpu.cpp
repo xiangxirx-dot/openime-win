@@ -245,7 +245,7 @@ public:
     void reset_cache() override { shadow_.clear(); }
     int width() const override { return base_.width; }
     int height() const override { return base_.height; }
-    const DWORD* base_pixels() const override { return base_.pixels; }
+    DWORD* base_pixels() override { return base_.pixels; }
     HDC dc() const { return base_.dc; }
 
     const DWORD* compose_glow() override {

@@ -9,6 +9,8 @@
 #include <memory>
 #include <vector>
 
+class StarRenderer;
+
 namespace openime::render {
 
 // 把 [0, count) 切成 parts 段，借系统线程池并行做（调用线程也领一段），全部做完才返回。
@@ -29,6 +31,31 @@ struct FrameSurface {
     FrameSurface& operator=(const FrameSurface&) = delete;
     ~FrameSurface();
     bool ensure(int w, int h);
+};
+
+// 画面接口（R4）：候选框的面板绘制（底色、圆角、文字、图片、箭头、效果积木）都经过它。
+// CPU 版包着 GDI 的 HDC（候选框里实现，逐像素和原来一样）；GPU 版是 Direct2D + DirectWrite，直接画在显卡纹理上。
+// 坐标都是面板坐标（左上角是面板原点），GDI 版靠视口原点、D2D 版靠平移变换。
+struct CanvasAssets {
+    const std::vector<HBITMAP>* images = nullptr;
+    const std::vector<SIZE>* sizes = nullptr;
+    StarRenderer* stars = nullptr;
+    RECT frame{};
+};
+class Surface {
+public:
+    virtual ~Surface() = default;
+    virtual HDC gdi() { return nullptr; }               // 只有 GDI 能画的老路径（没装效果时的图层列表）用
+    virtual HGDIOBJ select_font(HGDIOBJ font) = 0;      // 返回原来的字体
+    virtual void fill(const RECT& rect, COLORREF color) = 0;
+    virtual void round_box(const RECT& rect, int diameter, COLORREF color) = 0;
+    virtual void text(const wchar_t* text, RECT rect, COLORREF color, UINT flags) = 0;   // DrawTextW 的语义
+    virtual long text_width(const std::wstring& text) = 0;
+    virtual void image(HBITMAP bitmap, SIZE size, const RECT& dst, BYTE alpha) = 0;   // 预乘 BGRA 位图整张缩放贴上
+    virtual void chevron(const POINT* points, int width, COLORREF color) = 0;          // 三点折线，圆头圆角
+    virtual bool push_round_clip(const RECT& rect, int diameter) = 0;
+    virtual void pop_clip() = 0;
+    virtual std::unique_ptr<fx::Canvas> canvas(const CanvasAssets& assets) = 0;      // 效果积木的画布
 };
 
 // 候选在面板里的横向范围：合成时这些列上的候选行保留 1 级透明度，鼠标点得到。
@@ -69,6 +96,9 @@ public:
     // 候选窗该用什么扩展样式建（分层窗口 / DirectComposition 窗口）。
     virtual DWORD window_style() const = 0;
     virtual bool gpu() const { return false; }
+    // GPU 渲染器：两层的 D2D 画面（0 底板、1 光层），begin() 之后、present() 之前有效。CPU 渲染器返回空，
+    // 调用方用 base_dc() / ink_dc() 包一层 GDI 画面。
+    virtual Surface* layer_surface(int) { return nullptr; }
 };
 
 // CPU 合成器：只合成、不交给窗口（GPU 渲染器 R2 / R3 过渡期拿它合成，再上传成纹理）。
@@ -83,7 +113,7 @@ public:
     // 合成完的整帧（预乘 BGRA，w × h，按行存）。
     virtual const DWORD* compose(const FrameInput& input) = 0;
     virtual const DWORD* compose_glow() = 0;
-    virtual const DWORD* base_pixels() const = 0;   // 合成前：底板层；合成后：整帧
+    virtual DWORD* base_pixels() = 0;   // 合成前：底板层；合成后：整帧
     virtual int width() const = 0;
     virtual int height() const = 0;
 };

@@ -3,6 +3,7 @@
 // R2：两层仍由 CPU 画、CPU 合成，整帧上传成交换链的后台缓冲；R3 起合成挪到着色器里。
 // 系统 DLL 全部按需加载（和 gpu_stars 一样）：输入法装进每个宿主进程，不给它们多挂硬依赖。
 #include "render.h"
+#include "render_d2d.h"
 #include <d3d11.h>
 #include <d3dcommon.h>
 #include <dcomp.h>
@@ -384,17 +385,31 @@ bool env_set(const char* name) {
 
 class GpuRenderer final : public Renderer {
 public:
-    explicit GpuRenderer(Device* device) : device_(device), compositor_(make_cpu_compositor()) {}
+    explicit GpuRenderer(Device* device)
+        : device_(device), compositor_(make_cpu_compositor()), painter_(make_d2d_painter(device->dxgi.Get())) {}
 
+    // 有 D2D 画面时两层直接画在显卡纹理上（direct_）；没有就退回 R3：GDI 画在 CPU 位图上，再上传。
     bool begin(int w, int h, POINT origin) override {
         width_ = w;
         height_ = h;
+        origin_ = origin;
+        direct_ = false;
+        if (painter_ && base_.ensure(device_->device.Get(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, true)
+            && ink_.ensure(device_->device.Get(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, true)
+            && painter_->begin(base_.texture.Get(), ink_.texture.Get(), origin)) {
+            direct_ = true;
+            return true;
+        }
         return compositor_->begin(w, h, origin);
     }
+    Surface* layer_surface(int layer) override { return direct_ && painter_ ? painter_->surface(layer) : nullptr; }
     HDC base_dc() override { return compositor_->base_dc(); }
     HDC ink_dc() override { return compositor_->ink_dc(); }
     DWORD* ink_pixels() override { return compositor_->ink_pixels(); }
-    void reset_cache() override { compositor_->reset_cache(); }
+    void reset_cache() override {
+        compositor_->reset_cache();
+        if (painter_) painter_->reset_cache();
+    }
     bool gpu() const override { return true; }
     DWORD window_style() const override {
         // 不是分层窗口：画面由 DirectComposition 给，窗口自己没有重定向位图。鼠标靠 WM_NCHITTEST（面板外回 HTTRANSPARENT）。
@@ -402,13 +417,17 @@ public:
     }
 
     bool present(HWND window, POINT position, const FrameInput& input) override {
+        if (direct_ && !painter_->end()) return fail();
         // post 层滤镜还是 CPU 上的程序（R5 翻译成着色器）：有它时整帧在 CPU 上合成，再上传。
         Pipeline* pipeline = input.post ? nullptr : pipeline_for(device_);
-        if (!pipeline) return show(window, position, compositor_->compose(input));
+        if (!pipeline) {
+            if (direct_ && !layers_to_cpu()) return fail();
+            return show(window, position, compositor_->compose(input));
+        }
         if (!size_chain(width_, height_) || !bind(window)) return fail();
         ComPtr<ID3D11Texture2D> buffer;
         if (FAILED(chain_->GetBuffer(0, IID_PPV_ARGS(buffer.GetAddressOf())))) return fail();
-        if (!compose_on_gpu(*pipeline, input, buffer.Get())) return fail();
+        if (!compose_on_gpu(*pipeline, input, buffer.Get(), !direct_)) return fail();
         const bool dump = env_set("OPENIME_DUMP_FRAME"), verify = env_set("OPENIME_RENDER_VERIFY");
         if (dump || verify) {
             std::vector<DWORD> frame;
@@ -419,7 +438,10 @@ public:
         }
         return finish(window, position);
     }
-    bool present_glow(HWND window, POINT position) override { return show(window, position, compositor_->compose_glow()); }
+    bool present_glow(HWND window, POINT position) override {
+        if (direct_ && (!painter_->end() || !layers_to_cpu())) return fail();
+        return show(window, position, compositor_->compose_glow());
+    }
 
     void set_opacity(HWND window, BYTE alpha) override {
         opacity_ = alpha;
@@ -496,16 +518,18 @@ private:
     }
 
     // ── R3：合成在显卡上做（算式见 kCompositeHlsl，与 render_cpu.cpp 逐项对应） ──
-    bool compose_on_gpu(Pipeline& pipeline, const FrameInput& input, ID3D11Texture2D* target) {
+    bool compose_on_gpu(Pipeline& pipeline, const FrameInput& input, ID3D11Texture2D* target, bool upload) {
         ID3D11Device* device = device_->device.Get();
         ID3D11DeviceContext* context = device_->context.Get();
         const int w = width_, h = height_;
         const UINT pitch = static_cast<UINT>(w) * 4;
-        if (!base_.ensure(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, false)
-            || !ink_.ensure(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, false))
-            return false;
-        context->UpdateSubresource(base_.texture.Get(), 0, nullptr, compositor_->base_pixels(), pitch, 0);
-        context->UpdateSubresource(ink_.texture.Get(), 0, nullptr, compositor_->ink_pixels(), pitch, 0);
+        if (upload) {
+            if (!base_.ensure(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, true)
+                || !ink_.ensure(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, true))
+                return false;
+            context->UpdateSubresource(base_.texture.Get(), 0, nullptr, compositor_->base_pixels(), pitch, 0);
+            context->UpdateSubresource(ink_.texture.Get(), 0, nullptr, compositor_->ink_pixels(), pitch, 0);
+        }
 
         const int left = input.left, top = input.top, radius = input.radius;
         const int panel_width = input.panel_width, panel_height = input.panel_height;
@@ -639,8 +663,20 @@ private:
         return true;
     }
 
-    // OPENIME_RENDER_VERIFY：同一帧再用 CPU 合成一遍，逐通道比，结果记进 OPENIME_RENDER_LOG。
+    // 两层从显卡读回 CPU 位图（post 滤镜、关闭飞散、对照测试还要用 CPU 合成）。
+    bool layers_to_cpu() {
+        std::vector<DWORD> pixels;
+        if (!compositor_->begin(width_, height_, origin_)) return false;
+        if (!read_back(base_.texture.Get(), pixels)) return false;
+        std::copy(pixels.begin(), pixels.end(), compositor_->base_pixels());
+        if (!read_back(ink_.texture.Get(), pixels)) return false;
+        std::copy(pixels.begin(), pixels.end(), compositor_->ink_pixels());
+        return true;
+    }
+
+    // OPENIME_RENDER_VERIFY：同一帧（同样的两层）再用 CPU 合成一遍，逐通道比，结果记进 OPENIME_RENDER_LOG。
     void compare_with_cpu(const FrameInput& input, const std::vector<DWORD>& frame) {
+        if (direct_ && !layers_to_cpu()) return;
         const DWORD* cpu = compositor_->compose(input);
         int worst = 0;
         size_t over = 0, differing = 0;
@@ -667,6 +703,9 @@ private:
 
     Device* device_;
     std::unique_ptr<CpuCompositor> compositor_;
+    std::unique_ptr<D2dPainter> painter_;
+    POINT origin_{};
+    bool direct_ = false;
     ComPtr<IDXGISwapChain1> chain_;
     ComPtr<IDCompositionTarget> target_;
     ComPtr<IDCompositionVisual> visual_;

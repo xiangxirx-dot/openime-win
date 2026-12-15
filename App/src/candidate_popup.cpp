@@ -1062,6 +1062,66 @@ private:
     DWORD* bits_{};
 };
 
+// GDI 画面（CPU 渲染器和 WM_PAINT 用）：每个方法就是原来直接写在 paint() 里的那几行 GDI 调用。
+class GdiSurface final : public openime::render::Surface {
+public:
+    explicit GdiSurface(HDC dc) : dc_(dc) {}
+    HDC gdi() override { return dc_; }
+    HGDIOBJ select_font(HGDIOBJ font) override { return SelectObject(dc_, font); }
+    void fill(const RECT& rect, COLORREF color) override { ::fill(dc_, rect, color); }
+    void round_box(const RECT& rect, int diameter, COLORREF color) override { ::round_box(dc_, rect, diameter, color); }
+    void text(const wchar_t* text, RECT rect, COLORREF color, UINT flags) override { draw(dc_, text, rect, color, flags); }
+    long text_width(const std::wstring& text) override {
+        SIZE extent{};
+        GetTextExtentPoint32W(dc_, text.c_str(), static_cast<int>(text.size()), &extent);
+        return extent.cx;
+    }
+    void image(HBITMAP bitmap, SIZE size, const RECT& dst, BYTE alpha) override {
+        if (HDC source = CreateCompatibleDC(dc_)) {
+            const auto old = SelectObject(source, bitmap);
+            AlphaBlend(dc_, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top, source, 0, 0, size.cx, size.cy,
+                BLENDFUNCTION{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA});
+            SelectObject(source, old);
+            DeleteDC(source);
+        }
+    }
+    void chevron(const POINT* points, int width, COLORREF color) override {
+        LOGBRUSH brush{BS_SOLID, color, 0};
+        if (HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, width, &brush, 0, nullptr)) {
+            const auto old = SelectObject(dc_, pen);
+            Polyline(dc_, points, 3);
+            SelectObject(dc_, old);
+            DeleteObject(pen);
+        }
+    }
+    bool push_round_clip(const RECT& rect, int diameter) override {
+        const int state = SaveDC(dc_);
+        if (!state) return false;
+        auto clip = diameter ? CreateRoundRectRgn(rect.left, rect.top, rect.right, rect.bottom, diameter, diameter)
+            : CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom);
+        if (!clip) {
+            RestoreDC(dc_, state);
+            return false;
+        }
+        apply_clip(dc_, clip);
+        DeleteObject(clip);
+        states_.push_back(state);
+        return true;
+    }
+    void pop_clip() override {
+        if (states_.empty()) return;
+        RestoreDC(dc_, states_.back());
+        states_.pop_back();
+    }
+    std::unique_ptr<openime::fx::Canvas> canvas(const openime::render::CanvasAssets& assets) override {
+        return std::make_unique<GdiCanvas>(dc_, *assets.images, *assets.sizes, assets.stars, assets.frame);
+    }
+
+private:
+    HDC dc_;
+    std::vector<int> states_;
+};
+
 double fx_seconds(ULONGLONG ms) { return double(ms) / 1000.0; }
 }  // namespace
 
@@ -1405,7 +1465,7 @@ bool CandidatePopup::fx_idle(ULONGLONG now) const {
     return fx_->freeze >= 0 || fx_->runtime.next_frame(seconds) != openime::fx::frame_interval;
 }
 
-void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) const {
+void CandidatePopup::fx_paint(openime::render::Surface& surface, RECT frame, int layer, ULONGLONG now) const {
     // 关掉动效时照样画：常驻效果（星点）有静止的画法，有限时长的效果在减少动态时本来就不触发。
     if (!fx_ || !fx_->active || high_contrast()) return;   // 高对比度下不画任何装饰效果（§13）
     if (!fx_->painter.has_layer(static_cast<openime::fx::Layer>(layer))) return;
@@ -1477,8 +1537,8 @@ void CandidatePopup::fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) cons
     put("badge_background", colors.badge);
     put("badge_text", colors.badge_text);
     fx_->runtime.advance(fx_clock(*fx_, now));
-    GdiCanvas canvas(dc, fx_->images, fx_->sizes, &star_renderer_, frame);
-    fx_->painter.paint(fx_->runtime, static_cast<openime::fx::Layer>(layer), canvas, px, frame.left, frame.top);
+    const auto canvas = surface.canvas({&fx_->images, &fx_->sizes, &star_renderer_, frame});
+    fx_->painter.paint(fx_->runtime, static_cast<openime::fx::Layer>(layer), *canvas, px, frame.left, frame.top);
 }
 
 void CALLBACK CandidatePopup::warm_timer(HWND, UINT, UINT_PTR id, DWORD) {
@@ -2256,7 +2316,7 @@ void CandidatePopup::update_effects(bool opening) {
     }
     if (effects_enabled_ && opening && border_start_) pacer().start(window_, 2, kSlowFrameMs);
 }
-void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) const {
+void CandidatePopup::paint(openime::render::Surface& surface, RECT bounds, int pass, ULONGLONG frame_time) const {
     const auto colors = palette(skin_);
     const bool decorative = !high_contrast();
     const bool reveal = decorative && skin_.border_reveal_ms > 0;
@@ -2266,56 +2326,42 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
     const bool foreground = pass != 1;
     const bool glow = pass == 2 && decorative;
     if (background) {
-    fill(dc, bounds, reveal ? colors.surface : colors.border);
+    surface.fill(bounds, reveal ? colors.surface : colors.border);
     InflateRect(&bounds, -1, -1);
-    round_box(dc, bounds, scale(2 * skin_.radius, dpi_), colors.surface);
+    surface.round_box(bounds, scale(2 * skin_.radius, dpi_), colors.surface);
     if (decorative && (!skin_.layers.empty() || skin_.amount("stars", skin_.sparkles)
             || (fx_ && fx_->painter.has_layer(openime::fx::Layer::base)))) {
-        const int state = SaveDC(dc);
-        if (state) {
-            const int radius = scale(2 * skin_.radius, dpi_);
-            auto clip = radius ? CreateRoundRectRgn(bounds.left, bounds.top, bounds.right, bounds.bottom, radius, radius)
-                : CreateRectRgn(bounds.left, bounds.top, bounds.right, bounds.bottom);
-            if (clip) {
-                apply_clip(dc, clip);
-                DeleteObject(clip);
-                // 图层列表一般已经换成 base 层积木（load_fx）；没装上效果时宿主自己画。
-                if (!fx_ || !fx_->layers) paint_layers(dc, bounds, skin_.layers, image_, image_size_);
-                fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::base), now);
-            }
-            RestoreDC(dc, state);
+        if (surface.push_round_clip(bounds, scale(2 * skin_.radius, dpi_))) {
+            // 图层列表一般已经换成 base 层积木（load_fx）；没装上效果时宿主自己画（只有 GDI 版，GPU 档不走这条路）。
+            if (!fx_ || !fx_->layers)
+                if (HDC dc = surface.gdi()) paint_layers(dc, bounds, skin_.layers, image_, image_size_);
+            fx_paint(surface, frame, static_cast<int>(openime::fx::Layer::base), now);
+            surface.pop_clip();
         }
     }
     } else InflateRect(&bounds, -1, -1);
-    if (foreground) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::content), now);
-    const auto old_font = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
+    if (foreground) fx_paint(surface, frame, static_cast<int>(openime::fx::Layer::content), now);
+    const auto old_font = surface.select_font(font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
     if (closing_hold_) {
-        SelectObject(dc, old_font);
+        surface.select_font(old_font);
         return;
     }
-    const int old_mode = SetBkMode(dc, TRANSPARENT);
-    if (foreground) draw(dc, code_.c_str(), code_bounds_, colors.muted, text_flags);
-    if (background && image_ && skin_.layers.empty() && !high_contrast()) {
-        if (HDC source = CreateCompatibleDC(dc)) {
-            const auto old = SelectObject(source, image_);
-            AlphaBlend(dc, image_bounds_.left, image_bounds_.top, image_bounds_.right - image_bounds_.left,
-                image_bounds_.bottom - image_bounds_.top, source, 0, 0, image_size_.cx, image_size_.cy,
-                BLENDFUNCTION{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
-            SelectObject(source, old);
-            DeleteDC(source);
-        }
-    }
+    HDC const dc = surface.gdi();
+    const int old_mode = dc ? SetBkMode(dc, TRANSPARENT) : 0;
+    if (foreground) surface.text(code_.c_str(), code_bounds_, colors.muted, text_flags);
+    if (background && image_ && skin_.layers.empty() && !high_contrast())
+        surface.image(image_, image_size_, image_bounds_, 255);
     if (foreground && !page_label_.empty() && !arrows_) {
         const int right = bounds.right + 1 - scale(skin_.padding, dpi_);
-        draw(dc, page_label_.c_str(), {right - scale(32, dpi_), code_bounds_.top, right, code_bounds_.bottom},
+        surface.text(page_label_.c_str(), {right - scale(32, dpi_), code_bounds_.top, right, code_bounds_.bottom},
             colors.muted, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
     }
     const bool split = skin_.on("orbit") && effects_enabled_ && border_start_;
     if (background && !candidates_.empty() && !split) {
         const int rule_y = code_bounds_.bottom + scale(skin_.gap, dpi_);
-        fill(dc, {scale(skin_.padding, dpi_), rule_y, bounds.right + 1 - scale(skin_.padding, dpi_), rule_y + 1}, colors.border);
+        surface.fill({scale(skin_.padding, dpi_), rule_y, bounds.right + 1 - scale(skin_.padding, dpi_), rule_y + 1}, colors.border);
     }
-    if (glow || pass == 0) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::glow), now);
+    if (glow || pass == 0) fx_paint(surface, frame, static_cast<int>(openime::fx::Layer::glow), now);
     const int inset = scale(6, dpi_);
     const int badge_size = scale(19, dpi_);
     for (size_t i = 0; i < candidates_.size(); ++i) {
@@ -2323,15 +2369,15 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
         const RECT box = choice.bounds;
         const bool first = i == focus_;   // 「选中」跟着键盘焦点走，方向键挪到哪里亮在哪里
         const bool hovered = !first && i == hover_;
-        if (background && first) round_box(dc, box, scale(12, dpi_), colors.selected);
+        if (background && first) surface.round_box(box, scale(12, dpi_), colors.selected);
         // 鼠标悬停：同样的圆角底，换成弱一档的悬停色；序号圆片照画，和首选区分开。
-        if (background && hovered) round_box(dc, box, scale(12, dpi_), colors.hover_fill());
+        if (background && hovered) surface.round_box(box, scale(12, dpi_), colors.hover_fill());
         const int badge_y = box.top + (box.bottom - box.top - badge_size) / 2;
         const RECT badge{box.left + inset, badge_y, box.left + inset + badge_size, badge_y + badge_size};
-        if (background && !first) round_box(dc, badge, scale(8, dpi_), colors.badge);
+        if (background && !first) surface.round_box(badge, scale(8, dpi_), colors.badge);
         if (!foreground) continue;
         const wchar_t number[] = {static_cast<wchar_t>(L'1' + i), L'\0'};
-        draw(dc, number, badge, first ? colors.accent : colors.badge_text, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        surface.text(number, badge, first ? colors.accent : colors.badge_text, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
         const RECT text{badge.right + inset, box.top, box.right - inset, box.bottom};
         COLORREF garbage_color = skin_.glow.a;
         const Decoding decoding = fx_text(i, choice.word, garbage_color);
@@ -2350,39 +2396,44 @@ void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) 
             for (const POINT direction : directions) {
                 RECT outline = text;
                 OffsetRect(&outline, direction.x * stroke, direction.y * stroke);
-                draw(dc, shown.c_str(), outline, halo,
+                surface.text(shown.c_str(), outline, halo,
                     DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
             }
         }
         if (decoding.garbage.empty()) {
-            draw(dc, choice.word.c_str(), text, first ? colors.accent : hovered ? colors.hover_ink() : colors.primary,
+            surface.text(choice.word.c_str(), text, first ? colors.accent : hovered ? colors.hover_ink() : colors.primary,
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         } else {
             // 已解出的前缀用正常字色，后面还在乱码的部分用主题主色，像信号还没校验过。
             const std::wstring head = choice.word.substr(0, decoding.revealed);
-            SIZE extent{};
+            long extent = 0;
             if (!head.empty()) {
-                draw(dc, head.c_str(), text, first ? colors.accent : hovered ? colors.hover_ink() : colors.primary,
+                surface.text(head.c_str(), text, first ? colors.accent : hovered ? colors.hover_ink() : colors.primary,
                     DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-                GetTextExtentPoint32W(dc, head.c_str(), static_cast<int>(head.size()), &extent);
+                extent = surface.text_width(head);
             }
             RECT tail = text;
-            tail.left += extent.cx;
-            draw(dc, decoding.garbage.c_str(), tail, garbage_color,
+            tail.left += extent;
+            surface.text(decoding.garbage.c_str(), tail, garbage_color,
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
     }
-    if (foreground) fx_paint(dc, frame, static_cast<int>(openime::fx::Layer::front), now);
-    paint_arrows(dc, pass, now);
-    SetBkMode(dc, old_mode);
-    SelectObject(dc, old_font);
+    if (foreground) fx_paint(surface, frame, static_cast<int>(openime::fx::Layer::front), now);
+    paint_arrows(surface, pass, now);
+    if (dc) SetBkMode(dc, old_mode);
+    surface.select_font(old_font);
+}
+
+void CandidatePopup::paint(HDC dc, RECT bounds, int pass, ULONGLONG frame_time) const {
+    GdiSurface surface(dc);
+    paint(surface, bounds, pass, frame_time);
 }
 
 bool CandidatePopup::can_page(int direction) const {
     return direction < 0 ? page_ > 0 : page_ + 1 < page_count_ || more_;
 }
 
-void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
+void CandidatePopup::paint_arrows(openime::render::Surface& surface, int pass, ULONGLONG now) const {
     if (!arrows_ || candidates_.empty()) return;
     const auto colors = palette(skin_);
     const bool background = pass != 2;
@@ -2400,7 +2451,7 @@ void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
         RECT face = box;
         if (pressing) InflateRect(&face, -px, -px);
         if (background && (hovered || pressing)) {
-            round_box(dc, face, radius, pressing ? mix(colors.selected, colors.arrow_fill(), press) : colors.arrow_fill());
+            surface.round_box(face, radius, pressing ? mix(colors.selected, colors.arrow_fill(), press) : colors.arrow_fill());
         }
         const int nudge = pressing ? direction * px : 0;
         if (arrow_image_ && arrow_image_left_) {
@@ -2411,13 +2462,8 @@ void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
             const int w = std::max(1, MulDiv(room, arrow_image_size_.cx, longest));
             const int h = std::max(1, MulDiv(room, arrow_image_size_.cy, longest));
             const int left = (face.left + face.right - w) / 2 + nudge, top = (face.top + face.bottom - h) / 2;
-            if (HDC source = CreateCompatibleDC(dc)) {
-                const auto old = SelectObject(source, direction < 0 ? arrow_image_left_ : arrow_image_);
-                AlphaBlend(dc, left, top, w, h, source, 0, 0, arrow_image_size_.cx, arrow_image_size_.cy,
-                    BLENDFUNCTION{AC_SRC_OVER, 0, static_cast<BYTE>(enabled ? 255 : 90), AC_SRC_ALPHA});
-                SelectObject(source, old);
-                DeleteDC(source);
-            }
+            surface.image(direction < 0 ? arrow_image_left_ : arrow_image_, arrow_image_size_, {left, top, left + w, top + h},
+                static_cast<BYTE>(enabled ? 255 : 90));
             continue;
         }
         if (!foreground) continue;
@@ -2426,14 +2472,7 @@ void CandidatePopup::paint_arrows(HDC dc, int pass, ULONGLONG now) const {
         const int half = scale(5, dpi_), reach = scale(3, dpi_);
         const POINT chevron[3]{{cx - direction * reach, cy - half}, {cx + direction * reach, cy},
                                {cx - direction * reach, cy + half}};
-        LOGBRUSH brush{BS_SOLID, ink, 0};
-        if (HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
-                std::max(1, scale(2, dpi_)), &brush, 0, nullptr)) {
-            const auto old = SelectObject(dc, pen);
-            Polyline(dc, chevron, 3);
-            SelectObject(dc, old);
-            DeleteObject(pen);
-        }
+        surface.chevron(chevron, std::max(1, scale(2, dpi_)), ink);
     }
 }
 
@@ -2464,24 +2503,38 @@ bool CandidatePopup::present(const RECT* frame) {
     RECT panel{0, 0, std::min(panel_ceiling, layout_width_ ? layout_width_ : panel_ceiling), panel_height};
     if (!renderer_->begin(w, h, {left, top})) return false;
     HDC base_dc = renderer_->base_dc(), ink_dc = renderer_->ink_dc();
+    GdiSurface base_gdi(base_dc), ink_gdi(ink_dc);
+    // GPU 渲染器给的是两张 D2D 画面（显卡纹理），CPU 渲染器给 GDI 位图。
+    openime::render::Surface* base_layer = renderer_->layer_surface(0);
+    openime::render::Surface* ink_layer = renderer_->layer_surface(1);
+    const bool direct = base_layer && ink_layer;
+    if (!direct) {
+        base_layer = &base_gdi;
+        ink_layer = &ink_gdi;
+    }
     const POINT position{screen.left, screen.top};
     if (exit_started_) {
-        fx_paint(ink_dc, panel, static_cast<int>(openime::fx::Layer::glow), frame_time);   // on: close 的效果（关闭飞散）
+        fx_paint(*ink_layer, panel, static_cast<int>(openime::fx::Layer::glow), frame_time);   // on: close 的效果（关闭飞散）
         return presented(renderer_->present_glow(window_, position));
     }
     // 底板和光层画在两张独立的位图上，互不依赖：底板交给线程池，光层（星光要用 D2D）留在本线程，同时画。
     const double resize_time = resize_started_ ? double(frame_time - resize_started_) : resize_duration;
+    if (direct) {
+        // D2D 的设备上下文只能在一个线程上用：两层依次画（显卡画得快，不需要分线程）。
+        paint(*base_layer, panel, 1, frame_time);
+        paint(*ink_layer, panel, 2, frame_time);
+    } else {
     if (GpuStars::enabled() && !gpu_stars_) gpu_stars_ = std::make_unique<GpuStars>();
     // 显卡路径：光层照常用 GDI 画，星光先记下来，画完再交给显卡一次画完、加回光层。
     // 星光是加上去的光，晚于文字、描边叠上去，肉眼看不出差别。
     const bool gpu = gpu_stars_ && gpu_stars_->begin(w, h, star_renderer_);
     star_batches_.clear();
     run_beside([&] {
-        paint(base_dc, panel, 1, frame_time);
+        paint(base_gdi, panel, 1, frame_time);
         GdiFlush();   // GDI 按线程攒批，各自线程交账
     }, [&] {
         if (gpu) star_renderer_.record(&star_batches_, gpu_stars_.get());
-        paint(ink_dc, panel, 2, frame_time);
+        paint(ink_gdi, panel, 2, frame_time);
         star_renderer_.record(nullptr);
         GdiFlush();
     });
@@ -2512,6 +2565,7 @@ bool CandidatePopup::present(const RECT* frame) {
             }
             GdiFlush();
         }
+    }
     }
     const int panel_width = static_cast<int>(panel.right);
     openime::render::FrameInput input;
@@ -2545,7 +2599,9 @@ bool CandidatePopup::want_gpu() const {
     char forced[8]{};
     if (GetEnvironmentVariableA("OPENIME_RENDER", forced, sizeof(forced)) > 0) return std::string(forced) == "gpu";
     // 现在只有合成路径（发光面板：描边揭示 + 星光）交给渲染器；其余皮肤还是 GDI 直接画窗口（R4 统一）。
-    return quality_setting() >= 2 && !scene_skin() && skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles);
+    // 没装上效果时的老图层列表只有 GDI 画法（paint_layers），这种皮肤留在 CPU。
+    return quality_setting() >= 2 && !scene_skin() && skin_.border_reveal_ms && skin_.amount("stars", skin_.sparkles)
+        && (skin_.layers.empty() || (fx_ && fx_->layers));
 }
 
 void CandidatePopup::set_window_alpha(BYTE alpha) {

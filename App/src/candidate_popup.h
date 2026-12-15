@@ -137,6 +137,7 @@ private:
     void warm_up_now();
     void ensure_font(int dpi);
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    void paint(openime::render::Surface& surface, RECT bounds, int pass = 0, ULONGLONG frame_time = 0) const;
     void paint(HDC dc, RECT bounds, int pass = 0, ULONGLONG frame_time = 0) const;
     bool present(const RECT* frame = nullptr);
     // 墨韵皮肤（skin.ink）走自己的整窗 Direct2D 合成。
@@ -154,7 +155,7 @@ private:
     void fx_event(int kind, double a = 0, double b = 0);
     void fx_commit(size_t index, RECT box, bool closing);
     void fx_kick();
-    void fx_paint(HDC dc, RECT frame, int layer, ULONGLONG now) const;
+    void fx_paint(openime::render::Surface& surface, RECT frame, int layer, ULONGLONG now) const;
     bool fx_uses(const char* preset) const;
     // text_fx（乱码解码）：第 index 个候选现在显示成什么。revealed 之后的部分用 garbage 补齐，颜色写进 color。
     struct Decoding {
@@ -172,7 +173,7 @@ private:
     int arrow_at(POINT point) const;       // 点在哪只翻页箭头上：-1 / +1，0 = 不在
     bool can_page(int direction) const;
     void set_arrow_hover(int direction);
-    void paint_arrows(HDC dc, int pass, ULONGLONG now) const;
+    void paint_arrows(openime::render::Surface& surface, int pass, ULONGLONG now) const;
 
     ChoiceHandler handler_;
     void* owner_;
