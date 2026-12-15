@@ -79,6 +79,14 @@ struct FrameInput {
     std::function<void(const fx::PixelView&)> post;   // post 层滤镜；空 = 没有
     // GPU 渲染器：post 层滤镜不给 CPU 程序，给每帧求好的参数（着色器照着跑；退回 CPU 时用 fx::apply_filters）。
     std::vector<fx::FilterPass> filters;
+    // 3D 模拟（R7，只有 GPU 渲染器用，CPU 渲染器忽略）：合成完以后整张图最后过一遍——
+    // 面板绕 x / y 轴倾斜（度，透视变换）、高光扫过面板（0–1 是位置，< 0 不画）、泛光（强度，0 不做）。
+    struct Stage {
+        double tilt_x = 0, tilt_y = 0;
+        double highlight = -1;
+        double bloom = 0, spread = 1;
+        bool active() const { return tilt_x != 0 || tilt_y != 0 || highlight >= 0 || bloom > 0; }
+    } stage;
 };
 
 class Renderer {

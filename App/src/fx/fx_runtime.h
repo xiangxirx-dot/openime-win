@@ -153,6 +153,7 @@ public:
 
     // 宿主通知：排版（锚点）变了。会更新 prev 值，必要时宿主再发 resize 事件。
     void set_layout(const Layout& layout);
+    const Layout& layout() const { return layout_; }
     // 宿主通知：当前主题下的配色（background / text / selected_background ……）。
     void set_color(std::string_view name, Value color);
     // 系统"减少动态效果" / 关闭动画：所有积木直接跳到静止状态（§7.3、§13）。

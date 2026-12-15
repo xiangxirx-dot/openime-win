@@ -243,6 +243,7 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
             if (item.has("w")) field("w", plan.w, Type::number, nullptr);   // 长方形粒子：w / h 覆盖 size
             if (item.has("h")) field("h", plan.h, Type::number, nullptr);
             field("alpha", plan.alpha, Type::number, "1");
+            if (item.has("z")) field("z", plan.z, Type::number, nullptr);
             if (plan.kind == "light") {
                 // 光点：x / y 是头，tail_* / mid_* 是两段拖尾（不写就和头重合），size 是半径，alpha 是亮度。
                 for (const auto& [key, target] : {std::pair<const char*, Field*>{"tail_x", &plan.tail_x}, {"tail_y", &plan.tail_y},
@@ -385,6 +386,9 @@ PaintReport Painter::load(const Runtime& runtime, const Json& skin) {
         } else if (effect.type == "window") {
             // 窗口级属性：现在只有 opacity（整个窗口一起淡入淡出，宿主每帧问一次）。
             field("opacity", plan.alpha, Type::number, "1");
+            if (item.has("tilt_x")) field("tilt_x", plan.tilt_x, Type::number, nullptr);
+            if (item.has("tilt_y")) field("tilt_y", plan.tilt_y, Type::number, nullptr);
+            if (item.has("bloom")) field("bloom", plan.bloom, Type::number, nullptr);
             plan.kind = "window";
         } else if (effect.type == "filter") {
             // 后处理：只能在 post 层。kind 决定字段（§10.6）。
@@ -701,6 +705,52 @@ double Painter::window_opacity(Runtime& runtime) {
     return out;
 }
 
+Painter::Projection Painter::project(double z) const {
+    // z 的单位是「面板宽度」：z = 1 离得比面板远一倍。太近（z ≤ -0.6）会穿过镜头，截住。
+    Projection p;
+    if (!std::isfinite(z)) return p;
+    z = std::clamp(z, -0.6, 6.0);
+    p.scale = 1.0 / (1.0 + z);
+    p.blur = 1.0 + 0.6 * std::max(0.0, z);          // 景深：越远越虚
+    p.bright = z < 0 ? 1.0 + 0.8 * -z : 1.0;           // 近处更亮
+    p.center_x = view_center_x_;
+    p.center_y = view_center_y_;
+    // 视差：相机移动时，面板平面（z = 0）不动，远处的跟着相机走得少、近处的往反方向。
+    p.shift_x = depth_.camera_x * (1.0 - p.scale);
+    p.shift_y = depth_.camera_y * (1.0 - p.scale);
+    return p;
+}
+
+Painter::WindowDepth Painter::window_depth(Runtime& runtime) {
+    WindowDepth out;
+    const size_t base_slots = runtime.scope().slot_count();
+    for (const auto& instance : runtime.instances()) {
+        const Effect& effect = *instance.effect;
+        if (effect.type != "window" || !instance.started) continue;
+        const size_t index = static_cast<size_t>(&effect - runtime.effects().data());
+        if (index >= plans_.size() || !plans_[index].ok) continue;
+        const Plan& plan = plans_[index];
+        if (!plan.tilt_x.present && !plan.tilt_y.present && !plan.bloom.present) continue;
+        Frame frame = runtime.frame_for(instance);
+        std::copy(runtime.slots(), runtime.slots() + base_slots, slots_.begin());
+        frame.slots = slots_.data();
+        if (effect.when && effect.when->number(frame) == 0) continue;
+        const auto value = [&](const Field& field, double low, double high) {
+            const double v = field.program.number(frame);
+            return std::isfinite(v) ? std::clamp(v, low, high) : 0.0;
+        };
+        // 几个一起作用时：倾斜相加、泛光取最强。
+        if (plan.tilt_x.present || plan.tilt_y.present) out.has_tilt = true;
+        if (plan.tilt_x.present) out.tilt_x = std::clamp(out.tilt_x + value(plan.tilt_x, -60, 60), -60.0, 60.0);
+        if (plan.tilt_y.present) out.tilt_y = std::clamp(out.tilt_y + value(plan.tilt_y, -60, 60), -60.0, 60.0);
+        if (plan.bloom.present) {
+            out.has_bloom = true;
+            out.bloom = std::max(out.bloom, value(plan.bloom, 0, 4));
+        }
+    }
+    return out;
+}
+
 std::vector<FilterPass> Painter::filter_passes(Runtime& runtime, long height, double s) {
     std::vector<FilterPass> passes;
     const auto px = [&](double pt) { return static_cast<long>(std::lround(pt * s)); };
@@ -884,6 +934,9 @@ TextFx Painter::text_fx(Runtime& runtime, size_t candidate, size_t count, size_t
 }
 
 void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, long left, long top) {
+    // 透视的中心：面板中心（这一层画的时候宿主给的面板原点 + 面板大小）。
+    view_center_x_ = double(left) + (runtime.layout().panel.x + runtime.layout().panel.w / 2) * s;
+    view_center_y_ = double(top) + (runtime.layout().panel.y + runtime.layout().panel.h / 2) * s;
     particles_drawn_ = 0;
     lights_.clear();
     prepare_fields(runtime);
@@ -1087,23 +1140,48 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                     light.tail_y = at(plan.tail_y, plan.y, top);
                     light.radius = static_cast<float>(number(plan.size, 1) * s);
                     light.intensity = static_cast<float>(intensity);
+                    if (depth_.on && plan.z.present) {
+                        // 透视：z = 0 在面板平面上，z > 0 往里（远）、z < 0 往外（近）。远处的光点小、虚（半径放大、亮度按面积摊薄）。
+                        const Projection p = project(number(plan.z));
+                        for (auto [px_, py_] : {std::pair<float*, float*>{&light.head_x, &light.head_y},
+                                 {&light.mid_x, &light.mid_y}, {&light.tail_x, &light.tail_y}}) {
+                            *px_ = static_cast<float>(p.x(*px_));
+                            *py_ = static_cast<float>(p.y(*py_));
+                        }
+                        light.radius = static_cast<float>(light.radius * p.scale * p.blur);
+                        light.intensity = static_cast<float>(std::min(1.0, light.intensity * p.bright / (p.blur * p.blur)));
+                        if (light.intensity <= 0.002f) continue;
+                    }
                     light.leading = number(plan.leading) != 0;
                     light.tone = static_cast<std::uint8_t>(std::clamp(number(plan.tone), 0.0, 3.0));
                     lights_.push_back(light);
                     ++particles_drawn_;
                     continue;
                 }
-                const double alpha = std::clamp(number(plan.alpha, 1), 0.0, 1.0) * opacity;
+                // 3D 模拟（极致档以上、粒子写了 z）：整个粒子（主点、光晕、附加矩形）按同一个透视变换，远处变暗。
+                const bool deep = depth_.on && plan.z.present;
+                const Projection projected = deep ? project(number(plan.z)) : Projection{};
+                const double alpha = std::clamp(number(plan.alpha, 1), 0.0, 1.0) * opacity
+                    * (deep ? std::min(1.0, projected.bright / projected.blur) : 1.0);
                 if (alpha <= 0.03) continue;
                 const long size = px(number(plan.size, 1));
-                const long width = plan.w.present ? px(number(plan.w)) : size;
-                const long height = plan.h.present ? px(number(plan.h)) : size;
-                const long x = left + px(number(plan.x));
-                const long y = top + px(number(plan.y));
+                long width = plan.w.present ? px(number(plan.w)) : size;
+                long height = plan.h.present ? px(number(plan.h)) : size;
+                long x = left + px(number(plan.x));
+                long y = top + px(number(plan.y));
+                const auto place = [&](long& at_x, long& at_y, long& w, long& h) {
+                    if (!deep) return;
+                    at_x = std::lround(projected.x(double(at_x)));
+                    at_y = std::lround(projected.y(double(at_y)));
+                    if (w > 0) w = std::max(1L, std::lround(w * projected.scale));
+                    if (h > 0) h = std::max(1L, std::lround(h * projected.scale));
+                };
+                place(x, y, width, height);
                 // 主点为空（宽高 ≤ 0 或全透明）时照样画 parts：一个粒子可以只由几块附加矩形组成。
                 const bool visible = width > 0 && height > 0;
                 if (visible && plan.halo_color.present) {
-                    const long reach = px(number(plan.halo_radius, 1));
+                    long reach = px(number(plan.halo_radius, 1));
+                    if (deep) reach = std::lround(reach * projected.scale * projected.blur);
                     const Color halo = faded(plan.halo_color.program.eval(frame), alpha);
                     if (reach > 0 && halo.a) {
                         const PixelRect glow{x - reach, y - reach, x + width + reach, y + height + reach};
@@ -1122,8 +1200,10 @@ void Painter::paint(Runtime& runtime, Layer layer, Canvas& canvas, double s, lon
                 ++particles_drawn_;
                 for (const auto& part : plan.parts) {
                     if (part.when.program.number(frame) == 0) continue;
-                    const long px_x = left + px(number(part.x)), px_y = top + px(number(part.y));
-                    const PixelRect piece{px_x, px_y, px_x + px(number(part.w, 1)), px_y + px(number(part.h, 1))};
+                    long px_x = left + px(number(part.x)), px_y = top + px(number(part.y));
+                    long part_w = px(number(part.w, 1)), part_h = px(number(part.h, 1));
+                    place(px_x, px_y, part_w, part_h);
+                    const PixelRect piece{px_x, px_y, px_x + part_w, px_y + part_h};
                     const Color tone = faded(part.color.program.eval(frame), alpha);
                     if (tone.a && piece.width() > 0 && piece.height() > 0) canvas.fill_rect(piece, tone);
                 }

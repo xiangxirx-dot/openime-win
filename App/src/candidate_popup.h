@@ -115,6 +115,12 @@ private:
     void set_window_alpha(BYTE alpha);
     bool presented(bool ok);
     bool present_frame(const RECT* frame);
+    // 3D 模拟（极致档以上）的默认动画：相机偏移（像素，视差用）、面板倾斜（度）、高光位置（0–1，< 0 不画）。
+    struct DepthMotion {
+        double camera_x = 0, camera_y = 0, tilt_x = 0, tilt_y = 0, highlight = -1;
+    };
+    DepthMotion depth_motion(double now) const;
+    bool depth_animating(double now) const;
     int slow_frames_ = 0;   // 看门狗：连续超预算的帧数
     int shed_ = 0;          // 看门狗降了几级（0 没降、1 关阴影和滤镜、2 再降到 30 帧）
     struct Candidate {

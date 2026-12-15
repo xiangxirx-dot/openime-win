@@ -164,6 +164,19 @@ public:
     TextFx text_fx(Runtime& runtime, size_t candidate, size_t count, size_t glyphs, size_t focused, size_t hovered);
     // window 积木：整个窗口的不透明度（0–1，淡入这类）。没有在播的 window 积木返回 -1。
     double window_opacity(Runtime& runtime);
+    // window 积木的显卡档字段（极致 / Ultra 才用，低档位不求值）：面板绕 x / y 轴倾斜的角度（度）和泛光强度。
+    struct WindowDepth {
+        bool has_tilt = false, has_bloom = false;
+        double tilt_x = 0, tilt_y = 0, bloom = 0;
+    };
+    WindowDepth window_depth(Runtime& runtime);
+    // 3D 模拟（极致档以上，宿主每帧设）：开着时粒子的 z 生效——按透视缩放位置和大小、远处变暗变虚，
+    // 并按「相机」偏移（像素）做视差：z 越大移得越少。关着（默认）时 z 不求值，画面和以前完全一样。
+    struct Depth {
+        bool on = false;
+        double camera_x = 0, camera_y = 0;
+    };
+    void set_depth(const Depth& depth) { depth_ = depth; }
     // post 层的 filter：两张图层合成完以后，在整帧像素上按积木顺序跑一遍。
     void filter(Runtime& runtime, const PixelView& view, double px_per_pt, const RowRunner& rows = {});
     // 这一帧要跑的滤镜和参数（filter() 用的就是它）；height 是面板高度（tear 的横条落在哪）。
@@ -185,6 +198,8 @@ public:
         std::string kind;              // shape 的形状 / particles 的点形
         std::string around;            // 锚点名（shape / image / clip 用）
         Field x, y, w, h, inflate, corner, width, color, size, alpha, count, halo_radius, halo_color;
+        // 3D 模拟（极致档以上）：particles 的 z，window 的 tilt_x / tilt_y / bloom。
+        Field z, tilt_x, tilt_y, bloom;
         // clip：这个积木只画在这个矩形里（点，面板坐标；光点不受影响）。
         bool clipped = false;
         Field clip_x, clip_y, clip_w, clip_h;
@@ -256,6 +271,14 @@ private:
     std::vector<Value> slots_;
     size_t particles_drawn_ = 0;
     std::vector<Light> lights_;   // 这一层攒的光点
+    Depth depth_;
+    double view_center_x_ = 0, view_center_y_ = 0;
+    struct Projection {
+        double scale = 1, blur = 1, bright = 1, center_x = 0, center_y = 0, shift_x = 0, shift_y = 0;
+        double x(double at) const { return center_x + (at - center_x) * scale + shift_x; }
+        double y(double at) const { return center_y + (at - center_y) * scale + shift_y; }
+    };
+    Projection project(double z) const;
 };
 
 inline constexpr size_t max_particles_per_frame = 2048;

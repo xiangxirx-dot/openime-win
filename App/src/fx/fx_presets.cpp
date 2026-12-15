@@ -429,6 +429,7 @@ constexpr const char* orbit = R"json([
     "size": "round((fg ? 6 : 3) * dpi) * (0.86 + 0.29 * depth) / dpi",
     "alpha": "min(1, vis * (0.24 + 0.30 * ((depth + 1) / 2) + 0.13 * tw) + 0.46 * fl)",
     "leading": "fg",
+    "z": "-0.2 * depth",
     "tone": "i % 11 == 0 or hue < 0.23 ? 1 : hue < 0.31 ? 2 : hue < 0.44 ? 3 : 0" },
   { "type": "particles", "id": "edge", "dot": "light", "count": 92,
     "let": {

@@ -478,10 +478,106 @@ struct GpuTexture {
 };
 
 // 着色器和常量缓冲：每台设备编一次。
+// ── R7：最后一遍（倾斜、高光、泛光）──
+// 泛光：半分辨率的浮点纹理里先取亮部（2×2 平均），横竖各模糊一遍，最后加回去。
+// 倾斜：每个输出像素按逆透视变换找回合成图上的位置，双线性取样；角度为 0 时正好取在像素中心，和原图一样。
+constexpr char kStageHlsl[] = R"HLSL(
+cbuffer Stage : register(b0) {
+    float4 h0, h1, h2;        // 逆透视矩阵的三行：输出像素 → 合成图上的位置
+    float2 size; float bloom; float highlight;
+    float4 panel;             // 面板在合成图里的 l, t, r, b（像素）
+    float2 texel; float spread; float threshold;
+    float2 direction; float2 pad;
+};
+Texture2D<float4> source : register(t0);
+Texture2D<float4> glow : register(t1);
+SamplerState smooth_clamp : register(s0);
+
+float4 vs_main(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float4 ps_bright(float4 pos : SV_Position) : SV_Target {
+    float4 c = source.SampleLevel(smooth_clamp, pos.xy * 2 * texel, 0);
+    float peak = max(c.r, max(c.g, c.b));
+    float k = saturate((peak - threshold) / max(1e-4, 1 - threshold));
+    return float4(c.rgb * k * k, 0);
+}
+
+float4 ps_blur(float4 pos : SV_Position) : SV_Target {
+    const float w[5] = {0.2270270270, 0.1945945946, 0.1216216216, 0.0540540541, 0.0162162162};
+    float2 uv = pos.xy * texel;
+    float4 sum = source.SampleLevel(smooth_clamp, uv, 0) * w[0];
+    [unroll] for (int i = 1; i < 5; ++i) {
+        float2 o = direction * texel * (i * spread);
+        sum += (source.SampleLevel(smooth_clamp, uv + o, 0) + source.SampleLevel(smooth_clamp, uv - o, 0)) * w[i];
+    }
+    return sum;
+}
+
+float4 ps_stage(float4 pos : SV_Position) : SV_Target {
+    float3 p = float3(pos.xy, 1);
+    float w = dot(h2.xyz, p);
+    float2 s = abs(w) > 1e-6 ? float2(dot(h0.xyz, p), dot(h1.xyz, p)) / w : float2(-1, -1);
+    float4 c = 0;
+    if (s.x >= 0 && s.y >= 0 && s.x <= size.x && s.y <= size.y) c = source.SampleLevel(smooth_clamp, s / size, 0);
+    if (highlight >= 0 && c.a > 0) {
+        // 一道斜着的光从左上扫到右下，只亮在有东西的地方
+        float2 q = (s - panel.xy) / max(panel.zw - panel.xy, float2(1, 1));
+        float d = (q.x * 0.8 + q.y * 0.35 - (highlight * 1.6 - 0.3)) / 0.09;
+        c.rgb += exp(-d * d) * 0.2 * c.a;
+    }
+    if (bloom > 0) c.rgb += glow.SampleLevel(smooth_clamp, pos.xy / size, 0).rgb * bloom;
+    float a = max(c.a, max(c.r, max(c.g, c.b)));    // 预乘：加上去的光自己带不透明度
+    return saturate(float4(c.rgb, a));
+}
+)HLSL";
+
+struct StageConstants {
+    float h0[4], h1[4], h2[4];
+    float size[2], bloom, highlight;
+    float panel[4];
+    float texel[2], spread, threshold;
+    float direction[2], pad[2];
+};
+static_assert(sizeof(StageConstants) % 16 == 0);
+
 struct Pipeline {
     ComPtr<ID3D11VertexShader> vertex;
     ComPtr<ID3D11PixelShader> shadow, composite, filter;
     ComPtr<ID3D11Buffer> constants, filter_constants;
+    // R7 的最后一遍：第一次用到时才编（低档位永远不编）。
+    ComPtr<ID3D11PixelShader> bright, blur, stage;
+    ComPtr<ID3D11Buffer> stage_constants;
+    ComPtr<ID3D11SamplerState> sampler;
+    bool stage_ready = false, stage_failed = false;
+    bool build_stage(ID3D11Device* device) {
+        if (stage_ready || stage_failed) return stage_ready;
+        stage_failed = true;
+        const size_t length = sizeof(kStageHlsl) - 1;
+        auto ps_bright = compile_shader(kStageHlsl, length, "ps_bright", "ps_5_0");
+        auto ps_blur = compile_shader(kStageHlsl, length, "ps_blur", "ps_5_0");
+        auto ps_stage = compile_shader(kStageHlsl, length, "ps_stage", "ps_5_0");
+        if (!ps_bright || !ps_blur || !ps_stage) return false;
+        if (FAILED(device->CreatePixelShader(ps_bright->GetBufferPointer(), ps_bright->GetBufferSize(), nullptr, bright.GetAddressOf()))
+            || FAILED(device->CreatePixelShader(ps_blur->GetBufferPointer(), ps_blur->GetBufferSize(), nullptr, blur.GetAddressOf()))
+            || FAILED(device->CreatePixelShader(ps_stage->GetBufferPointer(), ps_stage->GetBufferSize(), nullptr, stage.GetAddressOf())))
+            return false;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(StageConstants);
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, stage_constants.GetAddressOf()))) return false;
+        D3D11_SAMPLER_DESC sampling{};
+        sampling.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampling.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(device->CreateSamplerState(&sampling, sampler.GetAddressOf()))) return false;
+        stage_failed = false;
+        stage_ready = true;
+        return true;
+    }
     bool ready = false, failed = false;
     bool build(ID3D11Device* device) {
         if (ready || failed) return ready;
@@ -574,23 +670,38 @@ public:
         if (!size_chain(width_, height_) || !bind(window)) return fail();
         ComPtr<ID3D11Texture2D> buffer;
         if (FAILED(chain_->GetBuffer(0, IID_PPV_ARGS(buffer.GetAddressOf())))) return fail();
+        // R7 的最后一遍（倾斜 / 高光 / 泛光）要做时，合成和滤镜先写进中间纹理 staged_，最后一遍再写进交换链。
+        // 着色器编不出来就不做这一遍，画面照常（平面版）。
+        const bool staged = input.stage.active() && pipeline->build_stage(device_->device.Get())
+            && staged_.ensure(device_->device.Get(), width_, height_, DXGI_FORMAT_B8G8R8A8_UNORM, true);
+        ID3D11Texture2D* composed = staged ? staged_.texture.Get() : buffer.Get();
         if (input.filters.empty()) {
-            if (!compose_on_gpu(*pipeline, input, buffer.Get(), !direct_)) return fail();
+            if (!compose_on_gpu(*pipeline, input, composed, !direct_)) return fail();
         } else {
-            // 合成进中间纹理，滤镜一遍遍来回倒，最后一遍写进交换链。
+            // 合成进中间纹理，滤镜一遍遍来回倒，最后一遍写进交换链（或 staged_）。
             if (!post_a_.ensure(device_->device.Get(), width_, height_, DXGI_FORMAT_B8G8R8A8_UNORM, true)
                 || !post_b_.ensure(device_->device.Get(), width_, height_, DXGI_FORMAT_B8G8R8A8_UNORM, true)
                 || !compose_on_gpu(*pipeline, input, post_a_.texture.Get(), !direct_)
-                || !run_filters(*pipeline, input, buffer.Get()))
+                || !run_filters(*pipeline, input, composed))
                 return fail();
         }
         const bool dump = env_set("OPENIME_DUMP_FRAME"), verify = env_set("OPENIME_RENDER_VERIFY");
-        if (dump || verify) {
+        // 对照只比合成（CPU 渲染器没有最后一遍）；转储的是最终画面。
+        if (verify) {
             std::vector<DWORD> frame;
-            if (read_back(buffer.Get(), frame)) {
-                if (verify) compare_with_cpu(input, frame);
-                if (dump) dump_frame(frame.data(), width_, height_);
-            }
+            if (read_back(composed, frame)) compare_with_cpu(input, frame);
+        }
+        if (staged && env_set("OPENIME_RENDER_VERIFY"))
+        {
+            char line[128];
+            std::snprintf(line, sizeof(line), "stage: tilt %.2f %.2f, highlight %.2f, bloom %.2f", input.stage.tilt_x,
+                input.stage.tilt_y, input.stage.highlight, input.stage.bloom);
+            note(line);
+        }
+        if (staged && !run_stage(*pipeline, input, buffer.Get())) return fail();
+        if (dump) {
+            std::vector<DWORD> frame;
+            if (read_back(buffer.Get(), frame)) dump_frame(frame.data(), width_, height_);
         }
         return finish(window, position);
     }
@@ -820,6 +931,119 @@ private:
                 static_cast<size_t>(width_) * 4);
         device_->context->Unmap(staging.Get(), 0);
         return true;
+    }
+
+    // 倾斜的透视矩阵：面板绕自己的中心转（先绕 x 轴 tilt_x 度、再绕 y 轴 tilt_y 度），相机在面板前 1.5 倍面板宽处。
+    // 算的是「合成图上的点 → 屏幕上的点」，交给着色器的是它的逆。
+    static void inverse_tilt(const FrameInput& input, float h0[4], float h1[4], float h2[4]) {
+        const double cx = input.left + input.panel_width / 2.0, cy = input.top + input.panel_height / 2.0;
+        const double D = 1.5 * std::max({input.panel_width, input.panel_height, 1});
+        const double a = input.stage.tilt_x * 3.14159265358979 / 180, b = input.stage.tilt_y * 3.14159265358979 / 180;
+        const double ca = std::cos(a), sa = std::sin(a), cb = std::cos(b), sb = std::sin(b);
+        // R = Ry(b) · Rx(a) 的前两列（面板上的点 z = 0）
+        const double r00 = cb, r01 = sb * sa, r10 = 0, r11 = ca, r20 = -sb, r21 = cb * sa;
+        // (u, v, 1) → (X, Y, W)，u = sx - cx, v = sy - cy
+        const double m[3][3] = {{D * r00 + cx * r20, D * r01 + cx * r21, cx * D},
+                                {D * r10 + cy * r20, D * r11 + cy * r21, cy * D},
+                                {r20, r21, D}};
+        // H = M · T(-cx, -cy)
+        double h[3][3];
+        for (int i = 0; i < 3; ++i) {
+            h[i][0] = m[i][0];
+            h[i][1] = m[i][1];
+            h[i][2] = m[i][2] - m[i][0] * cx - m[i][1] * cy;
+        }
+        const double det = h[0][0] * (h[1][1] * h[2][2] - h[1][2] * h[2][1]) - h[0][1] * (h[1][0] * h[2][2] - h[1][2] * h[2][0])
+            + h[0][2] * (h[1][0] * h[2][1] - h[1][1] * h[2][0]);
+        double inv[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        if (std::abs(det) > 1e-12) {
+            inv[0][0] = (h[1][1] * h[2][2] - h[1][2] * h[2][1]) / det;
+            inv[0][1] = (h[0][2] * h[2][1] - h[0][1] * h[2][2]) / det;
+            inv[0][2] = (h[0][1] * h[1][2] - h[0][2] * h[1][1]) / det;
+            inv[1][0] = (h[1][2] * h[2][0] - h[1][0] * h[2][2]) / det;
+            inv[1][1] = (h[0][0] * h[2][2] - h[0][2] * h[2][0]) / det;
+            inv[1][2] = (h[0][2] * h[1][0] - h[0][0] * h[1][2]) / det;
+            inv[2][0] = (h[1][0] * h[2][1] - h[1][1] * h[2][0]) / det;
+            inv[2][1] = (h[0][1] * h[2][0] - h[0][0] * h[2][1]) / det;
+            inv[2][2] = (h[0][0] * h[1][1] - h[0][1] * h[1][0]) / det;
+        }
+        // 归一化（第三行第三列为 1），float 精度更稳
+        const double n = std::abs(inv[2][2]) > 1e-12 ? inv[2][2] : 1;
+        for (int j = 0; j < 3; ++j) {
+            h0[j] = static_cast<float>(inv[0][j] / n);
+            h1[j] = static_cast<float>(inv[1][j] / n);
+            h2[j] = static_cast<float>(inv[2][j] / n);
+        }
+        h0[3] = h1[3] = h2[3] = 0;
+    }
+
+    bool draw_pass(ID3D11PixelShader* shader, Pipeline& pipeline, ID3D11RenderTargetView* output, int w, int h,
+        ID3D11ShaderResourceView* first, ID3D11ShaderResourceView* second) {
+        ID3D11DeviceContext* context = device_->context.Get();
+        context->OMSetRenderTargets(1, &output, nullptr);
+        D3D11_VIEWPORT viewport{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
+        context->RSSetViewports(1, &viewport);
+        context->VSSetShader(pipeline.vertex.Get(), nullptr, 0);
+        ID3D11Buffer* cb = pipeline.stage_constants.Get();
+        context->PSSetConstantBuffers(0, 1, &cb);
+        ID3D11SamplerState* sampler = pipeline.sampler.Get();
+        context->PSSetSamplers(0, 1, &sampler);
+        ID3D11ShaderResourceView* views[2] = {first, second};
+        context->PSSetShaderResources(0, 2, views);
+        context->PSSetShader(shader, nullptr, 0);
+        context->Draw(3, 0);
+        ID3D11ShaderResourceView* none[2] = {};
+        context->PSSetShaderResources(0, 2, none);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        return true;
+    }
+
+    bool run_stage(Pipeline& pipeline, const FrameInput& input, ID3D11Texture2D* final_target) {
+        ID3D11Device* device = device_->device.Get();
+        ID3D11DeviceContext* context = device_->context.Get();
+        StageConstants constants{};
+        inverse_tilt(input, constants.h0, constants.h1, constants.h2);
+        constants.size[0] = static_cast<float>(width_);
+        constants.size[1] = static_cast<float>(height_);
+        constants.highlight = static_cast<float>(input.stage.highlight);
+        constants.panel[0] = static_cast<float>(input.left);
+        constants.panel[1] = static_cast<float>(input.top);
+        constants.panel[2] = static_cast<float>(input.left + input.panel_width);
+        constants.panel[3] = static_cast<float>(input.top + input.panel_height);
+        constants.threshold = 0.55f;
+        constants.spread = static_cast<float>(std::clamp(input.stage.spread, 0.5, 4.0));
+        ID3D11ShaderResourceView* glow = nullptr;
+        if (input.stage.bloom > 0) {
+            const int half_w = std::max(1, (width_ + 1) / 2), half_h = std::max(1, (height_ + 1) / 2);
+            if (!bloom_a_.ensure(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT, true)
+                || !bloom_b_.ensure(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT, true))
+                return false;
+            // 亮部：texel 是全分辨率的
+            constants.texel[0] = 1.0f / width_;
+            constants.texel[1] = 1.0f / height_;
+            context->UpdateSubresource(pipeline.stage_constants.Get(), 0, nullptr, &constants, 0, 0);
+            draw_pass(pipeline.bright.Get(), pipeline, bloom_a_.target.Get(), half_w, half_h, staged_.view.Get(), nullptr);
+            // 横、竖各模糊一遍：texel 是半分辨率的
+            constants.texel[0] = 1.0f / half_w;
+            constants.texel[1] = 1.0f / half_h;
+            constants.direction[0] = 1;
+            constants.direction[1] = 0;
+            context->UpdateSubresource(pipeline.stage_constants.Get(), 0, nullptr, &constants, 0, 0);
+            draw_pass(pipeline.blur.Get(), pipeline, bloom_b_.target.Get(), half_w, half_h, bloom_a_.view.Get(), nullptr);
+            constants.direction[0] = 0;
+            constants.direction[1] = 1;
+            context->UpdateSubresource(pipeline.stage_constants.Get(), 0, nullptr, &constants, 0, 0);
+            draw_pass(pipeline.blur.Get(), pipeline, bloom_a_.target.Get(), half_w, half_h, bloom_b_.view.Get(), nullptr);
+            constants.bloom = static_cast<float>(std::clamp(input.stage.bloom, 0.0, 4.0));
+            glow = bloom_a_.view.Get();
+        }
+        context->UpdateSubresource(pipeline.stage_constants.Get(), 0, nullptr, &constants, 0, 0);
+        D3D11_RENDER_TARGET_VIEW_DESC desc{};
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11RenderTargetView> output;
+        if (FAILED(device->CreateRenderTargetView(final_target, &desc, output.GetAddressOf()))) return false;
+        return draw_pass(pipeline.stage.Get(), pipeline, output.Get(), width_, height_, staged_.view.Get(), glow);
     }
 
     bool run_filters(Pipeline& pipeline, const FrameInput& input, ID3D11Texture2D* final_target) {
@@ -1117,6 +1341,7 @@ private:
     std::vector<float> mask_data_;
     fx::MaskFrame mask_copy_;
     GpuTexture post_a_, post_b_;
+    GpuTexture staged_, bloom_a_, bloom_b_;   // R7：最后一遍的输入、泛光（半分辨率浮点）
 };
 
 }  // namespace

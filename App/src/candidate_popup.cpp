@@ -1129,6 +1129,8 @@ static double fx_clock(const FxHost& host, ULONGLONG ms);
 struct FxHost {
     openime::fx::Runtime runtime;
     openime::fx::Painter painter;
+    // 3D 模拟（极致档以上）的默认动画：最近一次弹出、翻页的效果时间（秒）和翻页方向。
+    double opened_at = -1e9, paged_at = -1e9, page_direction = 0;
     std::vector<std::string> presets;   // 装了哪些内置预设（fx_uses 查）
     std::vector<HBITMAP> images;
     std::vector<SIZE> sizes;
@@ -1434,9 +1436,35 @@ void CandidatePopup::fx_event(int kind, double a, double b) {
         fx_->runtime.set_quality(quality_);
         const double now = fx_seconds(frame_clock());
         fx_->last_event = now;
+        if (event.kind == openime::fx::EventKind::open) fx_->opened_at = now;
+        if (event.kind == openime::fx::EventKind::page) {
+            fx_->paged_at = now;
+            fx_->page_direction = a < 0 ? -1 : 1;
+        }
         fx_->runtime.dispatch(event, now);
     }
     fx_kick();
+}
+
+// 3D 模拟（极致档以上）的默认动画，按效果时钟算（定格调试时也定格）：
+// 弹出时面板从向后仰着立起来、一道高光扫过，粒子按深度错开（视差）；翻页时面板朝翻页方向偏一下。
+// 皮肤的 window 积木写了 tilt_x / tilt_y 时用皮肤的，不叠默认动画。
+CandidatePopup::DepthMotion CandidatePopup::depth_motion(double now) const {
+    DepthMotion out;
+    if (!fx_ || !effects_enabled_) return out;
+    if (fx_->freeze >= 0) now = fx_->last_event + fx_->freeze;   // 定格调试：和效果运行时定在同一刻
+    const auto fall = [](double t, double duration) {   // 从 1 落到 0 的缓出
+        const double p = std::clamp(t / duration, 0.0, 1.0);
+        return (1 - p) * (1 - p) * (1 - p);
+    };
+    const double px = dpi_ ? dpi_ / 96.0 : 1.0;
+    const double opened = now - fx_->opened_at, paged = now - fx_->paged_at;
+    out.tilt_x = -26 * fall(opened, 0.42);
+    out.camera_y = 16 * px * fall(opened, 0.6);
+    if (opened >= 0.12 && opened <= 0.92) out.highlight = (opened - 0.12) / 0.8;
+    out.tilt_y = -7 * fx_->page_direction * fall(paged, 0.32);
+    out.camera_x = -20 * px * fx_->page_direction * fall(paged, 0.5);
+    return out;
 }
 
 // 有动画就开计时器 2（和其它特效共用的那条节拍）；只在等空闲效果时，用一次性定时器 8 睡到那一刻。
@@ -1445,7 +1473,9 @@ void CandidatePopup::fx_kick() {
     double wait;
     {
         const std::lock_guard<std::mutex> guard(fx_->lock);
-        wait = fx_->runtime.next_frame(fx_clock(*fx_, frame_clock()));
+        const double now = fx_clock(*fx_, frame_clock());
+        wait = fx_->runtime.next_frame(now);
+        if (depth_animating(now)) wait = 0;
         if (fx_->freeze >= 0) wait = -1;   // 定格调试：时间不走，不用出帧
     }
     if (wait < 0) return;
@@ -1461,7 +1491,14 @@ bool CandidatePopup::fx_idle(ULONGLONG now) const {
     const std::lock_guard<std::mutex> guard(fx_->lock);
     const double seconds = fx_clock(*fx_, now);
     fx_->runtime.advance(seconds);
+    if (fx_->freeze < 0 && depth_animating(seconds)) return false;
     return fx_->freeze >= 0 || fx_->runtime.next_frame(seconds) != openime::fx::frame_interval;
+}
+
+// 3D 模拟的默认动画还在播（弹出后 1 秒内、翻页后半秒内）：要接着出帧。调用方持有 fx_->lock。
+bool CandidatePopup::depth_animating(double now) const {
+    if (!fx_ || quality_ < 2 || !effects_enabled_ || !renderer_ || !renderer_->gpu()) return false;
+    return now - fx_->opened_at < 1.0 || now - fx_->paged_at < 0.55;
 }
 
 void CandidatePopup::fx_paint(openime::render::Surface& surface, RECT frame, int layer, ULONGLONG now) const {
@@ -1536,6 +1573,14 @@ void CandidatePopup::fx_paint(openime::render::Surface& surface, RECT frame, int
     put("badge_background", colors.badge);
     put("badge_text", colors.badge_text);
     fx_->runtime.advance(fx_clock(*fx_, now));
+    openime::fx::Painter::Depth depth;
+    if (quality_ >= 2 && renderer_ && renderer_->gpu()) {
+        const DepthMotion motion = depth_motion(fx_clock(*fx_, now));
+        depth.on = true;
+        depth.camera_x = motion.camera_x;
+        depth.camera_y = motion.camera_y;
+    }
+    fx_->painter.set_depth(depth);
     const auto canvas = surface.canvas({&fx_->images, &fx_->sizes, &star_renderer_, frame});
     fx_->painter.paint(fx_->runtime, static_cast<openime::fx::Layer>(layer), *canvas, px, frame.left, frame.top);
 }
@@ -2587,6 +2632,20 @@ bool CandidatePopup::present_frame(const RECT* frame) {
             fx_->painter.filter(fx_->runtime, view, dpi_ / 96.0,
                 [](int rows, const std::function<void(int, int)>& body) { parallel_for(rows, parallel_lanes(), body); });
         };
+    }
+    if (quality_ >= 2 && renderer_->gpu() && fx_ && fx_->active && !high_contrast()) {
+        // 3D 模拟的最后一遍：倾斜、高光、泛光。皮肤的 window 积木可以接管倾斜和泛光。
+        const std::lock_guard<std::mutex> guard(fx_->lock);
+        const DepthMotion motion = depth_motion(fx_clock(*fx_, frame_time));
+        const auto skin_depth = fx_->painter.window_depth(fx_->runtime);
+        input.stage.tilt_x = skin_depth.has_tilt ? skin_depth.tilt_x : motion.tilt_x;
+        input.stage.tilt_y = skin_depth.has_tilt ? skin_depth.tilt_y : motion.tilt_y;
+        input.stage.highlight = skin_depth.has_tilt ? -1 : motion.highlight;
+        // 泛光：极致 0.5、Ultra 0.85（光晕也更开）；看门狗降级时关掉。
+        input.stage.bloom = shed_ > 0 ? 0 : skin_depth.has_bloom ? skin_depth.bloom : quality_ >= 3 ? 0.85 : 0.5;
+        input.stage.spread = quality_ >= 3 ? 2.2 : 1.4;
+        if (std::abs(input.stage.tilt_x) < 0.05) input.stage.tilt_x = 0;
+        if (std::abs(input.stage.tilt_y) < 0.05) input.stage.tilt_y = 0;
     }
     return presented(renderer_->present(window_, position, input));
 }
