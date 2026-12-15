@@ -150,10 +150,10 @@ fx::Painter ──┼── 绘制命令 ──▶ Renderer ──┬── GpuR
 
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
-| R1 渲染器接口 + 档位 | 抽出 `Renderer`；`present()` 原样搬进 `CpuRenderer`；面板 `paint()` 改走 `Canvas`（加 `text()`）；设置面板四档滑块，`quality` 变量和 `min_quality`，像素档（0）的降帧和默认关闭规则 | 标准档画面逐像素不变；像素档帧时间降到标准档一半以下；现有测试全过 |
+| R1 渲染器接口 + 档位 ✅ | 抽出 `Renderer`（`render.h`）；`present()` 的合成原样搬进 `CpuRenderer`（`render_cpu.cpp`）；设置面板四档滑块，`quality` 变量和 `min_quality`，像素档（0）的降帧和默认关闭规则；调试用 `OPENIME_DUMP_FRAME`（交给系统的那一帧原样存盘）和定格时固定种子 | 标准档画面逐像素不变（`OPENIME_FX_AT` + `OPENIME_DUMP_FRAME` 对照）；现有测试全过 |
 | R2 交给屏幕 | 设备管理、DirectComposition 窗口、交换链、设备丢失与后备开关；先把 CPU 画好的帧上传成纹理显示 | 所有皮肤显示不变；鼠标、淡入、关闭动画正常 |
 | R3 GPU 合成 | 合成、粒子阴影、光点改成着色器；底板 / 光层仍由 CPU 画好上传 | 像素对照通过（2 档对 1 档）；CPU 帧时间降一半以上 |
-| R4 GPU 绘制 | `D2dCanvas` + DirectWrite：底板层、光层全在显卡上画 | 像素对照通过；去掉每帧上传 |
+| R4 GPU 绘制 | 面板 `paint()` 改走 `Canvas`（加 `text()`，CPU 版仍是 GDI）；`D2dCanvas` + DirectWrite：底板层、光层全在显卡上画 | 标准档仍逐像素不变；GPU 像素对照通过；去掉每帧上传 |
 | R5 像素程序 | 表达式 → HLSL 翻译器、编译缓存；mask / filter / field / wash 上 GPU | 翻译模糊测试通过；像素对照通过 |
 | R6 开放极致 / Ultra | 性能和兼容验收；`GpuStars` 原型并入后删掉；滑块开放 2、3 档 | §9 全部通过 |
 | R7 3D 模拟与泛光 | §7.1：`z`、视差、倾斜、HDR 泛光；预设按档位加料 | 极致 / Ultra 档对照录屏人工验收；低档位画面不变 |

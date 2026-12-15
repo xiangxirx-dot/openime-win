@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 渲染器接口（GPU 渲染器设计 §3）：候选框把一帧要画的东西交给 Renderer，Renderer 负责合成并交给屏幕。
+// R1 只有 CpuRenderer（原来 CandidatePopup::present 里的那套，逐像素不变）；R2 起加 GpuRenderer。
+// 底板层、光层现在还是用 GDI 画在 Renderer 给的两张位图上；R4 起改成 Canvas 命令。
+#pragma once
+#include <windows.h>
+#include "fx/fx_paint.h"
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace openime::render {
+
+// 把 [0, count) 切成 parts 段，借系统线程池并行做（调用线程也领一段），全部做完才返回。
+int parallel_lanes();
+void parallel_for(int count, int parts, const std::function<void(int, int)>& body);
+// side 交给线程池，here 在调用线程上做，两件都做完才返回。
+void run_beside(const std::function<void()>& side, const std::function<void()>& here);
+
+// 一张 32 位 DIB（预乘 BGRA），GDI 可以往上画，也可以直接改像素。
+struct FrameSurface {
+    HDC dc{};
+    HBITMAP bitmap{};
+    HGDIOBJ original{};
+    DWORD* pixels{};
+    int width{}, height{};
+    FrameSurface() = default;
+    FrameSurface(const FrameSurface&) = delete;
+    FrameSurface& operator=(const FrameSurface&) = delete;
+    ~FrameSurface();
+    bool ensure(int w, int h);
+};
+
+// 候选在面板里的横向范围：合成时这些列上的候选行保留 1 级透明度，鼠标点得到。
+struct HitBand { long left, right, top, bottom; };
+
+// 一帧的合成参数（坐标都是像素，面板左上角在帧里的 (left, top)）。
+struct FrameInput {
+    int left = 0, top = 0;
+    bool margins = false;          // 面板四周留了特效边：要画粒子投影
+    int shadow_radius = 2;
+    int radius = 0;                // 面板圆角半径
+    int halo_reach = 1;            // 描边光晕伸出面板多少像素
+    int panel_width = 0, panel_height = 0;
+    double panel_opacity = 1;
+    const fx::MaskFrame* mask = nullptr;   // mask 积木：底板显现与描边光晕；空 = 铺满、无光晕
+    double resize_time = 0, resize_duration = 1;   // 面板变宽的进度（毫秒）
+    long resize_from = 0;
+    std::vector<HitBand> hits;
+    std::function<void(const fx::PixelView&)> post;   // post 层滤镜；空 = 没有
+};
+
+class Renderer {
+public:
+    virtual ~Renderer() = default;
+    // 准备一帧：w × h 像素，两层清好（光层清空），GDI 原点挪到面板左上角。
+    virtual bool begin(int w, int h, POINT panel_origin) = 0;
+    virtual HDC base_dc() = 0;     // 底板层
+    virtual HDC ink_dc() = 0;      // 光层（文字、描边、光点）
+    virtual DWORD* ink_pixels() = 0;
+    // 合成两层（亮度即透明度的发光墨、投影、光晕、变宽、圆角）、跑 post 滤镜，交给窗口。
+    virtual bool present(HWND window, POINT position, const FrameInput& input) = 0;
+    // 关闭飞散：只有光层，亮度当透明度。
+    virtual bool present_glow(HWND window, POINT position) = 0;
+    // 皮肤换了：缓存（投影）按新圆角重建。
+    virtual void reset_cache() = 0;
+};
+
+std::unique_ptr<Renderer> make_cpu_renderer();
+
+}  // namespace openime::render

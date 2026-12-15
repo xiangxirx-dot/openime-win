@@ -4,6 +4,7 @@
 #include "choice.h"
 #include "ink_scene.h"
 #include "wine_scene.h"
+#include "render.h"
 #include <d2d1.h>
 #include <wrl/client.h>
 #include <functional>
@@ -124,19 +125,7 @@ public:
     void set_focus(size_t index);
 
 private:
-    struct FrameSurface {
-        HDC dc{};
-        HBITMAP bitmap{};
-        HGDIOBJ original{};
-        DWORD* pixels{};
-        int width{}, height{};
-        ~FrameSurface();
-        bool ensure(int w, int h);
-    };
-    FrameSurface base_frame_, ink_frame_;
-    std::vector<unsigned char> shadow_buffer_;
-    struct ColumnScratch { double border_ready, resize_opacity; int rounding, hit_top, hit_bottom; };
-    std::vector<ColumnScratch> column_scratch_;
+    std::unique_ptr<openime::render::Renderer> renderer_;   // 合成并交给屏幕（R1：只有 CPU 渲染器）
     struct Candidate {
         std::wstring word;
         RECT bounds;

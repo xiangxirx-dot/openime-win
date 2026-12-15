@@ -589,7 +589,9 @@ void Runtime::dispatch(const Event& event, double now) {
         open_ = true;
         instances_.clear();
         // 每次弹出换一个种子（和现在的 fresh_seed 一样）：同一个效果每次看起来不完全一样。
-        seed_ = hash32(seed_ ^ static_cast<std::uint32_t>(std::fmod(now * 1000.0, 4294967296.0)) ^ 0x9e3779b9u);
+        // 定格调试（OPENIME_FX_AT）时种子固定：同一帧拍两次逐像素相同，改渲染器前后可以对照。
+        seed_ = freeze_ >= 0 ? 0x9e3779b9u
+                             : hash32(seed_ ^ static_cast<std::uint32_t>(std::fmod(now * 1000.0, 4294967296.0)) ^ 0x9e3779b9u);
         break;
     case EventKind::close:
         open_ = false;
