@@ -779,7 +779,7 @@ void apply_filters(const std::vector<FilterPass>& passes, const PixelView& view,
         else body(0, count);
     };
     const auto line_of = [&](int y) { return view.pixels + static_cast<size_t>(y + view.top) * view.stride + view.left; };
-    const int width = static_cast<int>(view.width), height = static_cast<int>(view.height);
+    const int width = static_cast<int>(view.width);
     for (const FilterPass& pass : passes) {
         if (pass.kind == FilterPass::scanlines) {
             const long unit = pass.unit, every = pass.every;

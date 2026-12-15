@@ -557,6 +557,25 @@ void toggle(Ui& ui, Brushes& brushes, int id, float x, float y, const wchar_t* t
 
 // 画质滑块：一条胶囊轨道上四个档位，选中的那一档垫一块高亮的滑块。
 // available 之后的档位（要 GPU 渲染器的极致 / Ultra）先画成灰的、点不动。
+// 输入法的极致 / Ultra 档要硬件显卡（D3D11）而且不在远程桌面里。设置面板自己试着建一台设备看看，结果缓存。
+bool gpu_available() {
+    static const int known = [] {
+        if (GetSystemMetrics(SM_REMOTESESSION)) return 0;
+        HMODULE d3d11 = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!d3d11) return 0;
+        using CreateDevice = HRESULT(WINAPI*)(void*, int, HMODULE, UINT, const void*, UINT, UINT, IUnknown**, void*, IUnknown**);
+        const auto create = reinterpret_cast<CreateDevice>(reinterpret_cast<void*>(GetProcAddress(d3d11, "D3D11CreateDevice")));
+        IUnknown* device = nullptr;
+        IUnknown* context = nullptr;
+        // D3D_DRIVER_TYPE_HARDWARE = 1, D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20, D3D11_SDK_VERSION = 7
+        const bool ok = create && SUCCEEDED(create(nullptr, 1, nullptr, 0x20, nullptr, 0, 7, &device, nullptr, &context));
+        if (context) context->Release();
+        if (device) device->Release();
+        return ok ? 1 : 0;
+    }();
+    return known != 0;
+}
+
 void quality_slider(Ui& ui, Brushes& brushes, int id_base, float x, float y, float w, float h, int active,
                     int available, const wchar_t* const (&texts)[4]) {
     const D2D1_ROUNDED_RECT track{D2D1::RectF(x, y, x + w, y + h), h * 0.5f, h * 0.5f};
@@ -1211,18 +1230,19 @@ void paint(Ui& ui) {
         toggle(ui, brushes, kInlinePreedit, 430, metrics.skins_top + 92.0f, L"\u884c\u5185\u62fc\u97f3",
             ui.inline_preedit);
     }
-    // 「画质」：像素（省电，30 帧、不画粒子和滤镜）/ 标准 / 极致 / Ultra。后两档要 GPU 渲染器，还没做好，先灰着。
+    // 「画质」：像素（省电，30 帧、不画粒子和滤镜）/ 标准 / 极致 / Ultra。后两档用显卡渲染（发光面板皮肤）；
+    // 本机建不起硬件显卡设备（或在远程桌面里）时输入法会按标准档画，这里照实说。
     {
         const wchar_t* const tiers[4] = {L"\u50cf\u7d20", L"\u6807\u51c6", L"\u6781\u81f4", L"Ultra"};
-        constexpr int kAvailableTier = 1;
         label(ui, brushes.muted, L"\u753b\u8d28",
             D2D1::RectF(536, metrics.skins_top + 54.0f, 576, metrics.skins_top + 74.0f), ui.caption);
-        quality_slider(ui, brushes, kQualityBase, 576, metrics.skins_top + 46.0f, 256, 34,
-            std::min(ui.quality, kAvailableTier), kAvailableTier, tiers);
-        label(ui, brushes.muted,
-            ui.quality == 0 ? L"\u7701\u7535\uff1a30 \u5e27\u3001\u65e0\u7c92\u5b50"
-                            : L"\u6781\u81f4 / Ultra \u5373\u5c06\u63a8\u51fa",
-            D2D1::RectF(660, metrics.skins_top + 100.0f, 832, metrics.skins_top + 120.0f), ui.caption);
+        quality_slider(ui, brushes, kQualityBase, 576, metrics.skins_top + 46.0f, 256, 34, ui.quality, 3, tiers);
+        const wchar_t* note = ui.quality == 0 ? L"\u7701\u7535\uff1a30 \u5e27\u3001\u65e0\u7c92\u5b50"
+            : ui.quality == 1 ? L"CPU \u6e32\u67d3"
+            : !gpu_available() ? L"\u663e\u5361\u4e0d\u53ef\u7528\uff0c\u6309\u6807\u51c6\u6863\u6e32\u67d3"
+            : ui.quality == 2 ? L"\u663e\u5361\u6e32\u67d3\u3001\u6cdb\u5149\u4e0e\u666f\u6df1"
+                              : L"\u663e\u5361\u6e32\u67d3\u3001\u4e0d\u9650\u5e27\u7387";
+        label(ui, brushes.muted, note, D2D1::RectF(580, metrics.skins_top + 100.0f, 832, metrics.skins_top + 120.0f), ui.caption);
     }
     label(ui, brushes.muted, L"\u76ae\u80a4",
         D2D1::RectF(48, metrics.skins_top + 136.0f, 200, metrics.skins_top + 156.0f), ui.caption);

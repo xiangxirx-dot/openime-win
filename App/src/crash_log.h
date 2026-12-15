@@ -17,5 +17,7 @@ namespace crash {
 void install(HMODULE module);
 // DllMain(DLL_PROCESS_DETACH) 里调用：DLL 卸掉后处理器必须跟着摘掉，否则宿主下一次异常就会跳进空地址。
 void uninstall();
+// 候选框用的是哪个渲染器（GPU 时带显卡型号和驱动版本），写进日志头部。复制一份，不保留指针。
+void note_renderer(const char* utf8);
 
 }

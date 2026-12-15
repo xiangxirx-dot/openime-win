@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "candidate_popup.h"
-#include "gpu_stars.h"
 #include "fx/fx_paint.h"
 #include "fx/fx_presets.h"
 #include "render.h"
@@ -102,7 +101,10 @@ public:
     }
     bool start(HWND window, UINT id, double interval_ms) {
         if (!window) return false;
-        const double period = std::max({interval_ms, refresh_period_ms(window), floor_ms_.load()});
+        // 极致 / Ultra（GPU 渲染器）：特效帧跟屏幕刷新率走（最高 240），不再用各自的间隔。
+        const double refresh = refresh_period_ms(window);
+        const double wanted = fast_.load() ? std::max(refresh, 1000.0 / 240.0) : std::max(interval_ms, refresh);
+        const double period = std::max(wanted, floor_ms_.load());
         std::lock_guard<std::mutex> lock(mutex_);
         const double now = precise_ms();
         auto at = find(window, id);
@@ -121,6 +123,7 @@ public:
     }
     // 画质档位的帧间隔下限（像素档 30 fps）：所有特效帧都不比它快。
     void set_floor(double ms) { floor_ms_ = ms; }
+    void set_fast(bool fast) { fast_ = fast; }
     void stop(HWND window, UINT id) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto at = find(window, id);
@@ -230,6 +233,7 @@ private:
 
     std::mutex mutex_;
     std::atomic<double> floor_ms_{0};
+    std::atomic<bool> fast_{false};
     std::vector<Slot> slots_;
     HANDLE wake_ = nullptr;
     HMODULE module_ = nullptr;
@@ -251,7 +255,7 @@ bool StarRenderer::initialize() {
     if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) return false;
     // 软件光栅：画完马上要回读到 DIB 里合成，走显卡就是每帧上传 + 回读一整张图，
     // 实测反而更慢（每次 2.9 ms 对 1.9 ms），而且第一次弹框还要多花 60 ms 建显卡设备。
-    // （显卡路径见 GpuStars：星光先记下、整帧画完后一次画完一次读回，不是每次 draw 都来回。）
+    // （极致 / Ultra 档的光点在显卡渲染器里直接画在显卡纹理上，见 render_d2d.cpp。）
     if (!target_) {
         const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
@@ -503,12 +507,6 @@ bool StarRenderer::draw(HDC dc, RECT frame, const std::vector<ParticleLight>& li
     const int width = destination.dsBm.bmWidth;
     const int height = destination.dsBm.bmHeight;
     if (width <= 0 || height <= 0) return false;
-    if (record_) {
-        // 显卡路径：整帧画完再统一画星光（星光是加光，和后画的文字、描边谁先谁后肉眼看不出）。
-        record_->push_back({frame, origin, lights});
-        if (record_gpu_) record_gpu_->add(record_->back());
-        return true;
-    }
     const RECT viewport = reach(lights, origin, width, height);
     if (IsRectEmpty(&viewport)) return true;
     if (!initialize() || !size_surface(width, height)
@@ -1558,10 +1556,8 @@ void CandidatePopup::warm_up_now() {
     if (window_) return;
     refresh_skin();
     star_renderer_.warm_up();
-    if (GpuStars::enabled() && !gpu_stars_) {
-        gpu_stars_ = std::make_unique<GpuStars>();
-        if (!gpu_stars_->warm_up()) gpu_stars_.reset();
-    }
+    // 极致 / Ultra：显卡设备、D2D / DirectWrite 也在这里建好，第一次弹出不等。
+    if (!renderer_ && want_gpu()) renderer_ = openime::render::make_gpu_renderer();
     const UINT system_dpi = GetDpiForSystem();
     const int dpi = system_dpi ? static_cast<int>(system_dpi) : 96;
     ensure_font(dpi);
@@ -2062,8 +2058,10 @@ void CandidatePopup::show(const std::string& code, const std::vector<std::wstrin
         // 画质 2、3 档（或 OPENIME_RENDER=gpu）且这套皮肤走合成路径时用显卡渲染器；建不起来就退回 CPU。
         const bool gpu = want_gpu();
         if (!renderer_ || renderer_->gpu() != gpu) {
-            renderer_ = gpu ? openime::render::make_gpu_renderer() : nullptr;
-            if (!renderer_) renderer_ = openime::render::make_cpu_renderer();
+            // 要显卡但建不起来（远程桌面、没有硬件设备）：手上已有 CPU 渲染器就接着用，不每次弹出都重建。
+            auto chosen = gpu ? openime::render::make_gpu_renderer() : nullptr;
+            if (chosen) renderer_ = std::move(chosen);
+            else if (!renderer_ || renderer_->gpu()) renderer_ = openime::render::make_cpu_renderer();
         }
         window_ = create_candidate_window(renderer_->window_style(), point.x, point.y, 0, 0, host_window_);
         if (!window_) {
@@ -2309,9 +2307,13 @@ void CandidatePopup::update_effects(bool opening) {
         BOOL enabled = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
         effects_enabled_ = allow_effects_ && enabled && !high_contrast();
-        // GPU 渲染器（R2 起）就绪之前，极致 / Ultra 按标准档画。
-        quality_ = std::min(quality_setting(), 1);
+        // 极致 / Ultra 要显卡渲染器：这套皮肤没走显卡（不是发光面板、显卡不可用、远程桌面）就按标准档画。
+        quality_ = quality_setting();
+        if (quality_ >= 2 && !(renderer_ && renderer_->gpu())) quality_ = 1;
         pacer().set_floor(quality_ == 0 ? 1000.0 / 30.0 : 0.0);
+        pacer().set_fast(quality_ >= 2);
+        slow_frames_ = 0;
+        shed_ = 0;
         fx_event(static_cast<int>(openime::fx::EventKind::open));
         if (skin_.border_reveal_ms && effects_enabled_) border_start_ = frame_clock();
     }
@@ -2494,6 +2496,22 @@ const openime::fx::MaskFrame* CandidatePopup::fx_mask(ULONGLONG now, int width, 
 }
 
 bool CandidatePopup::present(const RECT* frame) {
+    // 看门狗（GPU 渲染器设计 §8）：只管极致档。连续 30 帧超过 8 ms，先关粒子阴影和 post 滤镜，还慢就降到 30 帧。
+    // 标准档不变（和原来逐像素一样），Ultra 档不降级；定格调试（OPENIME_FX_AT）时也不降，结果才可复现。
+    const double started = precise_ms();
+    const bool ok = present_frame(frame);
+    if (quality_ == 2 && ok && !(fx_ && fx_->freeze >= 0)) {
+        slow_frames_ = precise_ms() - started > 8.0 ? slow_frames_ + 1 : 0;
+        if (slow_frames_ >= 30 && shed_ < 2) {
+            ++shed_;
+            slow_frames_ = 0;
+            if (shed_ == 2) pacer().set_floor(1000.0 / 30.0);
+        }
+    }
+    return ok;
+}
+
+bool CandidatePopup::present_frame(const RECT* frame) {
     RECT screen{};
     if (frame) screen = *frame;
     else GetWindowRect(window_, &screen);
@@ -2531,54 +2549,19 @@ bool CandidatePopup::present(const RECT* frame) {
         paint(*base_layer, panel, 1, frame_time);
         paint(*ink_layer, panel, 2, frame_time);
     } else {
-    if (GpuStars::enabled() && !gpu_stars_) gpu_stars_ = std::make_unique<GpuStars>();
-    // 显卡路径：光层照常用 GDI 画，星光先记下来，画完再交给显卡一次画完、加回光层。
-    // 星光是加上去的光，晚于文字、描边叠上去，肉眼看不出差别。
-    const bool gpu = gpu_stars_ && gpu_stars_->begin(w, h, star_renderer_);
-    star_batches_.clear();
     run_beside([&] {
         paint(base_gdi, panel, 1, frame_time);
         GdiFlush();   // GDI 按线程攒批，各自线程交账
     }, [&] {
-        if (gpu) star_renderer_.record(&star_batches_, gpu_stars_.get());
         paint(ink_gdi, panel, 2, frame_time);
-        star_renderer_.record(nullptr);
         GdiFlush();
     });
-    if (gpu) {
-        RECT touched{};
-        if (gpu_stars_->finish(star_light_, touched)) {
-            const int span = touched.right - touched.left;
-            parallel_for(touched.bottom - touched.top, parallel_lanes(), [&](int first, int end) {
-                for (int y = touched.top + first; y < touched.top + end; ++y) {
-                    const DWORD* light = star_light_.data() + static_cast<size_t>(y) * w + touched.left;
-                    DWORD* out = renderer_->ink_pixels() + static_cast<size_t>(y) * w + touched.left;
-                    for (int x = 0; x < span; ++x) {
-                        if (!light[x]) continue;
-                        const auto add = [&](unsigned shift) {
-                            return std::min<DWORD>(255, ((out[x] >> shift) & 255) + ((light[x] >> shift) & 255)) << shift;
-                        };
-                        out[x] = add(16) | add(8) | add(0);
-                    }
-                }
-            });
-        } else {
-            // 显卡这一帧没画成：按记下的批次走软件路径补画，画面不缺星光。
-            for (const auto& batch : star_batches_) {
-                POINT previous{};
-                SetViewportOrgEx(ink_dc, batch.origin.x, batch.origin.y, &previous);
-                star_renderer_.draw(ink_dc, batch.frame, batch.lights);
-                SetViewportOrgEx(ink_dc, previous.x, previous.y, nullptr);
-            }
-            GdiFlush();
-        }
-    }
     }
     const int panel_width = static_cast<int>(panel.right);
     openime::render::FrameInput input;
     input.left = left;
     input.top = top;
-    input.margins = left || top || margin_right_ || margin_bottom_;
+    input.margins = (left || top || margin_right_ || margin_bottom_) && shed_ == 0;
     input.shadow_radius = std::clamp(scale(3, dpi_), 2, 5);
     input.radius = std::min({scale(skin_.radius, dpi_), panel_width / 2, panel_height / 2});
     input.halo_reach = std::max(1, scale(13, dpi_));
@@ -2593,7 +2576,9 @@ bool CandidatePopup::present(const RECT* frame) {
     if (handler_)
         for (const auto& choice : candidates_)
             input.hits.push_back({choice.bounds.left, choice.bounds.right, choice.bounds.top, choice.bounds.bottom});
-    if (fx_ && fx_->active && !high_contrast() && fx_->painter.has_layer(openime::fx::Layer::post) && renderer_->gpu()) {
+    if (shed_ > 0) {
+        // 看门狗降级：不跑 post 滤镜
+    } else if (fx_ && fx_->active && !high_contrast() && fx_->painter.has_layer(openime::fx::Layer::post) && renderer_->gpu()) {
         const std::lock_guard<std::mutex> guard(fx_->lock);
         input.filters = fx_->painter.filter_passes(fx_->runtime, std::min(panel_height, h - top), dpi_ / 96.0);
     } else if (fx_ && fx_->active && !high_contrast() && fx_->painter.has_layer(openime::fx::Layer::post)) {

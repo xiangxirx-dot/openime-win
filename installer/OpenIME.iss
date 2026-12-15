@@ -9,6 +9,8 @@ AppPublisher=OpenIME
 AppPublisherURL=https://github.com/xiangxirx-dot/openime-win
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
+; 候选框的显卡渲染（DirectComposition、D3D11.1 交换链）要 Windows 10 以上。
+MinVersion=10.0
 #ifdef PerUser
 ; 用户级安装：不弹 UAC、不写 HKLM、目录落在 %LOCALAPPDATA%，用来验证安装链路。
 PrivilegesRequired=lowest

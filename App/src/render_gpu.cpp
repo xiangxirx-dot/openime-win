@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GPU 渲染器（GPU 渲染器设计 §4、§8）：D3D11 设备 + DirectComposition 交换链交给屏幕，不再用分层窗口。
 // R2：两层仍由 CPU 画、CPU 合成，整帧上传成交换链的后台缓冲；R3 起合成挪到着色器里。
-// 系统 DLL 全部按需加载（和 gpu_stars 一样）：输入法装进每个宿主进程，不给它们多挂硬依赖。
+// 系统 DLL 全部按需加载：输入法装进每个宿主进程，不给它们多挂硬依赖。
 #include "render.h"
 #include "render_d2d.h"
+#include "crash_log.h"
 #include "fx/fx_expr.h"
 #include <map>
 #include <string>
@@ -1129,6 +1130,21 @@ std::unique_ptr<Renderer> make_gpu_renderer() {
     Device* device = shared_device();
     if (!device) return note("gpu: no hardware device, using cpu"), nullptr;
     note("gpu: renderer created");
+    // 崩溃日志头部：显卡型号和用户态驱动版本（不含任何输入内容）。
+    char described[192] = "gpu";
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (SUCCEEDED(device->dxgi->GetAdapter(adapter.GetAddressOf())) && SUCCEEDED(adapter->GetDesc(&desc))) {
+        char name[128]{};
+        WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, sizeof(name) - 1, nullptr, nullptr);
+        LARGE_INTEGER driver{};
+        if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver)))
+            std::snprintf(described, sizeof(described), "gpu: %s, driver %u.%u.%u.%u, vendor %04x", name,
+                HIWORD(driver.HighPart), LOWORD(driver.HighPart), HIWORD(driver.LowPart), LOWORD(driver.LowPart), desc.VendorId);
+        else
+            std::snprintf(described, sizeof(described), "gpu: %s, vendor %04x", name, desc.VendorId);
+    }
+    crash::note_renderer(described);
     return std::make_unique<GpuRenderer>(device);
 }
 

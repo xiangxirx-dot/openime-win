@@ -24,6 +24,7 @@ PVOID g_handler = nullptr;
 wchar_t g_folder[MAX_PATH] = {};
 char g_host[MAX_PATH] = {};
 char g_os[64] = {};
+char g_renderer[192] = {};
 DWORD g_stamp = 0;  // PE 时间戳 + 映像大小：配对 PDB 用
 DWORD g_image = 0;
 volatile LONG g_written = 0;
@@ -130,6 +131,7 @@ void header(Text& text, const char* kind) {
     text.add("openime: %s  build %08lx-%lx\r\n", OPENIME_VERSION_UTF8, g_stamp, g_image);
     text.add("host: %s  pid %lu  tid %lu\r\n", g_host, GetCurrentProcessId(), GetCurrentThreadId());
     text.add("os: %s\r\n", g_os);
+    if (g_renderer[0]) text.add("renderer: %s\r\n", g_renderer);
 }
 
 void stack(Text& text, const uintptr_t* frames, int count) {
@@ -261,6 +263,11 @@ void install(HMODULE module) {
     signal(SIGABRT, on_abort);
     _set_purecall_handler(on_purecall);
     _set_invalid_parameter_handler(on_invalid_parameter);
+}
+
+void note_renderer(const char* utf8) {
+    if (!utf8) return;
+    strncpy_s(g_renderer, utf8, _TRUNCATE);
 }
 
 void uninstall() {

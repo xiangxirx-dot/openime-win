@@ -2,6 +2,7 @@
 // CPU 渲染器：GDI 画两层 + 逐像素合成 + UpdateLayeredWindow（原来 CandidatePopup::present 的那套，搬过来逐像素不变）。
 // 画质档位 0 像素 / 1 标准，以及 GPU 不可用时的后备（GPU 渲染器设计 §7、§8）。
 #include "render.h"
+#include "crash_log.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -310,7 +311,7 @@ public:
         std::array<unsigned, 256> settled{};
         for (unsigned level = 0; level < 256; ++level)
             settled[level] = static_cast<unsigned>((255 - level) * 1.0 * 1.0 * panel_opacity);
-        const bool has_shadow = left || top;
+        const bool has_shadow = input.margins && (left || top);   // 看门狗关了投影时 margins 为假
         // 逐像素合成：每个像素只读两张图、只写自己，按行切给几个线程，结果和逐行做完全一样。
         parallel_for(h, parallel_lanes(), [&](int first_row, int end_row) {
         for (int row = first_row; row < end_row; ++row) {
@@ -349,7 +350,7 @@ public:
                 // Layered windows pass mouse input through fully transparent pixels.
                 const unsigned hit_alpha = y >= column.hit_top && y < column.hit_bottom ? 1 : 0;
                 unsigned shadow = 0;
-                if ((left || top) && (x < 0 || x >= panel_width || y < rounding || y >= panel_height - rounding)) {
+                if (has_shadow && (x < 0 || x >= panel_width || y < rounding || y >= panel_height - rounding)) {
                     const unsigned coverage = shadow_[index];
                     shadow = coverage * (255 - alpha) / 255;
                 }
@@ -409,6 +410,9 @@ private:
 }  // namespace
 
 std::unique_ptr<CpuCompositor> make_cpu_compositor() { return std::make_unique<Compositor>(); }
-std::unique_ptr<Renderer> make_cpu_renderer() { return std::make_unique<CpuRenderer>(); }
+std::unique_ptr<Renderer> make_cpu_renderer() {
+    crash::note_renderer("cpu");
+    return std::make_unique<CpuRenderer>();
+}
 
 }  // namespace openime::render
