@@ -38,6 +38,7 @@ RIME = REPO / "resources" / "rime" / "runtime" / "rime-data"
 DICTS = [RIME / "pinyin_simp.dict.yaml", RIME / "openime_extra.dict.yaml"]
 BENCH = REPO / "docs" / "windows-pinyin-comparison.tsv"
 CORPUS = TOOL / "out" / "lm_corpus.jsonl"
+SEED = TOOL / "lm_seed.txt"   # 手写的补充语料：生成语料里缺的日常说法（是的、叠词）
 CJK_RUN = re.compile(r"[一-鿿]+")
 BOS, EOS = "^", "$"
 
@@ -52,6 +53,8 @@ def read_corpus(paths: list[pathlib.Path]) -> list[str]:
                     items = json.loads(line).get("sentences") or []
                 except ValueError:
                     continue
+            elif line.lstrip().startswith("#"):
+                continue
             else:
                 items = [line]
             for item in items:
@@ -287,7 +290,7 @@ def decode(code: str, lm: KneserNey, lex, longest: int, beam: int, prior: float,
 # ── 主流程 ──────────────────────────────────────────────────────────────────
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--corpus", nargs="*", type=pathlib.Path, default=[CORPUS])
+    ap.add_argument("--corpus", nargs="*", type=pathlib.Path, default=[CORPUS, SEED])
     ap.add_argument("--order", type=int, default=3)
     ap.add_argument("--discount", type=float, default=0.75)
     ap.add_argument("--prior", type=float, default=0.3, help="词典权重先验的系数，0 = 只看语言模型")
