@@ -1475,7 +1475,9 @@ static void name_candidates(const std::string& code, std::vector<Choice>& result
     const SegIndex& index = seg_index();
     if (!index.ready.load(std::memory_order_acquire)) return;
 
-    // 姓从长到短试（复姓 ouyang/shangguan 优先），剩下的 1~3 个音节当名。
+    // 姓从长到短试（复姓 ouyang/shangguan 优先），剩下的 1~2 个音节当名。
+    // 名最多两个字：单姓 + 三字名几乎没有，以前允许三字名时，「haodehaode」拼成「郝德浩德」
+    // 压在「好的好的」前面（三音节名会占第一位）。
     // 不能拿整串去 split_syllables：lina 会被切成 lin+a，姓就丢成「林」了。
     const wchar_t* surname = nullptr;
     std::vector<std::vector<const wchar_t*>> pool;
@@ -1483,7 +1485,7 @@ static void name_candidates(const std::string& code, std::vector<Choice>& result
         const wchar_t* found = surname_of(code.substr(0, len));
         if (!found) continue;
         const auto given = split_syllables(index, code.substr(len));
-        if (given.empty() || given.size() > 3) continue;
+        if (given.empty() || given.size() > 2) continue;
         pool.clear();
         bool ok = true;
         for (const auto& syllable : given) {

@@ -60,12 +60,18 @@ def read_corpus(paths: list[pathlib.Path]) -> list[str]:
 
 
 def drop_leaks(segments: list[str], targets: list[str]) -> tuple[list[str], int]:
-    """剔掉含评测句的语料段，以及被评测句整段包含的四字以上语料段。"""
+    """剔掉含评测句（四字以上）的语料段，以及被评测句整段包含的四字以上语料段。
+
+    评测集里有「可以」「你好」「谢谢」「知道」这种两三个字的目标，它们就是普通词：以前按「含有就剔」，
+    凡是含这些词的语料段全被剔掉，模型里连「可以」「你好」这两个字的搭配都没有（叠词拆成「可一颗一」）。
+    短目标只剔和它一模一样的整段。
+    """
     targets = sorted(set(targets), key=len)
     whole = set(targets)
+    long_targets = [t for t in targets if len(t) >= 4]
     kept, dropped = [], 0
     for seg in segments:
-        if seg in whole or any(t in seg for t in targets if len(t) <= len(seg)) or (
+        if seg in whole or any(t in seg for t in long_targets if len(t) <= len(seg)) or (
                 len(seg) >= 4 and any(seg in t for t in targets if len(t) > len(seg))):
             dropped += 1
         else:
